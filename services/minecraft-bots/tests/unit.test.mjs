@@ -1,10 +1,26 @@
-// Version: 2.5.0
-// 2.5.0 (2026-11-28): runs unit/movement-tuning.test.mjs (pathfinding.js 1.5.0's tuneMovements()/
+// Version: 2.8.0
+// 2.8.0 (2026-11-28): runs unit/movement-tuning.test.mjs (pathfinding.js 1.6.0's tuneMovements()/
 // exclusionBlockIds(), skills.js 1.3.0's wiring -- the untuned-Movements/digCost=1 fix for "look
 // deeper, they still aren't moving").
-// 2.4.0 (2026-11-28): runs unit/stop-cancel-only.test.mjs (commands.js 1.2.0's cancelOnly flag,
-// index.js 4.9.0's preemptEqual wiring -- the arbiter-deadlock fix for "they still claim things
+// 2.7.0 (2026-11-28): runs unit/stop-cancel-only.test.mjs (commands.js 1.2.0's cancelOnly flag,
+// index.js 4.12.0's preemptEqual wiring -- the arbiter-deadlock fix for "they still claim things
 // that are not possible, as they are not moving in world").
+//
+// 2.6.0 (2026-11-28): runs unit/chat-truthfulness.test.mjs (index.js 4.11.0 -- the real command
+// result is now also spoken/sent, not just the model's own pre-action narration, so chat never
+// shows only a fictitious-sounding claim when the two disagree). Standalone node:test, same
+// reasons as 2.4.0/2.5.0's additions.
+//
+// 2.5.0 (2026-11-28): runs unit/decision-stall.test.mjs (index.js 4.10.0's decision-stall
+// detector -- stops the model re-issuing the same already-failed command forever). Standalone
+// node:test, not through tests/unit/_harness.mjs, same reasons as 2.4.0's additions.
+//
+// 2.4.0 (2026-11-28): runs unit/stuck-burst.test.mjs (pathfinding.js 1.5.0's generic "stuck"
+// burst detector) and unit/decision-tick-guard.test.mjs (index.js 4.9.0's decisionTick
+// analysis-flag deadlock fix) -- both standalone node:test files, neither importing
+// tests/unit/_harness.mjs (confirmed broken at module load for every file that does -- see
+// stuck-burst.test.mjs's own header for the full accounting).
+//
 // 2.3.0 (2026-11-28): runs unit/examples.test.mjs (index.js 4.7.0's renderExamples(), the
 // narration+command EXAMPLES block fix).
 // 2.2.0 (2026-11-28): runs unit/metrics.test.mjs (metrics.js 1.0.0, the new per-bot Prometheus
@@ -190,6 +206,10 @@ await import('./unit/pathfinding.test.mjs');
 await import('./unit/faults.test.mjs');
 await import('./unit/metrics.test.mjs');
 await import('./unit/examples.test.mjs');
+await import('./unit/stuck-burst.test.mjs');
+await import('./unit/decision-tick-guard.test.mjs');
+await import('./unit/decision-stall.test.mjs');
+await import('./unit/chat-truthfulness.test.mjs');
 await import('./unit/stop-cancel-only.test.mjs');
 await import('./unit/movement-tuning.test.mjs');
 

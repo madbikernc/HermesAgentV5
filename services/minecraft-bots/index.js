@@ -1,19 +1,108 @@
-// Version: 4.9.0
+// Version: 4.12.0
 //
-// 4.9.0 (2026-11-28, direct request -- "they still claim things that are not possible, as they
-// are not moving in world"): confirmed live on spark, Babs stuck ~2 hours (14:52-16:40) behind
-// her own earlier !followPlayer (intentionally endless until interrupted, per skills.js's own
-// docstring) -- decisionTick's own `if (isBusy()) return` meant she went completely silent and
-// motionless the whole time except when a live player spoke to her, at which point she'd narrate
-// a claim and a new !command that then failed with "could not get control", invisible to the
-// player since handleChatMessage speaks the narration before learning the command failed. Two
-// compounding gaps, fixed together with commands.js 1.2.0's own new cancelOnly flag: (1) !stop
-// itself had to win the same DIRECT_COMMAND-tier lock it exists to break, so repeated !stop
-// attempts were refused too (commands.js 1.2.0 fixes this). (2) arbiter.js's requestControl() has
-// carried `opts.preemptEqual` since its own MB-06 review specifically so a newer player command
-// replaces an older same-tier one, but no real caller ever passed it -- handleChatMessage's
-// chat-issued executeCommand() call now does, so any new player command (not just !stop) can
-// break the wedge.
+// 4.12.0 (2026-11-28, direct request -- "they still claim things that are not possible, as they
+// are not moving in world" -- found right after merging in 4.9.0-4.11.0 below, a SEPARATE
+// deadlock from the Hermes Guard one 4.9.0 fixes): confirmed live on spark, Babs stuck ~2 hours
+// (14:52-16:40) behind her own earlier !followPlayer (intentionally endless until interrupted, per
+// skills.js's own docstring) -- decisionTick's own `if (isBusy()) return` meant she went
+// completely silent and motionless the whole time except when a live player spoke to her, at
+// which point she'd narrate a claim and a new !command that then failed with "could not get
+// control", invisible to the player since handleChatMessage speaks the narration before learning
+// the command failed. Two compounding gaps, fixed together with commands.js 1.2.0's own new
+// cancelOnly flag: (1) !stop itself had to win the same DIRECT_COMMAND-tier lock it exists to
+// break, so repeated !stop attempts were refused too (commands.js 1.2.0 fixes this). (2)
+// arbiter.js's requestControl() has carried `opts.preemptEqual` since its own MB-06 review
+// specifically so a newer player command replaces an older same-tier one, but no real caller ever
+// passed it -- handleChatMessage's chat-issued executeCommand() call now does, so any new player
+// command (not just !stop) can break the wedge.
+//
+// 4.11.0 (2026-11-28, direct report: "they seem to be reporting successful actions that are
+// entirely fictitious"): a real, distinct bug from 4.10.0's -- both decisionTick() and
+// 4.11.0 (2026-11-28, direct report: "they seem to be reporting successful actions that are
+// entirely fictitious"): a real, distinct bug from 4.10.0's -- both decisionTick() and
+// handleChatMessage() speak the model's own pre-action narration (`spoken`) IMMEDIATELY, before
+// the command behind it has even run, then execute the real command and push its real `result`
+// only into conversationHistory -- never into chat. A human (or a player who asked for the
+// action) only ever sees the model's own claim ("Got the iron, now crafting stone pickaxe.")
+// and never the correction when the real result disagrees ("You do not have the resources to
+// craft a stone_pickaxe. It requires: cobblestone: 3, stick: 2."), confirmed live, repeatedly.
+// Fixed in both places: the real result is now ALSO spoken/sent (truncated to MAX_CHAT_LEN,
+// same as the narration), right after it's known, as its own follow-up chat line rather than
+// folded into the narration's own message (which already went out before the result existed, and
+// combining them into one later message risks the result -- the one part that matters most here
+// -- being the part MAX_CHAT_LEN's truncation cuts if the narration ran long). Deliberately speaks
+// the raw result text verbatim rather than trying to classify it as success/failure first: the
+// same reason the 4.10.0 stall detector uses a real inventory delta instead of pattern-matching
+// skills.js's own heterogeneous, independently-worded result strings -- speaking the ground truth
+// unconditionally needs no classification to get right, and never mis-hides a real failure behind
+// a guessed-wrong "that looked like success" check.
+//
+// 4.10.0 (2026-11-28, direct instruction "fix that", following up on the muse planning/retry gap
+// flagged -- not fixed -- by 4.9.0/router.js 1.3.0's own changelog): neither bot was BLOCKED or
+// STUCK anymore by that point, but both kept re-issuing the exact same already-failed command
+// forever. Confirmed live: Babs alternated `craftRecipe("stone_pickaxe", ...)` (needs cobblestone
+// she had none of) and `collectBlocks("cobblestone", ...)` (needs a pickaxe she had none of -- a
+// real Minecraft tech-tree dead end the model never worked around by making a WOOD pickaxe
+// first); Amy retried `craftRecipe("bed", 1)` after "Invalid item type: bed" every single tick.
+// decisionTick() already feeds the real command result back into conversationHistory (4.1.0), but
+// a chat model reliably ignoring "this already failed, don't repeat it" buried in its own history
+// is exactly the shape pathfinding.js's own stuck-burst detector (1.5.0) exists to break
+// mechanically rather than trust the model to self-correct from context alone -- same idea here.
+// Tracks the real command signature (name+args, not the narration wrapped around it, via the
+// already-exported parseCommandMessage()) and a genuine inventory snapshot (describeInventory(),
+// already computed every tick) before and after execution -- inventory rather than result text,
+// because result text is not a reliable success/failure signal across this many independently-
+// worded skill functions (ported one at a time from Mindcraft), while "did my inventory actually
+// change" is unambiguous, the same rigor metrics.js's own craftRecipe fix already uses. After
+// STALL_REPEAT_THRESHOLD identical (command, zero-inventory-change) ticks in a row -- 3, matching
+// the stuck-burst detector's own threshold, generous enough that an ordinary multi-tick action
+// (e.g. a drawn-out fight) isn't flagged after one unlucky tick -- the next command result carries
+// an explicit NOTICE telling the model to stop repeating it. Deliberately does NOT auto-pick a
+// replacement action: only the model has the context for what else is worth trying; this only
+// breaks the loop, it doesn't plan the way out of it.
+//
+// 4.9.0 (2026-11-28, direct report: "the bots are still not moving or doing anything useful"):
+// Babs was permanently deadlocked -- every single decisionTick() call blocked by the Hermes Guard
+// Layer 2 classifier (label=MALICIOUS score=1.000), confirmed live via hermes-router's own
+// journal. The flagged text was DECISION_TICK_PROMPT itself (4.7.0's fix), not anything a player
+// said. Root cause was 4.2.0's own analysis-flag gate, `analysis: allTrusted` -- reasonable-
+// sounding, but built on a premise hermes-router.py's Layer 2 stopped matching back in its own
+// 2.11.0 (2026-09-11): Layer 2 only ever classifies `newest["content"]`, the single newest
+// message, never the full history. decisionTick()'s own messages array always ends with `{ role:
+// "user", content: DECISION_TICK_PROMPT }` -- a fixed, self-authored string, never
+// conversationHistory's last entry -- so "newest" here is NEVER the player's text regardless of
+// what sits earlier in conversationHistory. Gating analysis on allTrusted protected nothing (the
+// player's untrusted line is never the thing Layer 2 inspects on this call) while creating a real
+// deadlock: once any bot ever received one untrusted chat/whisper line, every future decisionTick
+// scored MALICIOUS on its own prompt and threw, and the catch block returns WITHOUT calling
+// pushHistory() -- so the untrusted entry could never age out of the HISTORY_TURNS window either.
+// Permanent from the first real player interaction onward, confirmed live (Babs blocked on every
+// tick for over an hour straight). Fixed: analysis is now an unconditional `true` here, matching
+// what Layer 2 actually screens on this call site -- the S27f exemption doctrine's own "payloads
+// that are data by construction" language describes DECISION_TICK_PROMPT exactly. This does not
+// reopen the 4.2.0 finding: a player's raw chat/whisper/Matrix line is screened for real
+// (analysis never true) at the call site that answers it directly (handleChatMessage), which is
+// the point at which it IS the newest message -- by the time it's just background context in
+// conversationHistory for a LATER decisionTick, it already passed screening once, which is
+// hermes-router.py's own stated doctrine ("every prior turn already passed screening the request
+// it first arrived in").
+//
+// Amy's symptom looked different (isMoving=true, actively pathing) but was the same underlying
+// shape: DEBUG_PHYSICS showed her frozen at the same position for 12+ minutes straight, a
+// path_update status=success (nodes=6, cost=8.7) immediately followed by path_reset: stuck, over
+// and over, recomputing the IDENTICAL path every ~3.5s forever -- jump was never held (not the
+// land 1-block-rise case pathfinding.js already fixes) and she was never in water (not the swim
+// case either), so neither existing physicsTick assist could apply. This is pathfinding.js's own
+// documented dig_error shape ("a 'success' path immediately followed by getting stuck again...
+// recomputing trivial routes that never actually complete") but for plain "stuck", which had no
+// equivalent burst-detector. Worse than cosmetic: the stuck goto() never settles, so the
+// performAction() call that started it never returns and never releases arbiter control --
+// confirmed live, a player's Rcon command to Amy was refused ("DIRECT_COMMAND (priority 10) still
+// holds it") while she was deadlocked like this. Fixed in pathfinding.js (1.5.0): a burst
+// detector, same shape as the existing dig_error one, abandons the goal (setGoal(null), confirmed
+// by this file's own arbiter.js history to reject the in-flight goto() promise rather than just
+// log something) after 3 consecutive "stuck" resets with under a block of real position progress
+// between them.
 //
 // 4.8.0 (2026-11-28, found while verifying 4.7.0 live): 4.6.0's claim below that "diggingCompleted
 // ... covers every dig path" was wrong in a way that only showed up once a bot actually mined
@@ -121,7 +210,7 @@ import { guardedInterval, installFatalHandlers } from "./faults.js";
 import { refreshLivingSpace } from "./shelter.js";
 import { BOT_ROLES, ROLES } from "./roles.js";
 import { callRole } from "./router.js";
-import { containsCommand, executeCommand, getCommandDocs } from "./commands.js";
+import { containsCommand, executeCommand, getCommandDocs, parseCommandMessage } from "./commands.js";
 import { MODES, runModes } from "./modes.js";
 import { OWNERS, isBusy } from "./arbiter.js";
 import { findClosest } from "./world-memory.js";
@@ -384,10 +473,11 @@ export const HISTORY_TURNS = 8;
 
 let conversationHistory = [];
 // trusted: false for a raw line from an unverified player (handleChatMessage tags it); true
-// (default) for the bot's own output and command-result text. decisionTick's analysis:true -- the
-// S34 exemption that skips full injection screening -- must never cover a call whose history
-// carries even one untrusted entry, or a player's chat text reaches the model unscreened by riding
-// along in history instead of through the (correctly screened) chat-reply call itself.
+// (default) for the bot's own output and command-result text. Provenance only, kept for whatever
+// future call site actually sends history as its OWN newest message -- decisionTick() is not that
+// (see its own 4.9.0 comment): its newest message is always the fixed DECISION_TICK_PROMPT below,
+// never conversationHistory's last entry, so gating ITS analysis flag on this tag protected
+// nothing and is gone.
 function pushHistory(role, content, { trusted = true } = {}) {
   conversationHistory.push({ role, content, trusted });
   if (conversationHistory.length > HISTORY_TURNS * 2) {
@@ -419,6 +509,18 @@ const DECISION_TICK_PROMPT = "What will you do next? If there's anything useful 
   "brief line then issue exactly one !command(args) for it right now -- a plan you only describe " +
   "never happens. Skip the command only if you are genuinely idle with nothing worth doing.";
 
+// 4.10.0: see this file's own header. A pure signature (command name + parsed args), never the
+// narration wrapped around it, so two different sentences that both issue the same command still
+// count as the same attempt.
+function commandSignature(reply) {
+  const parsed = parseCommandMessage(reply);
+  return typeof parsed === "string" ? reply : `${parsed.commandName}(${JSON.stringify(parsed.args)})`;
+}
+
+const STALL_REPEAT_THRESHOLD = 3;
+let lastCommandSignature = null;
+let stalledRepeats = 0;
+
 async function decisionTick() {
   if (isBusy()) return; // something (a player command, an emergency mode) is already in control
   let reply;
@@ -427,10 +529,12 @@ async function decisionTick() {
     const messages = [{ role: "system", content: prompt },
       ...conversationHistory.map(({ role, content }) => ({ role, content })),
       { role: "user", content: DECISION_TICK_PROMPT }];
-    // analysis:true only when nothing in the current history window came from an unverified
-    // player -- the same "never a bare literal" rule the chat-reply call sites already follow.
-    const allTrusted = conversationHistory.every((h) => h.trusted);
-    reply = await callRole("muse", messages, { analysis: allTrusted, maxTokens: 300 });
+    // analysis:true unconditionally -- see 4.9.0 above. Layer 2 only ever classifies the newest
+    // message, which here is ALWAYS the fixed DECISION_TICK_PROMPT just below, never
+    // conversationHistory's own last entry -- gating this on history trust (the 4.2.0 attempt)
+    // protected nothing real and permanently deadlocked any bot that ever received one untrusted
+    // chat line, confirmed live (Babs, blocked on every tick for over an hour).
+    reply = await callRole("muse", messages, { analysis: true, maxTokens: 300 });
   } catch (err) {
     console.error(`[${USERNAME}] decision tick callRole failed:`, err.message);
     return;
@@ -441,13 +545,28 @@ async function decisionTick() {
   if (spoken) bot.chat(spoken.slice(0, MAX_CHAT_LEN));
   pushHistory("assistant", reply);
   if (containsCommand(reply)) {
+    const signature = commandSignature(reply);
+    const beforeInventory = describeInventory();
     bot.output = "";
     const result = await executeCommand(bot, reply, { tier: OWNERS.GOAL_STEP });
     console.log(`[${USERNAME}] goal-step command result: ${result}`);
+    // 4.11.0: the narration above was spoken BEFORE this ran -- it's a claim of intent, not a
+    // report. Speak the real outcome too, so chat never shows only the claim when the two disagree.
+    bot.chat(result.slice(0, MAX_CHAT_LEN));
+    const matches = signature === lastCommandSignature && beforeInventory === describeInventory();
+    stalledRepeats = matches ? stalledRepeats + 1 : 1; // this attempt itself always counts as one
+    lastCommandSignature = signature;
     // Feed the real outcome back as the next tick's context -- without this, a failed command
     // (wrong arg syntax, bad arg count, "could not get control") is only ever logged, never seen
     // by the model again, so it has no way to notice and correct its own mistake.
-    pushHistory("user", `Command result: ${result}`);
+    let resultText = `Command result: ${result}`;
+    if (stalledRepeats >= STALL_REPEAT_THRESHOLD) {
+      console.log(`[${USERNAME}] decision stall -- ${signature} repeated ${stalledRepeats}x with no inventory change`);
+      resultText += `\nNOTICE: this exact command has now produced this exact result ${stalledRepeats} ` +
+        "times in a row with zero inventory change -- stop repeating it, the approach is not " +
+        "working. Try something genuinely different.";
+    }
+    pushHistory("user", resultText);
   }
 }
 
@@ -514,6 +633,10 @@ async function handleChatMessage(speaker, message, { send }) {
     // command -- couldn't tell from the journal alone whether it came from the Mayor, a random
     // player, or a verified bot.
     console.log(`[${USERNAME}] chat-issued command result (from ${speaker}): ${result}`);
+    // 4.11.0: the narration above was spoken BEFORE this ran -- it's a claim of intent, not a
+    // report. Send the real outcome too, so the speaker who asked never sees only the claim when
+    // the two disagree (see this file's own 4.11.0 header for the live incident this fixes).
+    send(result.slice(0, MAX_CHAT_LEN));
     pushHistory("user", `Command result: ${result}`);
   }
 }
