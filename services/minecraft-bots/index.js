@@ -1,4 +1,19 @@
-// Version: 4.8.0
+// Version: 4.9.0
+//
+// 4.9.0 (2026-11-28, direct request -- "they still claim things that are not possible, as they
+// are not moving in world"): confirmed live on spark, Babs stuck ~2 hours (14:52-16:40) behind
+// her own earlier !followPlayer (intentionally endless until interrupted, per skills.js's own
+// docstring) -- decisionTick's own `if (isBusy()) return` meant she went completely silent and
+// motionless the whole time except when a live player spoke to her, at which point she'd narrate
+// a claim and a new !command that then failed with "could not get control", invisible to the
+// player since handleChatMessage speaks the narration before learning the command failed. Two
+// compounding gaps, fixed together with commands.js 1.2.0's own new cancelOnly flag: (1) !stop
+// itself had to win the same DIRECT_COMMAND-tier lock it exists to break, so repeated !stop
+// attempts were refused too (commands.js 1.2.0 fixes this). (2) arbiter.js's requestControl() has
+// carried `opts.preemptEqual` since its own MB-06 review specifically so a newer player command
+// replaces an older same-tier one, but no real caller ever passed it -- handleChatMessage's
+// chat-issued executeCommand() call now does, so any new player command (not just !stop) can
+// break the wedge.
 //
 // 4.8.0 (2026-11-28, found while verifying 4.7.0 live): 4.6.0's claim below that "diggingCompleted
 // ... covers every dig path" was wrong in a way that only showed up once a bot actually mined
@@ -488,8 +503,13 @@ async function handleChatMessage(speaker, message, { send }) {
     bot.output = "";
     // Every chat/whisper-issued command is DIRECT_COMMAND-tier -- a live speaker asked for this
     // by name, whether or not they're the Mayor/Boss (no second tier exists above it for that
-    // distinction; see arbiter.js's own OWNERS comment).
-    const result = await executeCommand(bot, reply, { tier: OWNERS.DIRECT_COMMAND });
+    // distinction; see arbiter.js's own OWNERS comment). preemptEqual (4.9.0): arbiter.js's own
+    // requestControl() has carried this option since the MB-06 review specifically so a newer
+    // player command replaces an older one at the same tier instead of waiting 3s behind it --
+    // but no real caller ever actually passed it, confirmed live on spark/Babs (2026-11-28): stuck
+    // behind her own earlier !followPlayer, every later chat command (including !stop, fixed
+    // separately in commands.js 1.2.0) waited out the full timeout and was refused.
+    const result = await executeCommand(bot, reply, { tier: OWNERS.DIRECT_COMMAND, preemptEqual: true });
     // Direct finding, 2026-11-27 (diagnosability audit): this line never named who issued the
     // command -- couldn't tell from the journal alone whether it came from the Mayor, a random
     // player, or a verified bot.

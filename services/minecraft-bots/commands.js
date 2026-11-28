@@ -1,4 +1,15 @@
-// Version: 1.1.0
+// Version: 1.2.0
+//
+// 1.2.0 (2026-11-28, direct request -- "they still claim things that are not possible, as they
+// are not moving in world"): live on spark, Babs ran !followPlayer at 14:52, which is
+// intentionally endless (skills.js's own docstring: "until interrupted"), and sat wedged holding
+// DIRECT_COMMAND control for the next ~2 hours -- every later command, including repeated !stop
+// attempts, was refused ("something higher-priority is active"), while handleChatMessage still
+// spoke each attempt's narration before learning that. Root cause: !stop lived in actionsList
+// like any other action, so performCommand() made it acquire the very control tier it exists to
+// break, before its own perform() (which unconditionally cancelAndClear()s) ever ran. New
+// `cancelOnly` command flag -- performCommand() now runs a cancelOnly command directly, no
+// requestControl() negotiation at all. !stop is the only command marked this way.
 //
 // 1.1.0 (2026-11-27, diagnosability audit): real bug fix, not just a logging improvement --
 // performCommand() returned a bare true/false/undefined from most skills.js functions, which
@@ -402,6 +413,18 @@ export const actionsList = [
     // digging alone (the original port) only stops the *current primitive*, not a skill like
     // `digDown` or `tillAndSow` that loops calling several primitives in turn; without the flag and
     // without cancelAndClear() releasing whoever holds arbiter control, those loops kept running.
+    //
+    // cancelOnly (1.2.0): confirmed live on spark/Babs (2026-11-28) -- !stop sat in actionsList
+    // like every other action command, so performCommand() made it acquire DIRECT_COMMAND-tier
+    // control via requestControl() BEFORE this perform() ever ran. A `!followPlayer`/`!stay(-1)`
+    // (both intentionally endless, by their own docstrings, until bot.interrupt_code) holding that
+    // same tier meant !stop had to win the exact lock it exists to break -- it never could, so
+    // Babs sat wedged for ~2 hours (14:52-16:40) while every later command, including repeated
+    // !stop attempts, was refused with "something higher-priority is active". cancelOnly tells
+    // performCommand to run this perform() directly, with no control negotiation at all -- safe
+    // because the body below already unconditionally cancels/clears whoever currently holds
+    // control via cancelAndClear(), regardless of their tier.
+    cancelOnly: true,
     perform: (bot) => {
       bot.interrupt_code = true;
       cancelAndClear(bot);
@@ -541,7 +564,10 @@ export async function performCommand(bot, commandName, args = [], opts = {}) {
   const command = getCommand(commandName);
   if (!command) return `${commandName} is not a command.`;
 
-  if (!isAction(commandName)) {
+  // cancelOnly commands (currently just !stop) run unconditionally, with no control negotiation --
+  // see !stop's own 1.2.0 changelog for the live deadlock this closes: a command whose whole job is
+  // breaking a stuck holder can't itself wait behind that same holder first.
+  if (!isAction(commandName) || command.cancelOnly) {
     try {
       return describeOutcome(bot, await command.perform(bot, ...args));
     } catch (err) {

@@ -1,4 +1,7 @@
-// Version: 2.3.0
+// Version: 2.4.0
+// 2.4.0 (2026-11-28): runs unit/stop-cancel-only.test.mjs (commands.js 1.2.0's cancelOnly flag,
+// index.js 4.9.0's preemptEqual wiring -- the arbiter-deadlock fix for "they still claim things
+// that are not possible, as they are not moving in world").
 // 2.3.0 (2026-11-28): runs unit/examples.test.mjs (index.js 4.7.0's renderExamples(), the
 // narration+command EXAMPLES block fix).
 // 2.2.0 (2026-11-28): runs unit/metrics.test.mjs (metrics.js 1.0.0, the new per-bot Prometheus
@@ -184,5 +187,6 @@ await import('./unit/pathfinding.test.mjs');
 await import('./unit/faults.test.mjs');
 await import('./unit/metrics.test.mjs');
 await import('./unit/examples.test.mjs');
+await import('./unit/stop-cancel-only.test.mjs');
 
 console.log(`${passedCount()} unit checks passed.`);
