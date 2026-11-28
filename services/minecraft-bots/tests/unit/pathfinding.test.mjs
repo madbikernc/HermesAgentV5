@@ -1,4 +1,13 @@
-// Version: 1.8.0
+// Version: 1.9.0
+// 1.9.0 (2026-11-28, found while merging in pathfinding.js 1.6.0's own fix): every 'function
+// setupPathfinding' slice anchor moved to 'let cachedExclusionIds' -- setupPathfinding() now
+// calls the new tuneMovements()/exclusionBlockIds() pair, defined just above it in the file, and
+// the old anchor left both out of the sliced vm snippet entirely (same breakage, same fix,
+// stuck-burst.test.mjs 1.1.0's own header has the full account). This file imports
+// tests/unit/_harness.mjs, independently broken post-Phase-5, so these five call sites could not
+// actually be run to confirm red/green -- fixed for correctness and consistency with the sibling
+// file that could be run, not verified live.
+//
 // 1.8.0 (2026-11-27): swim-movements.js 1.9.0 -- a climb is a diagonal staircase toward the
 // goal now, never a vertical shaft (direct request: "if they are trapped underground, they
 // need to dig up in a diagonal, creating stairs to the surface"). Every existing climb
@@ -309,7 +318,7 @@ await check('Pathfinding: setupPathfinding installs the costs, unbreakable block
   const c = vm.createContext({ console: { log() {}, error() {} }, Vec3: V3, SwimMovements: Movements, setTimeout, Date,
     installDoorSupport: () => installed.push('doors'), installSteppedGoto: () => installed.push('stepped'),
     isProtectedBlockName: (name) => name === 'chest', wouldBlockAccess: () => true });
-  vm.runInContext(between(src, 'function setupPathfinding'), c);
+  vm.runInContext(between(src, 'let cachedExclusionIds'), c);
   const movements = c.setupPathfinding(bot, { username: 'Amy' });
   assert.equal(bot.pathfinder.movements, movements, 'the one shared instance is the pathfinder movements');
   assert.ok(bot.pvp.movements === movements && bot.collectBlock.movements === movements, 'and pvp/collectBlock reuse it');
@@ -343,7 +352,7 @@ await check('Pathfinding: a blocked jump gets the same impulse a real landing-tr
   });
   const c = vm.createContext({ console: { log() {}, error() {} }, Vec3: V3, SwimMovements: Movements, setTimeout, Date,
     installDoorSupport: () => {}, installSteppedGoto: () => {}, isProtectedBlockName: () => false, wouldBlockAccess: () => false });
-  vm.runInContext(between(src, 'function setupPathfinding'), c);
+  vm.runInContext(between(src, 'let cachedExclusionIds'), c);
   c.setupPathfinding(bot, { username: 'Amy' });
   bot.emit('physicsTick');
   assert.equal(bot.entity.velocity.y, 0.42, 'resting against a step, jump held -- gets the real impulse');
@@ -371,7 +380,7 @@ await check('Pathfinding: sprint is forced on while swimming toward a goal', asy
   });
   const c = vm.createContext({ console: { log() {}, error() {} }, Vec3: V3, SwimMovements: Movements, setTimeout, Date,
     installDoorSupport: () => {}, installSteppedGoto: () => {}, isProtectedBlockName: () => false, wouldBlockAccess: () => false });
-  vm.runInContext(between(src, 'function setupPathfinding'), c);
+  vm.runInContext(between(src, 'let cachedExclusionIds'), c);
   c.setupPathfinding(bot, { username: 'Amy' });
   bot.emit('physicsTick');
   assert.equal(controlStates.sprint, undefined, 'not swimming -- left alone');
@@ -404,7 +413,7 @@ await check('Pathfinding: setupPathfinding debounces mineflayer-pathfinder\'s ow
     setTimeout, Date: { now: () => now },
     installDoorSupport: () => {}, installSteppedGoto: () => {},
     isProtectedBlockName: () => false, wouldBlockAccess: () => true });
-  vm.runInContext(between(src, 'function setupPathfinding'), c);
+  vm.runInContext(between(src, 'let cachedExclusionIds'), c);
   c.setupPathfinding(bot, { username: 'Amy' });
 
   bot.emit('chunkColumnLoad', 'a');
@@ -438,7 +447,7 @@ await check('Pathfinding: an unexpected chunkColumnLoad listener count leaves mi
     setTimeout, Date,
     installDoorSupport: () => {}, installSteppedGoto: () => {},
     isProtectedBlockName: () => false, wouldBlockAccess: () => true });
-  vm.runInContext(between(src, 'function setupPathfinding'), c);
+  vm.runInContext(between(src, 'let cachedExclusionIds'), c);
   c.setupPathfinding(bot, { username: 'Amy' }); // zero chunkColumnLoad listeners registered
   assert.equal(bot.listeners('chunkColumnLoad').length, 0, 'nothing was added in place of a listener that was never there');
   assert.match(errors[0] ?? '', /expected exactly one chunkColumnLoad listener, found 0/);

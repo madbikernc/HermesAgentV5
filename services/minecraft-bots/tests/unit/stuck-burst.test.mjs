@@ -1,4 +1,12 @@
-// Version: 1.0.0
+// Version: 1.1.0
+//
+// 1.1.0 (2026-11-28, found while merging in pathfinding.js 1.6.0's own fix): the slice anchor
+// 'function setupPathfinding' stopped including the function's own tuning logic once that logic
+// moved into a separate exported tuneMovements()/exclusionBlockIds() pair ABOVE setupPathfinding
+// in the file -- setupPathfinding() now calls tuneMovements(), which the old anchor left outside
+// the sliced snippet entirely, throwing "tuneMovements is not defined" inside the vm context.
+// Moved the anchor to 'let cachedExclusionIds', the real start of this whole block, so the slice
+// carries both new functions along with setupPathfinding() itself.
 //
 // Unit checks: pathfinding.js's generic "stuck" burst detector (1.5.0). Direct report, 2026-11-28
 // ("the bots are still not moving or doing anything useful") -- confirmed live on Amy: a
@@ -59,7 +67,7 @@ async function makeBot() {
   });
   const c = vm.createContext({ console: { log() {}, error() {} }, Vec3: V3, SwimMovements: Movements, setTimeout, Date,
     installDoorSupport: () => {}, installSteppedGoto: () => {}, isProtectedBlockName: () => false, wouldBlockAccess: () => false });
-  vm.runInContext(between(src, 'function setupPathfinding'), c);
+  vm.runInContext(between(src, 'let cachedExclusionIds'), c);
   c.setupPathfinding(bot, { username: 'Amy' });
   return { bot, goalRef: () => goal };
 }
