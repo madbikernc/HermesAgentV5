@@ -1,4 +1,7 @@
-// Version: 2.4.0
+// Version: 2.5.0
+// 2.5.0 (2026-11-28): runs unit/movement-tuning.test.mjs (pathfinding.js 1.5.0's tuneMovements()/
+// exclusionBlockIds(), skills.js 1.3.0's wiring -- the untuned-Movements/digCost=1 fix for "look
+// deeper, they still aren't moving").
 // 2.4.0 (2026-11-28): runs unit/stop-cancel-only.test.mjs (commands.js 1.2.0's cancelOnly flag,
 // index.js 4.9.0's preemptEqual wiring -- the arbiter-deadlock fix for "they still claim things
 // that are not possible, as they are not moving in world").
@@ -188,5 +191,6 @@ await import('./unit/faults.test.mjs');
 await import('./unit/metrics.test.mjs');
 await import('./unit/examples.test.mjs');
 await import('./unit/stop-cancel-only.test.mjs');
+await import('./unit/movement-tuning.test.mjs');
 
 console.log(`${passedCount()} unit checks passed.`);

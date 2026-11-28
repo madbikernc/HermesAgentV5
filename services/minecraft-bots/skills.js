@@ -1,4 +1,18 @@
-// Version: 1.2.0
+// Version: 1.3.0
+//
+// 1.3.0 (2026-11-28, direct report -- "look deeper. the bots are NOT moving, even when they say
+// they are"): adaptation 1 below ("SwimMovements... carries the water-handling/dig-cost/climb-
+// assist fixes") was only half true -- the SwimMovements CLASS (water depth-changing,
+// MAX_DIG_LABOR_COST) does carry over on every `new Movements(bot)` here, but the runtime TUNING
+// pathfinding.js's setupPathfinding() applies to its own instance (canOpenDoors, liquidCost=20,
+// entityCost=8, digCost=15, blocksCantBreak exclusions) is a property mutation on one specific
+// object, not a class default, and every one of this file's own ~18 fresh `new Movements(bot)`
+// calls got none of it -- left at the library's own digCost=1, which (confirmed live on
+// dgx-spark) explodes the pathfinder's search space against any non-trivial destination into
+// 1000-2400+ visited nodes per search, timing out without ever finding a route. Every call site
+// now wraps its own `new Movements(bot)` in pathfinding.js's new exported `tuneMovements(bot, ...)`
+// before applying its own narrower overrides on top (unchanged) -- see pathfinding.js 1.5.0's own
+// header for the full live evidence.
 //
 // 1.2.0 (2026-11-28): direct request ("have prometheus record... mobs killed/blocks placed/
 // blocks destroyed/items created... by bot") -- three one-line additions at each function's own
@@ -23,11 +37,18 @@
 // `async function name(bot, ...args)` signature, returning the same truthy/falsy success value, so
 // a command layer written against Mindcraft's own convention still works against this.
 //
-// Three adaptations from the original, everywhere they apply:
+// Four adaptations from the original, everywhere they apply:
 // 1. `new pf.Movements(bot)` -> `new Movements(bot)`, this project's own SwimMovements subclass
-//    (swim-movements.js) -- carries the water-handling/dig-cost/climb-assist fixes from the
-//    2026-11 pathfinding debugging session. Mindcraft's originals always just install whatever
-//    Movements is passed to bot.pathfinder.setMovements(); swapping the class is the whole change.
+//    (swim-movements.js) -- carries the water-depth-changing fix and MAX_DIG_LABOR_COST cap.
+//    Mindcraft's originals always just install whatever Movements is passed to
+//    bot.pathfinder.setMovements(); swapping the class is that half of the change.
+// 1a. Every `new Movements(bot)` is then wrapped in pathfinding.js's `tuneMovements(bot, ...)`
+//    before any of this file's own narrower overrides -- the CLASS swap above carries water/dig-
+//    cap behavior, but the RUNTIME property tuning (canOpenDoors, liquidCost, entityCost, digCost,
+//    blocksCantBreak) lives on one specific instance in pathfinding.js's setupPathfinding(), not
+//    the class, and a fresh instance here got none of it until skills.js 1.3.0 (confirmed live,
+//    2026-11-28: untuned digCost=1 explodes the pathfinder's search space against any non-trivial
+//    destination -- see pathfinding.js 1.5.0's own header).
 // 2. `mc.foo(x)` -> `mc.foo(bot, x)` -- this project's mcdata.js shim takes `bot` explicitly rather
 //    than relying on a module-level global set by Mindcraft's own initBot() (not ported here).
 // 3. craftRecipe's post-craft `bot.armorManager.equipAll()` -> `equipBestArmor(bot)` from this
@@ -46,6 +67,7 @@ import * as world from "./world.js";
 import pf from "mineflayer-pathfinder";
 import Vec3 from "vec3";
 import { SwimMovements as Movements } from "./swim-movements.js";
+import { tuneMovements } from "./pathfinding.js";
 import { equipBestArmor } from "./equipment.js";
 import { recordMobKilled, recordBlockPlaced, recordItemsCrafted } from "./metrics.js";
 
@@ -311,13 +333,13 @@ export async function defendSelf(bot, range = 9) {
     await equipHighestAttack(bot);
     if (bot.entity.position.distanceTo(enemy.position) >= 4 && enemy.name !== "creeper" && enemy.name !== "phantom") {
       try {
-        bot.pathfinder.setMovements(new Movements(bot));
+        bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
         await bot.pathfinder.goto(new pf.goals.GoalFollow(enemy, 3.5), true);
       } catch (err) {}
     }
     if (bot.entity.position.distanceTo(enemy.position) <= 2) {
       try {
-        bot.pathfinder.setMovements(new Movements(bot));
+        bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
         const inverted_goal = new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 2));
         await bot.pathfinder.goto(inverted_goal, true);
       } catch (err) {}
@@ -350,7 +372,7 @@ export async function collectBlock(bot, blockType, num = 1, exclude = null) {
   const isLiquid = blockType === "lava" || blockType === "water";
 
   let collected = 0;
-  const movements = new Movements(bot);
+  const movements = tuneMovements(bot, new Movements(bot));
   movements.dontMineUnderFallingBlock = false;
   movements.dontCreateFlow = true;
   const unsafeBlocks = ["obsidian"];
@@ -422,7 +444,7 @@ export async function pickupNearbyItems(bot) {
   let nearestItem = getNearestItem(bot);
   let pickedUp = 0;
   while (nearestItem) {
-    const movements = new Movements(bot);
+    const movements = tuneMovements(bot, new Movements(bot));
     movements.canDig = false;
     bot.pathfinder.setMovements(movements);
     await goToGoal(bot, new pf.goals.GoalFollow(nearestItem, 1));
@@ -451,7 +473,7 @@ export async function breakBlockAt(bot, x, y, z) {
   }
   if (bot.entity.position.distanceTo(block.position) > 4.5) {
     const pos = block.position;
-    const movements = new Movements(bot);
+    const movements = tuneMovements(bot, new Movements(bot));
     movements.canPlaceOn = false;
     movements.allow1by1towers = false;
     bot.pathfinder.setMovements(movements);
@@ -572,12 +594,12 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn = "bottom", do
   if (!dont_move_for.includes(item_name) && (pos.distanceTo(targetBlock.position) < 1.1 || pos_above.distanceTo(targetBlock.position) < 1.1)) {
     const goal = new pf.goals.GoalNear(targetBlock.position.x, targetBlock.position.y, targetBlock.position.z, 2);
     const inverted_goal = new pf.goals.GoalInvert(goal);
-    bot.pathfinder.setMovements(new Movements(bot));
+    bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
     await bot.pathfinder.goto(inverted_goal);
   }
   if (bot.entity.position.distanceTo(targetBlock.position) > 4.5) {
     const pos2 = targetBlock.position;
-    bot.pathfinder.setMovements(new Movements(bot));
+    bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
     await goToGoal(bot, new pf.goals.GoalNear(pos2.x, pos2.y, pos2.z, 4));
   }
 
@@ -808,14 +830,14 @@ export async function giveToPlayer(bot, itemType, username, num = 1) {
 
 export async function goToGoal(bot, goal) {
   /** Navigate to the given goal, preferring a non-destructive path, using doors along the way. */
-  const nonDestructiveMovements = new Movements(bot);
+  const nonDestructiveMovements = tuneMovements(bot, new Movements(bot));
   for (const block of ["glass", "glass_pane"]) {
     nonDestructiveMovements.blocksCantBreak.add(mc.getBlockId(bot, block));
   }
   nonDestructiveMovements.placeCost = 2;
   nonDestructiveMovements.digCost = 10;
 
-  const destructiveMovements = new Movements(bot);
+  const destructiveMovements = tuneMovements(bot, new Movements(bot));
   let final_movements = destructiveMovements;
 
   const pathfind_timeout = 1000;
@@ -1001,7 +1023,7 @@ export async function followPlayer(bot, username, distance = 4) {
   const player = bot.players[username]?.entity;
   if (!player) return false;
 
-  const move = new Movements(bot);
+  const move = tuneMovements(bot, new Movements(bot));
   move.digCost = 10;
   bot.pathfinder.setMovements(move);
   let doorCheckInterval = startDoorInterval(bot);
@@ -1048,10 +1070,10 @@ export async function moveAway(bot, distance) {
   const pos = bot.entity.position;
   const goal = new pf.goals.GoalNear(pos.x, pos.y, pos.z, distance);
   const inverted_goal = new pf.goals.GoalInvert(goal);
-  bot.pathfinder.setMovements(new Movements(bot));
+  bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
 
   if (bot.modes.isOn("cheat")) {
-    const move = new Movements(bot);
+    const move = tuneMovements(bot, new Movements(bot));
     const path = await bot.pathfinder.getPathTo(move, inverted_goal, 10000);
     const last_move = path.path[path.path.length - 1];
     if (last_move) {
@@ -1069,7 +1091,7 @@ export async function moveAwayFromEntity(bot, entity, distance = 16) {
   /** Move away from the given entity. */
   const goal = new pf.goals.GoalFollow(entity, distance);
   const inverted_goal = new pf.goals.GoalInvert(goal);
-  bot.pathfinder.setMovements(new Movements(bot));
+  bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
   await bot.pathfinder.goto(inverted_goal);
   return true;
 }
@@ -1081,7 +1103,7 @@ export async function avoidEnemies(bot, distance = 16) {
   while (enemy) {
     const follow = new pf.goals.GoalFollow(enemy, distance + 1);
     const inverted_goal = new pf.goals.GoalInvert(follow);
-    bot.pathfinder.setMovements(new Movements(bot));
+    bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
     bot.pathfinder.setGoal(inverted_goal, true);
     await new Promise((resolve) => setTimeout(resolve, 500));
     enemy = world.getNearestEntityWhere(bot, (entity) => mc.isHostile(entity), distance);
@@ -1198,7 +1220,7 @@ export async function tillAndSow(bot, x, y, z, seedType = null) {
   }
   if (bot.entity.position.distanceTo(block.position) > 4.5) {
     const pos2 = block.position;
-    bot.pathfinder.setMovements(new Movements(bot));
+    bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
     await goToGoal(bot, new pf.goals.GoalNear(pos2.x, pos2.y, pos2.z, 4));
   }
   if (block.name !== "farmland") {
@@ -1233,7 +1255,7 @@ export async function activateNearestBlock(bot, type) {
   }
   if (bot.entity.position.distanceTo(block.position) > 4.5) {
     const pos = block.position;
-    bot.pathfinder.setMovements(new Movements(bot));
+    bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
     await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4));
   }
   await bot.activateBlock(block);

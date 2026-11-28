@@ -1,4 +1,21 @@
-// Version: 1.4.1
+// Version: 1.5.0
+//
+// 1.5.0 (2026-11-28, direct report -- "look deeper. the bots are NOT moving, even when they say
+// they are"): the real, dominant root cause, found live on dgx-spark after the arbiter-deadlock
+// fix (Phase 18) let commands actually run again: every tuning value this file applies
+// (canOpenDoors, liquidCost, entityCost, digCost, blocksCantBreak exclusions, scaffolding
+// placement guard) was only ever installed on ONE Movements instance at startup -- but skills.js's
+// own ~18 navigation call sites each build a brand-new, untuned `new Movements(bot)` for their own
+// need and setMovements() with THAT instead, discarding every tuning for the call's duration.
+// Untuned digCost defaults to 1 (the library's own value, confirmed in
+// node_modules/mineflayer-pathfinder/lib/movements.js), which explodes the search's branching
+// factor against any non-trivial destination -- confirmed live: `!goToCoordinates` for a 56-70
+// cost route visited 1000-2400+ nodes per 1000ms search, timed out every time, never found a
+// route, and the stuck-burst detector abandoned every ~12 seconds, forever, with zero net
+// movement. New exported `tuneMovements(bot, movements)` (the old inline tuning, unchanged, now
+// reusable) and `exclusionBlockIds(bot)` (the blocksCantBreak scan, now cached once per process
+// instead of repeated on every call). `setupPathfinding()` itself calls it on its own startup
+// instance; skills.js 1.2.0 wires every one of its own call sites through it too.
 //
 // 1.4.1 (2026-11-27, Minecraft bots restart Phase 4): isProtectedBlockName's import moved from
 // ./actions.js to ./action-vocab.js -- actions.js was archived (MINECRAFT_BOTS_RESTART_PLAN.md),
@@ -51,11 +68,78 @@ import { SwimMovements, installDoorSupport, installSteppedGoto } from "./swim-mo
 import { isProtectedBlockName } from "./action-vocab.js";
 import { wouldBlockAccess } from "./shelter.js";
 
-export function setupPathfinding(bot, { username: USERNAME }) {
-  // SwimMovements (swim-movements.js): stock Movements can walk across open water at a
-  // constant Y-level but can never change depth once already in it -- see that file's own
-  // comment for the confirmed library gap this closes (water crossings only, lava unaffected).
-  const movements = new SwimMovements(bot);
+// Cached across every call in this process: bot.registry doesn't change at runtime for a given
+// server version, and this loop walks the full block registry (1000+ ids) -- computed once at
+// startup for setupPathfinding()'s own instance, it would otherwise re-walk the whole registry on
+// every single one of skills.js's ~18 tuneMovements() calls per bot per minute.
+let cachedExclusionIds = null;
+function exclusionBlockIds(bot) {
+  if (cachedExclusionIds) return cachedExclusionIds;
+  const ids = new Set();
+  for (const block of bot.registry.blocksArray) {
+    // Direct request, 2026-09-08 ("before they dig or destroy a block, they should make sure it
+    // is not a functional block like a bed or a furnace... or any other form of crafted item or
+    // block"). Confirmed against mineflayer-pathfinder's own movements.js source: its default
+    // blocksCantBreak only ever protects chests and non-diggable blocks (bedrock etc.) from being
+    // auto-dug through while routing around an obstacle -- a furnace, bed, or bookshelf sitting in
+    // a bot's way is "diggable" by that library's own definition and gets bulldozed exactly like
+    // stone would. Adds every real functional/crafted block (isProtectedBlockName()) to
+    // blocksCantBreak, so this holds regardless of WHY the pathfinder wanted to dig, not just for
+    // one action's own deliberate target check.
+    //
+    // Direct live report, 2026-09-21 ("group of bots standing in the open, not moving or running,
+    // being actively attacked -- automation failure"), traced back to the same day's own
+    // MAX_DIG_LABOR_COST fix (swim-movements.js 1.1.0, added to solve the wall-vs-door regression
+    // below): it flattens laborCost for EVERY diggable block down to the same ceiling regardless
+    // of actual hardness, so netherite_block/obsidian (a REAL 75-second dig even well-tooled) read
+    // as identically "cheap" as a plank wall, and pathfinder kept choosing routes through them,
+    // starting the dig, getting interrupted by some other periodic check, and recomputing the
+    // identical "cheap" route into the identical abort, forever -- exactly what "standing still
+    // while being hit" looks like from outside. The right fix isn't lowering the cap back down
+    // (reopens the wall-vs-door regression) -- it's excluding blocks no reasonable cost tuning
+    // should ever call "cheap." HARDNESS_THRESHOLD=10 is a wide, deliberately conservative gap:
+    // every normal terrain/building material this fleet builds with or digs through tops out at
+    // hardness 5 (iron_block, diamond_block, coal_block) or well under (stone 1.5, deepslate 3) --
+    // obsidian/netherite_block/ancient_debris/crying_obsidian/respawn_anchor all sit at 30-50, a
+    // clean, wide separation with nothing real in between. Deliberately excluded from
+    // isProtectedBlockName() (which also drives "mine"'s own deliberate-target refusal) rather
+    // than added there -- a bot deliberately choosing to reclaim a stored netherite/diamond/iron
+    // block should still be able to via "mine"; this only stops pathfinder from treating one as an
+    // incidental shortcut while routing to somewhere else entirely.
+    const HARDNESS_THRESHOLD = 10;
+    if (isProtectedBlockName(block.name) || (typeof block.hardness === "number" && block.hardness >= HARDNESS_THRESHOLD)) {
+      ids.add(block.id);
+    }
+  }
+  cachedExclusionIds = ids;
+  return ids;
+}
+
+/**
+ * Applies this project's own hard-won movement tuning to `movements` (canOpenDoors, liquid/entity/
+ * dig cost, the blocksCantBreak exclusions above, scaffolding-placement guarding) and returns it.
+ *
+ * Direct finding, 2026-11-28 ("they still claim things that are not possible, as they are not
+ * moving in world"): setupPathfinding() applied all of this to ONE instance at startup and
+ * installed it as the bot's default via bot.pathfinder.setMovements(movements) -- but skills.js's
+ * own ~18 navigation call sites (goToGoal, goToPosition, goToPlayer, followPlayer, attack,
+ * collectBlock's manual retry, placeBlock, pickupNearbyItems, ...) each build a brand-new
+ * `new Movements(bot)` for their own specific need and call setMovements() with THAT instead,
+ * silently discarding every one of these tunings for the duration of that call. A bare, untuned
+ * Movements has digCost=1 (mineflayer-pathfinder's own library default, confirmed in
+ * node_modules/mineflayer-pathfinder/lib/movements.js) -- against any non-trivial destination the
+ * search considers digging through nearly anything as cheap as walking around it, exploding the
+ * branching factor into thousands of visited nodes within goToGoal()'s own 1000ms getPathTo
+ * budget and timing out without ever finding a route. Confirmed live on dgx-spark: Babs issuing
+ * `!goToCoordinates(28,70,-14,1)` for iron ore produced repeated `path_update status=timeout`
+ * (1000-2400+ visited nodes each attempt) and zero net movement, cycling through the stuck-burst
+ * detector's 3-strikes abandon every ~12 seconds, forever -- the model narrates an action, the
+ * command "runs," and nothing physically moves. Exported so skills.js can apply this SAME
+ * baseline to its own fresh instances before layering its own narrower overrides (e.g. a lower
+ * digCost for an explicitly non-destructive attempt, or canDig=false for a no-dig item pickup) on
+ * top, instead of starting from the library's bare, untuned defaults every time.
+ */
+export function tuneMovements(bot, movements) {
   // mineflayer-pathfinder defaults canOpenDoors to false, with its own comment: "Causes
   // issues. Probably due to none paper servers." Direct report: bots navigate badly around
   // doors, ladders, and stairs -- doors are the one of those three with a known, named,
@@ -126,59 +210,9 @@ export function setupPathfinding(bot, { username: USERNAME }) {
   // (MAX_DIG_LABOR_COST, swim-movements.js 1.1.0) so raising digCost back up is finally safe --
   // see that file's own comment for the full reasoning.
   movements.digCost = 15;
-  // Direct request, 2026-09-08 ("before they dig or destroy a block, they should make sure it
-  // is not a functional block like a bed or a furnace... or any other form of crafted item or
-  // block"). Confirmed against mineflayer-pathfinder's own movements.js source: its default
-  // blocksCantBreak only ever protects chests and non-diggable blocks (bedrock etc.) from being
-  // auto-dug through while routing around an obstacle -- a furnace, bed, or bookshelf sitting in
-  // a bot's way is "diggable" by that library's own definition and gets bulldozed exactly like
-  // stone would. Adds every real functional/crafted block (isProtectedBlockName(), actions.js --
-  // the same shared list "mine" now also refuses to deliberately target) to blocksCantBreak, so
-  // this holds regardless of WHY the pathfinder wanted to dig, not just for one action's own
-  // deliberate target check.
-  for (const block of bot.registry.blocksArray) {
-    if (isProtectedBlockName(block.name)) movements.blocksCantBreak.add(block.id);
-  }
-  // Direct live report, 2026-09-21 ("group of bots standing in the open, not moving or running,
-  // being actively attacked -- automation failure"), traced back to this same day's own
-  // MAX_DIG_LABOR_COST fix (swim-movements.js 1.1.0, added to solve the wall-vs-door regression).
-  // Confirmed live: Mayor, Nell, and Bob were all independently hitting
-  // `dig_error target: netherite_block` at nearly the same home-base coordinates, over and over.
-  // Measured the real digTime: netherite_block/obsidian take 75000ms to dig even with a netherite
-  // pickaxe + efficiency 5 (hardness 50 barely responds to efficiency at all) -- a REAL 75-second
-  // dig attempt, not a cheap one. The labor-cost cap that makes doors-vs-walls tuning safe has a
-  // real cost: it flattens laborCost for EVERY diggable block down to the same ceiling regardless
-  // of actual hardness, so a block that should cost 3000+ (and therefore never look worth
-  // attempting) now reads as identically "cheap" as a plank wall. Pathfinder kept choosing this
-  // route, starting a real 75-second dig, and almost immediately getting interrupted by some
-  // OTHER periodic check in the same process (self-defense fires every 2s) -- bot.stopDigging()
-  // aborts the in-flight dig, which the library reports as the same dig_error, and the next tick
-  // recomputes the identical "cheap" route into the identical abort, forever. During combat, this
-  // is exactly what "standing still while being hit" looks like from outside: attack's own
-  // chase-to-target movement (bot.pvp shares this same movements object) thrashing on this loop
-  // instead of ever actually closing distance or landing a hit.
-  //
-  // The right fix isn't to lower the cap back down (that reopens §50's own wall-vs-door
-  // regression) -- it's to stop letting the cap apply to blocks no reasonable cost tuning should
-  // ever call "cheap" in the first place. blocksCantBreak already excludes furnaces/chests/doors
-  // from casual auto-dig-while-routing without making them permanently unbreakable outright (a
-  // bot that wants one gone still can via a deliberate action); the same reasoning extends
-  // naturally to real-world hardness. HARDNESS_THRESHOLD=10 is a wide, deliberately conservative
-  // gap: every normal terrain/building material this fleet actually builds with or digs through
-  // tops out at hardness 5 (iron_block, diamond_block, coal_block) or well under (stone 1.5,
-  // deepslate 3) -- obsidian/netherite_block/ancient_debris/crying_obsidian/respawn_anchor all
-  // sit at 30-50, a clean, wide separation with nothing real in between. Deliberately excluded
-  // from isProtectedBlockName() (which also drives "mine"'s own deliberate-target refusal, with
-  // an explicit "that's a placed/crafted block" message) rather than added there -- a bot
-  // deliberately choosing to reclaim a stored netherite/diamond/iron block should still be able
-  // to via "mine"; this only ever stops pathfinder from treating one as an incidental shortcut
-  // while routing to somewhere else entirely.
-  const HARDNESS_THRESHOLD = 10;
-  for (const block of bot.registry.blocksArray) {
-    if (typeof block.hardness === "number" && block.hardness >= HARDNESS_THRESHOLD) {
-      movements.blocksCantBreak.add(block.id);
-    }
-  }
+  // blocksCantBreak exclusions (protected/functional blocks, hardness-based) -- see
+  // exclusionBlockIds()'s own comment above for the full reasoning behind each.
+  for (const id of exclusionBlockIds(bot)) movements.blocksCantBreak.add(id);
   // Direct request, 2026-10-07 ("never place a block that will impede access to a chest or bed or
   // door"). The actions.js placement sites are the deliberate half; this is the incidental one --
   // pathfinder's own scaffolding mechanic places a block to bridge a gap or pillar up, chosen by
@@ -187,10 +221,21 @@ export function setupPathfinding(bot, { username: USERNAME }) {
   // mineflayer-pathfinder's own documented hook for exactly this: a function per candidate
   // placement returning a cost, where >= 100 excludes it outright. Guarded rather than assumed --
   // this process must not fail to spawn over a vendor property that moved, and a missing hook
-  // leaves only the scaffolding path uncovered, not any of the deliberate ones.
+  // leaves only the scaffolding path uncovered, not any of the deliberate ones. (The "no hook"
+  // diagnostic log lives in setupPathfinding() itself, once at startup -- not here, where it
+  // would otherwise fire on every one of skills.js's many calls per bot per minute.)
   if (Array.isArray(movements.exclusionAreasPlace)) {
     movements.exclusionAreasPlace.push((block) => (block?.position && wouldBlockAccess(bot, block.position) ? 100 : 0));
-  } else {
+  }
+  return movements;
+}
+
+export function setupPathfinding(bot, { username: USERNAME }) {
+  // SwimMovements (swim-movements.js): stock Movements can walk across open water at a
+  // constant Y-level but can never change depth once already in it -- see that file's own
+  // comment for the confirmed library gap this closes (water crossings only, lava unaffected).
+  const movements = tuneMovements(bot, new SwimMovements(bot));
+  if (!Array.isArray(movements.exclusionAreasPlace)) {
     console.log(`[${USERNAME}] pathfinder has no exclusionAreasPlace -- scaffolding placements are unguarded`);
   }
   bot.pathfinder.setMovements(movements);
