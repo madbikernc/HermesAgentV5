@@ -1,4 +1,13 @@
-// Version: 1.6.0
+// Version: 1.7.0
+//
+// 1.7.0 (2026-11-28, direct report -- "still no victory. they have not noticeably moved in
+// hours"): a third land-stuck shape, worse than 1.2.0's "resting against a step" one -- a lateral
+// corner/edge wedge against this world's own oak_log/oak_leaves tree terrain, confirmed live with
+// a raw probe bot (reproduced within 2-3 physics ticks of holding forward near a tree). New
+// physicsTick listener gated on the actual wedge signature (collided horizontally, both
+// horizontal velocity components ~0, for a couple of consecutive ticks) rather than on jump being
+// held, since mineflayer-pathfinder never requests jump for what it scores as a flat walk. See
+// the new listener's own comment, right after 1.2.0's, for the full live evidence.
 //
 // 1.6.0 (2026-11-28, direct report -- "look deeper. the bots are NOT moving, even when they say
 // they are"): a second, independent root cause found right after 1.5.0's own stuck-burst detector
@@ -501,6 +510,42 @@ export function setupPathfinding(bot, { username: USERNAME }) {
   bot.on("physicsTick", () => {
     if (bot.entity?.isInWater || !bot.pathfinder?.isMoving?.() || !bot.getControlState("jump")) return;
     if (bot.entity?.onGround || !bot.entity?.velocity || bot.entity.velocity.y > 0) return;
+    bot.entity.velocity.y = 0.42;
+  });
+  // Direct report, 2026-11-28 ("still no victory, they have not noticeably moved in hours"): a
+  // third, more severe land case than 1.2.0's own "resting against a step" one just above, caught
+  // live with a raw probe bot (no pathfinder, no plugins, nothing but forward+sprint+jump control
+  // states) in this world's own leaf/log tree terrain -- isCollidedHorizontally flips true and
+  // velocity.x/z both collapse to ~0 within 2-3 ticks (under 150ms) of walking toward an oak_log
+  // trunk or an oak_leaves block's corner, and she stays wedged there, frozen to 3 decimal places,
+  // for the rest of the run (280+ ticks measured, 14+ seconds, well past this file's own triage
+  // log showing the identical shape recurring 37000+ times over two days). The 1.2.0 assist just
+  // above cannot reach this case at all: its own gate requires jump to be HELD, but
+  // mineflayer-pathfinder never requests jump for what it thinks is a flat, same-height walk (the
+  // real-world bots' own DEBUG_PHYSICS confirmed jump=false throughout) -- and even in the raw
+  // probe, WITH jump held the whole time, onGround goes false once wedged and never recovers, so
+  // the library's own onGround-gated jump trigger can't refire either; this is a lateral
+  // corner/edge wedge, not a step she merely needs a boost to clear. Same established mechanic as
+  // 1.2.0 (the exact vel.y=0.42 landing-jump impulse, not a teleport -- that shape was tried for
+  // the step case and torn out on direct instruction), just gated on the actual wedge signature
+  // instead of on jump being held: collided horizontally, both horizontal velocity components
+  // near zero, moving toward a goal, for WEDGE_TICK_THRESHOLD consecutive ticks (fast, since this
+  // is a sub-second problem, not 1.5.0's multi-second one) so a single incidental corner-bump mid
+  // ‑turn doesn't false-trigger. Self-limiting exactly like 1.2.0: the injected impulse makes
+  // vel.y positive, so the streak's own velocity check can't be satisfied again until she's
+  // wedged afresh.
+  const WEDGE_TICK_THRESHOLD = 2;
+  const WEDGE_VELOCITY_EPSILON = 0.01;
+  let wedgeStreak = 0;
+  bot.on("physicsTick", () => {
+    if (!bot.pathfinder?.isMoving?.() || bot.entity?.isInWater) { wedgeStreak = 0; return; }
+    const vel = bot.entity?.velocity;
+    const wedged = !bot.entity?.onGround && bot.entity?.isCollidedHorizontally && vel &&
+      Math.abs(vel.x) < WEDGE_VELOCITY_EPSILON && Math.abs(vel.z) < WEDGE_VELOCITY_EPSILON;
+    if (!wedged) { wedgeStreak = 0; return; }
+    wedgeStreak++;
+    if (wedgeStreak < WEDGE_TICK_THRESHOLD) return;
+    wedgeStreak = 0;
     bot.entity.velocity.y = 0.42;
   });
   // Direct report, 2026-11-27 ("they're still standing there seemingly stuck"), a long-standing

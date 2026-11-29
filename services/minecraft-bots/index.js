@@ -1,4 +1,11 @@
-// Version: 4.12.0
+// Version: 4.13.0
+//
+// 4.13.0 (2026-11-29, direct instruction following "evaluate their actions for useful progress"):
+// the 4.10.0 decision-stall NOTICE is advisory text only -- confirmed live, the model ignored it
+// for 150-245 consecutive ticks on both bots (a !goToSurface() no-op, separately fixed in
+// skills.js 1.4.0). decisionTick() now hard-refuses to run a command signature again once it has
+// repeated past STALL_HARD_BLOCK_THRESHOLD with zero inventory change, rather than only nudging.
+// See decisionTick()'s own comment, right above the refusal check, for the full reasoning.
 //
 // 4.12.0 (2026-11-28, direct request -- "they still claim things that are not possible, as they
 // are not moving in world" -- found right after merging in 4.9.0-4.11.0 below, a SEPARATE
@@ -518,6 +525,14 @@ function commandSignature(reply) {
 }
 
 const STALL_REPEAT_THRESHOLD = 3;
+// 4.13.0: direct instruction following "evaluate their actions for useful progress" -- confirmed
+// live, the STALL_REPEAT_THRESHOLD NOTICE below fired on tick 3 and kept firing on every tick
+// after, and the model kept re-issuing the identical no-progress !goToSurface() anyway, 150-245
+// times in a row (that specific no-op is separately fixed in skills.js 1.4.0, but the model
+// ignoring its own repeated NOTICE this many times means advisory text alone can't be trusted to
+// stop a future stall by a different command). Past this many repeats, the command is refused
+// outright instead of run again.
+const STALL_HARD_BLOCK_THRESHOLD = 6;
 let lastCommandSignature = null;
 let stalledRepeats = 0;
 
@@ -546,6 +561,12 @@ async function decisionTick() {
   pushHistory("assistant", reply);
   if (containsCommand(reply)) {
     const signature = commandSignature(reply);
+    if (signature === lastCommandSignature && stalledRepeats >= STALL_HARD_BLOCK_THRESHOLD) {
+      console.log(`[${USERNAME}] decision stall -- refusing to run ${signature} again, already repeated ${stalledRepeats}x with no inventory change`);
+      pushHistory("user", `Command result: refused to run -- ${signature} has produced no progress ` +
+        `${stalledRepeats} times in a row and will not be run again. Pick a genuinely different command.`);
+      return;
+    }
     const beforeInventory = describeInventory();
     bot.output = "";
     const result = await executeCommand(bot, reply, { tier: OWNERS.GOAL_STEP });

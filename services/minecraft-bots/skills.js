@@ -1,4 +1,13 @@
-// Version: 1.3.0
+// Version: 1.4.0
+//
+// 1.4.0 (2026-11-29, direct instruction following "evaluate their actions for useful progress" --
+// a fresh live journal pull showed both bots frozen in place for 150-245 decision ticks straight):
+// goToSurface() reported success and logged "You have reached..."/"Going to the surface at y=Y"
+// every single time it ran, even when the bot was already standing on the topmost block of its
+// own column and never moved an inch -- the decision-stall NOTICE (4.10.0) kept firing and kept
+// being ignored because, from the model's side, the command never actually failed. goToSurface()
+// now detects the already-there case up front and reports it as a distinct, non-success outcome
+// instead of calling goToPosition at all. See skills.js's own goToSurface() for the full comment.
 //
 // 1.3.0 (2026-11-28, direct report -- "look deeper. the bots are NOT moving, even when they say
 // they are"): adaptation 1 below ("SwimMovements... carries the water-handling/dig-cost/climb-
@@ -1462,8 +1471,19 @@ export async function goToSurface(bot) {
   for (let y = 360; y > -64; y--) {
     const block = bot.blockAt(new Vec3(pos.x, y, pos.z));
     if (!block || block.name === "air" || block.name === "cave_air") continue;
-    await goToPosition(bot, block.position.x, block.position.y + 1, block.position.z, 0);
-    log(bot, `Going to the surface at y=${y + 1}.`);
+    const surfaceY = block.position.y + 1;
+    // 1.4.0: the bot standing on the topmost block of its own column is exactly this loop's own
+    // target -- goToPosition would then report a trivial "You have reached..." without the bot
+    // moving at all, identical in text to a real arrival after real travel. Confirmed live: both
+    // bots sat frozen in place for 150-245 decision ticks straight, repeatedly calling this with
+    // zero inventory change, because every single call "succeeded". Reporting this case on its
+    // own, distinctly, as a failure gives the decision loop an actual signal to act on.
+    if (Math.abs(pos.y - surfaceY) < 1) {
+      log(bot, `Already at the surface (y=${Math.round(pos.y)}) -- nothing to do.`);
+      return false;
+    }
+    await goToPosition(bot, block.position.x, surfaceY, block.position.z, 0);
+    log(bot, `Going to the surface at y=${surfaceY}.`);
     return true;
   }
   return false;

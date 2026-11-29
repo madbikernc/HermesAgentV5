@@ -1,4 +1,12 @@
-// Version: 1.0.0
+// Version: 1.1.0
+//
+// 1.1.0 (2026-11-29, direct instruction following "evaluate their actions for useful progress"):
+// the NOTICE text alone (4.10.0, below) was confirmed live to be insufficient -- the model ignored
+// it for 150-245 consecutive ticks on both bots. index.js 4.13.0 adds a hard refusal past
+// STALL_HARD_BLOCK_THRESHOLD repeats, mirrored here the same way trackStall() mirrors the original
+// counting logic -- see shouldHardBlock() below.
+//
+// 1.0.0
 //
 // Unit checks: index.js's decision-stall detector (4.10.0). Direct instruction ("fix that"),
 // following up on the muse planning/retry gap flagged -- not fixed -- when the two live
@@ -35,6 +43,7 @@ function commandSignature(reply) {
 }
 
 const STALL_REPEAT_THRESHOLD = 3;
+const STALL_HARD_BLOCK_THRESHOLD = 6;
 
 // Mirrors decisionTick()'s own inline logic: given the running state and this tick's inputs,
 // returns the new {lastCommandSignature, stalledRepeats}. This attempt itself always counts as
@@ -44,6 +53,13 @@ function trackStall(state, signature, inventoryChanged) {
   const matches = signature === state.lastCommandSignature && !inventoryChanged;
   const stalledRepeats = matches ? state.stalledRepeats + 1 : 1;
   return { lastCommandSignature: signature, stalledRepeats };
+}
+
+// Mirrors decisionTick()'s own refusal check (4.13.0): evaluated BEFORE this tick's attempt is
+// counted, against the streak left over from the previous tick -- so this is "would the real
+// decisionTick refuse to even run this", not "has it now crossed the threshold".
+function shouldHardBlock(state, signature) {
+  return signature === state.lastCommandSignature && state.stalledRepeats >= STALL_HARD_BLOCK_THRESHOLD;
 }
 
 test('commandSignature: two different narrations wrapping the identical command are the same signature', () => {
@@ -92,6 +108,44 @@ test('Decision stall: a different command never accumulates toward the old one\'
   state = trackStall(state, commandSignature('!craftRecipe("stone_pickaxe", 1)'), false);
   state = trackStall(state, commandSignature('!collectBlocks("cobblestone", 3)'), false); // switched commands
   assert.equal(state.stalledRepeats, 1, 'switching commands resets the streak to just this one attempt');
+});
+
+test('Hard block: a command repeating below the hard-block threshold still runs', () => {
+  let state = { lastCommandSignature: null, stalledRepeats: 0 };
+  const sig = commandSignature('!goToSurface()');
+  for (let i = 0; i < STALL_HARD_BLOCK_THRESHOLD - 1; i++) {
+    assert.equal(shouldHardBlock(state, sig), false, `attempt ${i + 1}: must not be blocked yet`);
+    state = trackStall(state, sig, false);
+  }
+});
+
+test('Hard block: a command repeating at or past the hard-block threshold is refused', () => {
+  let state = { lastCommandSignature: null, stalledRepeats: 0 };
+  const sig = commandSignature('!goToSurface()');
+  for (let i = 0; i < STALL_HARD_BLOCK_THRESHOLD; i++) state = trackStall(state, sig, false);
+  assert.equal(state.stalledRepeats, STALL_HARD_BLOCK_THRESHOLD);
+  assert.equal(shouldHardBlock(state, sig), true, 'the next identical attempt must be refused outright');
+  // ...and stays refused on every further tick, not just the one that crossed the line.
+  assert.equal(shouldHardBlock(state, sig), true, 'still refused one tick later');
+});
+
+test('Hard block: switching to a genuinely different command is never blocked, however long the old streak was', () => {
+  let state = { lastCommandSignature: null, stalledRepeats: 0 };
+  const sig = commandSignature('!goToSurface()');
+  for (let i = 0; i < STALL_HARD_BLOCK_THRESHOLD + 5; i++) state = trackStall(state, sig, false);
+  const otherSig = commandSignature('!collectBlocks("oak_log", 1)');
+  assert.equal(shouldHardBlock(state, otherSig), false, 'a different command is never refused by the old streak');
+});
+
+test('index.js: decisionTick() hard-refuses a command past the hard-block threshold instead of running it again', () => {
+  const body = between(indexSrc, 'async function decisionTick()', 'guardedInterval(decisionTick');
+  assert.match(body, /stalledRepeats\s*>=\s*STALL_HARD_BLOCK_THRESHOLD/, 'the refusal must be gated on the hard-block threshold constant');
+  assert.match(body, /refused to run/i, 'the refusal text must actually say the command was refused');
+  // The refusal must `return` before reaching executeCommand -- otherwise it is only a second
+  // NOTICE, not an actual refusal to run the command again.
+  const refusalIdx = body.search(/stalledRepeats\s*>=\s*STALL_HARD_BLOCK_THRESHOLD/);
+  const executeIdx = body.indexOf('await executeCommand(bot, reply');
+  assert(refusalIdx >= 0 && executeIdx > refusalIdx, 'the hard-block check must come before executeCommand runs');
 });
 
 // The checks above only verify this file's own hand-written mirror of decisionTick()'s logic --

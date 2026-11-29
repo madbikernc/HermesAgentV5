@@ -1,4 +1,11 @@
-// Version: 2.8.0
+// Version: 2.10.0
+// 2.10.0 (2026-11-29): runs the new unit/go-to-surface.test.mjs (skills.js 1.4.0's already-at-the-
+// surface no-op fix) and re-runs the extended unit/decision-stall.test.mjs (index.js 4.13.0's hard
+// refusal past STALL_HARD_BLOCK_THRESHOLD) -- the "evaluate their actions for useful progress"
+// finding that both bots were frozen 150-245 ticks straight calling !goToSurface() for nothing.
+// 2.9.0 (2026-11-28): runs unit/wedge-jump.test.mjs (pathfinding.js 1.7.0's lateral wedge-recovery
+// jump -- the tree-terrain corner/edge wedge fix for "still no victory, they have not noticeably
+// moved in hours").
 // 2.8.0 (2026-11-28): runs unit/movement-tuning.test.mjs (pathfinding.js 1.6.0's tuneMovements()/
 // exclusionBlockIds(), skills.js 1.3.0's wiring -- the untuned-Movements/digCost=1 fix for "look
 // deeper, they still aren't moving").
@@ -212,5 +219,7 @@ await import('./unit/decision-stall.test.mjs');
 await import('./unit/chat-truthfulness.test.mjs');
 await import('./unit/stop-cancel-only.test.mjs');
 await import('./unit/movement-tuning.test.mjs');
+await import('./unit/wedge-jump.test.mjs');
+await import('./unit/go-to-surface.test.mjs');
 
 console.log(`${passedCount()} unit checks passed.`);
