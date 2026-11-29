@@ -1,4 +1,9 @@
-// Version: 2.10.0
+// Version: 2.11.0
+// 2.11.0 (2026-11-29): runs the new unit/world-memory.test.mjs (world-memory.js 2.1.0's
+// forgetSighting()/findNearby() -- the "use existing tables within a reasonable range rather
+// than place a new one or waste resources creating one" fix for the 6-ghost-entry crafting_table
+// evidence; craftRecipe()'s own new behavior is covered in tests/legacy-baseline/crafting.test.mjs
+// instead, since skills.js already has real-bot-mock coverage there).
 // 2.10.0 (2026-11-29): runs the new unit/go-to-surface.test.mjs (skills.js 1.4.0's already-at-the-
 // surface no-op fix) and re-runs the extended unit/decision-stall.test.mjs (index.js 4.13.0's hard
 // refusal past STALL_HARD_BLOCK_THRESHOLD) -- the "evaluate their actions for useful progress"
@@ -221,5 +226,6 @@ await import('./unit/stop-cancel-only.test.mjs');
 await import('./unit/movement-tuning.test.mjs');
 await import('./unit/wedge-jump.test.mjs');
 await import('./unit/go-to-surface.test.mjs');
+await import('./unit/world-memory.test.mjs');
 
 console.log(`${passedCount()} unit checks passed.`);

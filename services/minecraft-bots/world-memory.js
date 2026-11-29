@@ -1,4 +1,19 @@
-// Version: 2.0.0
+// Version: 2.1.0
+//
+// 2.1.0 (2026-11-29): direct instruction, "fix it. they should use existing tables within a
+// reasonable range rather than place a new one or waste resources creating one" -- two gaps found
+// evaluating that complaint. (1) A sighting was only ever written, never retracted -- confirmed
+// live, 6 crafting_table rows scattered across one play area despite craftRecipe() always
+// picking its temporary table back up right after use, so every disposable placement left a
+// permanent ghost entry claiming a table still stood there. forgetSighting() now writes a
+// tombstone over a removed sighting's own key (never a real DELETE -- hermes-memory has no
+// delete route, and adding one means touching and restarting a shared fleet singleton other
+// services also depend on; a tombstone value this file's own reader filters out gets the same
+// result with far smaller blast radius), and getKnownSightings() now excludes tombstoned rows.
+// (2) There was no way for a caller to ask "is one already known nearby" before deciding to place
+// a fresh one -- only findClosest() existed (unconditional, no range cutoff; built for the
+// "/closest" chat command, not for a skill deciding whether making a new one is even necessary).
+// findNearby() adds that cutoff.
 //
 // 2.0.0 (2026-11-27): direct request, "make the world memory reachable from bots on both
 // nodes" -- 1.0.0's local-file design never actually crossed hosts: /mnt/hermes-data is NOT a
@@ -85,10 +100,21 @@ export async function recordSightingIfNotable(name, position) {
   }
 }
 
+// A removed sighting is recorded here, not deleted -- hermes-memory has no delete route, and
+// every reader below filters a tombstoned row out exactly as if it had never existed.
+export async function forgetSighting(name, position) {
+  if (!isNotableDiscovery(name)) return;
+  try {
+    await setState(`${name}:${posKey(position)}`, { removed: true, removedAt: new Date().toISOString() });
+  } catch (err) {
+    console.error("world-memory: failed to forget a sighting:", err.message);
+  }
+}
+
 export async function getKnownSightings(name) {
   try {
     const rows = await listState();
-    return rows.filter((r) => r.key.startsWith(`${name}:`)).map((r) => r.value);
+    return rows.filter((r) => r.key.startsWith(`${name}:`) && !r.value.removed).map((r) => r.value);
   } catch (err) {
     console.error("world-memory: failed to read known sightings:", err.message);
     return [];
@@ -109,4 +135,14 @@ export async function findClosest(name, fromPosition) {
     }
   }
   return best ? { ...best, distance: bestDistance } : null;
+}
+
+// For a skill deciding whether making a new `name` is even necessary: the nearest known sighting
+// within `maxDistance`, or null if the closest one known is further than that (or nothing is
+// known at all) -- a caller should not be sent chasing a distant, possibly-stale sighting just
+// because it happens to be the closest one that exists anywhere.
+export async function findNearby(name, fromPosition, maxDistance) {
+  const closest = await findClosest(name, fromPosition);
+  if (!closest || closest.distance > maxDistance) return null;
+  return closest;
 }

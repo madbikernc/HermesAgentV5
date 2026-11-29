@@ -1,4 +1,20 @@
-// Version: 1.4.0
+// Version: 1.5.0
+//
+// 1.5.0 (2026-11-29, direct instruction: "fix it. they should use existing tables within a
+// reasonable range rather than place a new one or waste resources creating one"): craftRecipe()
+// already checked for a crafting table within 16 blocks before placing a new one, but that check
+// is local only -- bot.findBlocks() sees only this bot's own currently-loaded chunks, blind to a
+// table another bot (or this same bot, earlier) placed just out of range or in a chunk that
+// hasn't rendered for it right now. It now also asks world-memory (shared across both bots and
+// hosts) for a known table within craftingTableSearchRange before giving up and placing one.
+// Worse, when it DID place one out of necessity, it picked that exact table back up the moment
+// crafting finished -- confirmed live, 6 scattered crafting_table world-memory sightings despite
+// that, because every single craft needing a table paid to place-then-pick-up a disposable one
+// instead of ever leaving a real, reusable table behind. It no longer collects a table it placed;
+// it's left standing as a shared resource the next craft (by any bot) can walk to instead of
+// making its own. The ghost-sighting half of that live evidence is world-memory.js 2.1.0's own
+// fix -- collectBlock()/breakBlockAt() below now call its new forgetSighting() whenever a notable
+// block is actually destroyed, so a block that's gone stops being reported as known.
 //
 // 1.4.0 (2026-11-29, direct instruction following "evaluate their actions for useful progress" --
 // a fresh live journal pull showed both bots frozen in place for 150-245 decision ticks straight):
@@ -73,6 +89,7 @@
 
 import * as mc from "./mcdata.js";
 import * as world from "./world.js";
+import * as worldMemory from "./world-memory.js";
 import pf from "mineflayer-pathfinder";
 import Vec3 from "vec3";
 import { SwimMovements as Movements } from "./swim-movements.js";
@@ -107,8 +124,6 @@ async function equipHighestAttack(bot) {
 
 export async function craftRecipe(bot, itemName, num = 1) {
   /** Attempt to craft the given item name from a recipe. May craft many items. */
-  let placedTable = false;
-
   if (mc.getItemCraftingRecipes(bot, itemName) == null) {
     log(bot, `${itemName} is either not an item, or it does not have a crafting recipe!`);
     return false;
@@ -117,33 +132,38 @@ export async function craftRecipe(bot, itemName, num = 1) {
   let recipes = bot.recipesFor(mc.getItemId(bot, itemName), null, 1, null);
   let craftingTable = null;
   const craftingTableRange = 16;
+  // 1.5.0: wider than craftingTableRange on purpose -- this asks world-memory (shared across
+  // both bots and hosts, not just this bot's own loaded chunks), so it's worth walking a little
+  // further to an already-known table before paying to make a new one.
+  const craftingTableSearchRange = 48;
   placeTable: if (!recipes || recipes.length === 0) {
     recipes = bot.recipesFor(mc.getItemId(bot, itemName), null, 1, true);
     if (!recipes || recipes.length === 0) break placeTable;
 
     craftingTable = world.getNearestBlock(bot, "crafting_table", craftingTableRange);
     if (craftingTable === null) {
+      const known = await worldMemory.findNearby("crafting_table", bot.entity.position, craftingTableSearchRange);
+      if (known) {
+        await goToPosition(bot, known.x, known.y, known.z, 4);
+        craftingTable = world.getNearestBlock(bot, "crafting_table", craftingTableRange);
+      }
+    }
+    if (craftingTable === null) {
       const hasTable = world.getInventoryCounts(bot)["crafting_table"] > 0;
       if (hasTable) {
         const pos = world.getNearestFreeSpace(bot, 1, 6);
         await placeBlock(bot, "crafting_table", pos.x, pos.y, pos.z);
         craftingTable = world.getNearestBlock(bot, "crafting_table", craftingTableRange);
-        if (craftingTable) {
-          recipes = bot.recipesFor(mc.getItemId(bot, itemName), null, 1, craftingTable);
-          placedTable = true;
-        }
       } else {
         log(bot, `Crafting ${itemName} requires a crafting table.`);
         return false;
       }
-    } else {
-      recipes = bot.recipesFor(mc.getItemId(bot, itemName), null, 1, craftingTable);
     }
+    if (craftingTable) recipes = bot.recipesFor(mc.getItemId(bot, itemName), null, 1, craftingTable);
   }
   if (!recipes || recipes.length === 0) {
     const recipeInfo = mc.getItemCraftingRecipes(bot, itemName)[0][0];
     log(bot, `You do not have the resources to craft a ${itemName}. It requires: ${Object.entries(recipeInfo).map(([k, v]) => `${k}: ${v}`).join(", ")}.`);
-    if (placedTable) await collectBlock(bot, "crafting_table", 1);
     return false;
   }
 
@@ -162,7 +182,6 @@ export async function craftRecipe(bot, itemName, num = 1) {
   recordItemsCrafted(itemName, afterCount - beforeCount);
   if (craftLimit.num < num) log(bot, `Not enough ${craftLimit.limitingResource} to craft ${num}, crafted ${craftLimit.num}. You now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
   else log(bot, `Successfully crafted ${itemName}, you now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
-  if (placedTable) await collectBlock(bot, "crafting_table", 1);
 
   await equipBestArmor(bot);
 
@@ -430,7 +449,10 @@ export async function collectBlock(bot, blockType, num = 1, exclude = null) {
         await bot.collectBlock.collect(block);
         success = true;
       }
-      if (success) collected++;
+      if (success) {
+        collected++;
+        await worldMemory.forgetSighting(block.name, block.position);
+      }
       await autoLight(bot);
     } catch (err) {
       if (err.name === "NoChests") {
@@ -478,6 +500,7 @@ export async function breakBlockAt(bot, x, y, z) {
   if (bot.modes.isOn("cheat")) {
     bot.chat("/setblock " + Math.floor(x) + " " + Math.floor(y) + " " + Math.floor(z) + " air");
     log(bot, `Used /setblock to break block at ${x}, ${y}, ${z}.`);
+    await worldMemory.forgetSighting(block.name, block.position);
     return true;
   }
   if (bot.entity.position.distanceTo(block.position) > 4.5) {
@@ -498,6 +521,7 @@ export async function breakBlockAt(bot, x, y, z) {
   }
   await bot.dig(block, true);
   log(bot, `Broke ${block.name} at x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)}.`);
+  await worldMemory.forgetSighting(block.name, block.position);
   return true;
 }
 

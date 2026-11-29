@@ -1,4 +1,15 @@
-// Version: 1.0.0
+// Version: 1.1.0
+//
+// 1.1.0 (2026-11-29): direct instruction, "fix it. they should use existing tables within a
+// reasonable range rather than place a new one or waste resources creating one" -- craftRecipe()
+// (skills.js 1.5.0) now asks world-memory.js for a known table out of local sight before placing
+// one, and no longer picks a table it had to place back up afterward. This closes, with a
+// DIFFERENT mechanism, the exact capability gap the old "a reusable utility block found via
+// remembered location" test.todo named (visitRememberedSpot/longterm.js, archived, never ported)
+// -- that test.todo is replaced below by a real test against the new mechanism, and a second new
+// real test covers the no-longer-auto-collected table. Both talk to the real world-memory.js,
+// with globalThis.fetch replaced by an in-memory fake store (world-memory.js's own transport,
+// not its logic) rather than hitting the real fleet hermes-memory singleton from a unit test.
 //
 // Legacy baseline: ported from tests/unit/crafting-1.test.mjs and tests/unit/crafting-2.test.mjs
 // against the Mindcraft-ported architecture (skills.js/mcdata.js/equipment.js). See
@@ -18,7 +29,30 @@ import assert from "node:assert/strict";
 import { craftRecipe, smeltItem } from "../../skills.js";
 import * as mc from "../../mcdata.js";
 import { equipBestArmor, normalizeEnchants, installEnchantsFix } from "../../equipment.js";
+import { recordSightingIfNotable } from "../../world-memory.js";
 import { makeBot, V3 } from "./_mockbot.mjs";
+
+// world-memory.js talks to hermes-memory over plain fetch() (a module-level global, not an
+// injected client) -- replaced here with an in-memory fake store shaped like hermes-memory.py's
+// own /state routes (POST upserts by (agent,key), GET lists an agent's rows), so craftRecipe()'s
+// real calls into it exercise the real logic without reaching the actual fleet singleton.
+const memoryStore = new Map();
+globalThis.fetch = async (url, opts = {}) => {
+  const u = new URL(url);
+  if ((opts.method || "GET") === "POST" && u.pathname === "/state") {
+    const { agent, key, value } = JSON.parse(opts.body);
+    memoryStore.set(`${agent}\u0000${key}`, value);
+    return { ok: true, json: async () => ({}) };
+  }
+  if (u.pathname.startsWith("/state/")) {
+    const agent = u.pathname.slice("/state/".length);
+    const state = [...memoryStore.entries()]
+      .filter(([k]) => k.startsWith(`${agent}\u0000`))
+      .map(([k, value]) => ({ key: k.slice(agent.length + 1), value, updated_at: 0 }));
+    return { ok: true, json: async () => ({ state }) };
+  }
+  return { ok: false, status: 404, json: async () => ({ error: "no such route" }) };
+};
 
 // ---- Real behavioral tests -------------------------------------------------------------------
 
@@ -169,6 +203,88 @@ test("[legacy:crafting] Smelt: interrupting mid-batch still closes the furnace w
   assert.equal(closed, 1, "the furnace window is closed even though the batch was interrupted, not left open");
 });
 
+// 2026-11-29, direct instruction ("fix it... use existing tables within a reasonable range
+// rather than place a new one"): closes the capability gap the old "a reusable utility block
+// found via remembered location" check named, via world-memory.js rather than the archived
+// visitRememberedSpot -- see this file's own 1.1.0 header.
+test("[legacy:crafting] Craft: a table known to world-memory, out of local sight, is traveled to and reused instead of placing a new one", async () => {
+  memoryStore.clear();
+  const bot = makeBot({ inventory: { items: () => [], slots: [] } });
+  bot.version = "1.20.1";
+  const tableBlockId = mc.getBlockId(bot, "crafting_table");
+  const KNOWN_POS = { x: 20, y: 64, z: 0 }; // local range is 16; world-memory's own search range is 48
+  await recordSightingIfNotable("crafting_table", KNOWN_POS);
+
+  let arrived = false;
+  let gotoCalls = 0;
+  bot.pathfinder.goto = async () => {
+    gotoCalls++;
+    arrived = true;
+    bot.entity.position = new V3(KNOWN_POS.x, KNOWN_POS.y, KNOWN_POS.z); // the mock's own stand-in for real pathfinder movement
+  };
+  bot.findBlocks = (opts) =>
+    arrived && opts.matching({ type: tableBlockId, name: "crafting_table" })
+      ? [new V3(KNOWN_POS.x, KNOWN_POS.y, KNOWN_POS.z)]
+      : [];
+  bot.blockAt = (p) => ({ name: "crafting_table", position: p, type: tableBlockId, getProperties: () => ({}) });
+  bot.recipesFor = (_id, _m, _min, table) => (table ? [{ result: { id: 1, count: 1 }, ingredients: [] }] : []);
+  bot.craft = async () => {};
+
+  const ok = await craftRecipe(bot, "wooden_pickaxe", 1);
+  assert.equal(ok, true, bot.output);
+  assert.equal(gotoCalls, 1, "must actually travel toward the known table instead of giving up or placing a new one");
+});
+
+// Live evidence (2026-11-29): 6 scattered, permanently-ghosted crafting_table world-memory
+// sightings despite every one of them already having been picked back up -- the table a bot
+// places out of necessity never got to exist long enough for anything, this bot or another, to
+// actually reuse it. See this file's own 1.1.0 header.
+test("[legacy:crafting] Craft: a table placed out of necessity is left standing afterward, not immediately picked back up", async () => {
+  memoryStore.clear();
+  const bot = makeBot({
+    modes: { isOn: (m) => m === "cheat", pause() {}, unpause() {} }, // the cheat /setblock path, to avoid re-mocking real block placement
+    // world.getInventoryCounts() (craftRecipe's own "do I have a table to place" check) reads
+    // bot.inventory.slots, not items() -- both need the real entry.
+    inventory: { items: () => [{ name: "crafting_table", count: 1 }], slots: [{ name: "crafting_table", count: 1 }] },
+  });
+  bot.version = "1.20.1";
+  const tableBlockId = mc.getBlockId(bot, "crafting_table");
+  const FREE_POS = new V3(2, 64, 0);
+  const FREE_BELOW = new V3(2, 63, 0);
+  let placed = false;
+  bot.findBlocks = (opts) => {
+    const positions = [];
+    if (placed && opts.matching({ type: tableBlockId, name: "crafting_table" })) positions.push(FREE_POS);
+    if (!placed && opts.matching({ name: "air" })) positions.push(FREE_POS); // getNearestFreeSpace's own air search, before placement
+    return positions;
+  };
+  bot.blockAt = (p) => {
+    if (p.x === FREE_POS.x && p.y === FREE_POS.y && p.z === FREE_POS.z) {
+      return placed
+        ? { name: "crafting_table", position: p, type: tableBlockId, getProperties: () => ({}) }
+        : { name: "air", position: p, getProperties: () => ({}) };
+    }
+    if (p.x === FREE_BELOW.x && p.y === FREE_BELOW.y && p.z === FREE_BELOW.z) {
+      return { name: "dirt", position: p, drops: ["dirt"], diggable: true, getProperties: () => ({}) };
+    }
+    return { name: "air", position: p, getProperties: () => ({}) };
+  };
+  const origChat = bot.chat.bind(bot);
+  bot.chat = (msg) => { if (msg.includes("crafting_table")) placed = true; origChat(msg); };
+  bot.recipesFor = (_id, _m, _min, table) => (table ? [{ result: { id: 1, count: 1 }, ingredients: [] }] : []);
+  bot.craft = async () => {};
+
+  const ok = await craftRecipe(bot, "wooden_pickaxe", 1);
+  assert.equal(ok, true, bot.output);
+  assert.equal(placed, true, "must actually place a table when none is known anywhere");
+  // collectBlock() logs "Collected N crafting_table." on every path through it, called or not --
+  // whether or not it actually finds/removes the block in this bare mock (movements.safeToBreak()
+  // needs a far more real block shape than this test builds) is beside the point being proven
+  // here: that craftRecipe() never calls collectBlock("crafting_table", ...) at all anymore.
+  assert.doesNotMatch(bot.output, /collected \d+ crafting_table/i,
+    "the table it just placed must never be picked back up -- craftRecipe() must not call collectBlock() on it at all");
+});
+
 // ---- Mechanism-level gaps: no current equivalent, named rather than silently skipped ----------
 
 test.todo("[legacy:crafting-1] EFF gear refresh does nothing when no gear changed -- NOT PORTED: actions.js's periodic lastGearSignature-cached refresh loop was archived whole; index.js 4.x only calls equipBestArmor/equipBestWeapon once at spawn (plus whatever !equipBestGear is invoked explicitly), no periodic dedup-on-no-change loop exists to test.");
@@ -178,8 +294,6 @@ test.todo("[legacy:crafting-1] Resource-gathering override: gatherPlanks crafts 
 test.todo("[legacy:crafting-1] Resource-gathering override: TOOL_WORDS never collides with weaponStep's own text -- NOT PORTED: TOOL_WORDS/weaponStep/the freeform planner they fed are all archived with index.js's old goal engine; the new decision loop has no text-match-to-goal-type dispatch to test.");
 
 test.todo("[legacy:crafting-1] Craft: an urgent craft ('here') puts a carried table down beside her instead of walking to a far one -- NOT PORTED: the 'here'/urgency flag was goal-engine threading (weaponStep's own craft directive); craftRecipe() has no urgency concept -- it always evaluates distance-to-table the same way regardless of caller.");
-
-test.todo("[legacy:crafting-1] Craft: a reusable utility block found via remembered location skips making a duplicate -- NOT PORTED: 'remembered location' was longterm.js/rag-backend.js's visitRememberedSpot, both fully archived; craftRecipe() only ever looks at what world.getNearestBlock finds locally visible right now.");
 
 test.todo("[legacy:crafting-1] Craft: finding an already-placed utility block nearby gets remembered too -- NOT PORTED: noteNearbyResources()/goalTick's environmental-memory write-back lived in the archived goal engine; there is no memory layer in the new decision loop to record this into.");
 
