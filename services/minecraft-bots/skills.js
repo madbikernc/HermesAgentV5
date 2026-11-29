@@ -1,4 +1,21 @@
-// Version: 1.5.0
+// Version: 1.6.0
+//
+// 1.6.0 (2026-11-29, direct instruction: "look in the archive for the chest use/re-use/
+// consolidation fixes. examine them and bring them forward"): putInChest/takeFromChest used to
+// target the single nearest chest with zero awareness of what was already inside it --
+// ported the archived fleet's content-aware chest selection (action-chests.js's
+// rankStoreChests()/itemFamily(), now world-memory.js 2.2.0) so storing an item walks past a
+// nearer empty chest to a farther one already holding that item or its family, and taking an
+// item prefers a chest actually known to have it. New consolidateChests() ports the archived
+// consolidate_chests action: finds one item family split across two known chests and moves the
+// smaller pile into the larger, in whole stacks, leaving neither bot's own held items with it.
+// Every real chest interaction now also calls world-memory's recordChestSnapshot() so the
+// content memory stays live. Not ported, flagged rather than silently dropped (see
+// tests/legacy-baseline/chests.test.mjs's own remaining test.todo entries): the archive's
+// deterministic "inventory full -> place a new chest" behavior and its fleet-wide chest_built
+// broadcast, since no automatic-skill-trigger mechanism exists in this architecture to hang
+// either on -- placing a new chest, like placing anything else, is left to the model's own
+// !placeHere/!craftRecipe choice.
 //
 // 1.5.0 (2026-11-29, direct instruction: "fix it. they should use existing tables within a
 // reasonable range rather than place a new one or waste resources creating one"): craftRecipe()
@@ -722,55 +739,124 @@ function findNearestChest(bot) {
   return chest;
 }
 
-export async function putInChest(bot, itemName, num = -1) {
-  /** Put the given item in the nearest chest. */
-  const chest = findNearestChest(bot);
-  if (!chest) {
-    log(bot, `Could not find a chest nearby.`);
-    return false;
+// 1.6.0: putInChest/takeFromChest need every chest nearby, not just the one closest, to rank
+// candidates by contents (world-memory.js's rankStoreChests()) -- shares the same miss-cache as
+// findNearestChest() above (same question, "is there anything chest-shaped near here at all",
+// just answered with a list instead of a single block).
+function findNearbyChests(bot, count = 20) {
+  const key = chestMissKey(bot.entity.position);
+  const missUntil = chestMissCache.get(key);
+  if (missUntil !== undefined && Date.now() < missUntil) return [];
+  const chests = world.getNearestBlocksWhere(bot, (b) => b.name === "chest" || b.name === "trapped_chest", CHEST_SEARCH_RADIUS, count);
+  if (chests.length === 0) chestMissCache.set(key, Date.now() + CHEST_MISS_TTL_MS);
+  else chestMissCache.delete(key);
+  return chests;
+}
+
+// 1.6.0: after any real chest interaction, tells the model (via a plain log line, the same
+// channel every other narration here uses) when the chest it just touched shares an item family
+// with another known chest nearby -- the archive's own consolidationHint, surfaced as text
+// instead of a separate pending-plan object, since nothing in this architecture polls for one.
+async function noteConsolidationIfAny(bot, position) {
+  try {
+    const known = await worldMemory.getKnownChests();
+    const plan = worldMemory.findConsolidation(known, position, CHEST_SEARCH_RADIUS, { involving: worldMemory.chestKey(position) });
+    if (plan) {
+      log(bot, `Notice: ${plan.from.total} ${plan.family} at x:${plan.from.position.x}, y:${plan.from.position.y}, z:${plan.from.position.z} could be moved in with the larger pile at x:${plan.to.position.x}, y:${plan.to.position.y}, z:${plan.to.position.z} -- !consolidateChests().`);
+    }
+  } catch (err) {
+    console.error(`[${bot.username}] failed to check chest consolidation:`, err.message);
   }
+}
+
+export async function putInChest(bot, itemName, num = -1) {
+  /** Put the given item in a chest nearby, preferring one already holding this item or its family over the nearest empty one. */
   const item = bot.inventory.findInventoryItem(itemName);
   if (!item) {
     log(bot, `You do not have any ${itemName} to put in the chest.`);
     return false;
   }
   const to_put = num === -1 ? item.count : Math.min(num, item.count);
-  await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2);
-  const chestContainer = await bot.openContainer(chest);
-  await chestContainer.deposit(item.type, null, to_put);
-  await chestContainer.close();
-  log(bot, `Successfully put ${to_put} ${itemName} in the chest.`);
-  return true;
-}
 
-export async function takeFromChest(bot, itemName, num = -1) {
-  /** Take the given item from the nearest chest, potentially from multiple slots. */
-  const chest = findNearestChest(bot);
-  if (!chest) {
+  const localChests = findNearbyChests(bot);
+  if (localChests.length === 0) {
     log(bot, `Could not find a chest nearby.`);
     return false;
   }
-  await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2);
-  const chestContainer = await bot.openContainer(chest);
-  const matchingItems = chestContainer.containerItems().filter((item) => item.name === itemName);
-  if (matchingItems.length === 0) {
-    log(bot, `Could not find any ${itemName} in the chest.`);
-    await chestContainer.close();
+  const known = await worldMemory.getKnownChests();
+  const ranked = worldMemory.rankStoreChests(known, localChests.map((b) => b.position), itemName, bot.entity.position, CHEST_SEARCH_RADIUS);
+
+  for (const candidate of ranked.slice(0, worldMemory.STORE_CANDIDATE_LIMIT)) {
+    const pos = candidate.position;
+    const block = bot.blockAt(new Vec3(pos.x, pos.y, pos.z));
+    if (!block || (block.name !== "chest" && block.name !== "trapped_chest")) continue;
+    await goToPosition(bot, pos.x, pos.y, pos.z, 2);
+    let chestContainer;
+    try {
+      chestContainer = await bot.openContainer(block);
+    } catch {
+      continue;
+    }
+    try {
+      await chestContainer.deposit(item.type, null, to_put);
+      await worldMemory.recordChestSnapshot(pos, chestContainer.containerItems(), chestContainer.inventoryStart);
+      log(bot, `Successfully put ${to_put} ${itemName} in the chest.`);
+      return true;
+    } catch (err) {
+      log(bot, `The chest at x:${pos.x}, y:${pos.y}, z:${pos.z} couldn't take it: ${err.message}.`);
+    } finally {
+      await chestContainer.close();
+    }
+  }
+  log(bot, `Could not find a chest with room nearby.`);
+  return false;
+}
+
+export async function takeFromChest(bot, itemName, num = -1) {
+  /** Take the given item from a chest nearby, preferring one already known to hold it, potentially from multiple slots. */
+  const localChests = findNearbyChests(bot);
+  if (localChests.length === 0) {
+    log(bot, `Could not find a chest nearby.`);
     return false;
   }
-  const totalAvailable = matchingItems.reduce((sum, item) => sum + item.count, 0);
-  let remaining = num === -1 ? totalAvailable : Math.min(num, totalAvailable);
-  let totalTaken = 0;
-  for (const item of matchingItems) {
-    if (remaining <= 0) break;
-    const toTakeFromSlot = Math.min(remaining, item.count);
-    await chestContainer.withdraw(item.type, null, toTakeFromSlot);
-    totalTaken += toTakeFromSlot;
-    remaining -= toTakeFromSlot;
+  const known = await worldMemory.getKnownChests();
+  const ranked = worldMemory.rankStoreChests(known, localChests.map((b) => b.position), itemName, bot.entity.position, CHEST_SEARCH_RADIUS);
+
+  for (const candidate of ranked.slice(0, worldMemory.STORE_CANDIDATE_LIMIT)) {
+    const pos = candidate.position;
+    const block = bot.blockAt(new Vec3(pos.x, pos.y, pos.z));
+    if (!block || (block.name !== "chest" && block.name !== "trapped_chest")) continue;
+    await goToPosition(bot, pos.x, pos.y, pos.z, 2);
+    let chestContainer;
+    try {
+      chestContainer = await bot.openContainer(block);
+    } catch {
+      continue;
+    }
+    try {
+      const matchingItems = chestContainer.containerItems().filter((item) => item.name === itemName);
+      if (matchingItems.length === 0) continue; // a stale/emptied-since snapshot -- try the next candidate
+      const totalAvailable = matchingItems.reduce((sum, item) => sum + item.count, 0);
+      let remaining = num === -1 ? totalAvailable : Math.min(num, totalAvailable);
+      let totalTaken = 0;
+      for (const item of matchingItems) {
+        if (remaining <= 0) break;
+        const toTakeFromSlot = Math.min(remaining, item.count);
+        await chestContainer.withdraw(item.type, null, toTakeFromSlot);
+        totalTaken += toTakeFromSlot;
+        remaining -= toTakeFromSlot;
+      }
+      await worldMemory.recordChestSnapshot(pos, chestContainer.containerItems(), chestContainer.inventoryStart);
+      if (totalTaken > 0) {
+        log(bot, `Successfully took ${totalTaken} ${itemName} from the chest.`);
+        return true;
+      }
+    } finally {
+      await chestContainer.close();
+    }
   }
-  await chestContainer.close();
-  log(bot, `Successfully took ${totalTaken} ${itemName} from the chest.`);
-  return totalTaken > 0;
+  log(bot, `Could not find any ${itemName} in a chest nearby.`);
+  return false;
 }
 
 export async function viewChest(bot) {
@@ -789,7 +875,104 @@ export async function viewChest(bot) {
     log(bot, `The chest contains:`);
     for (const item of items) log(bot, `${item.count} ${item.name}`);
   }
+  await worldMemory.recordChestSnapshot(chest.position, items, chestContainer.inventoryStart);
   await chestContainer.close();
+  await noteConsolidationIfAny(bot, chest.position);
+  return true;
+}
+
+export async function consolidateChests(bot) {
+  /** Find one item family split across two known chests nearby and move the smaller pile into the larger, in whole stacks. */
+  const known = await worldMemory.getKnownChests();
+  const plan = worldMemory.findConsolidation(known, bot.entity.position, CHEST_SEARCH_RADIUS);
+  if (!plan) {
+    log(bot, `No two known chests nearby hold the same kind of thing.`);
+    return false;
+  }
+  const names = Object.keys(plan.from.items);
+  if (bot.inventory.emptySlotCount() < 2) {
+    log(bot, `No free slots to carry anything between chests.`);
+    return false;
+  }
+  const heldIn = (items, type) => items.filter((i) => i.type === type).reduce((n, i) => n + i.count, 0);
+
+  await goToPosition(bot, plan.from.position.x, plan.from.position.y, plan.from.position.z, 2);
+  const fromBlock = bot.blockAt(new Vec3(plan.from.position.x, plan.from.position.y, plan.from.position.z));
+  if (!fromBlock || (fromBlock.name !== "chest" && fromBlock.name !== "trapped_chest")) {
+    log(bot, `There's no chest at x:${plan.from.position.x}, y:${plan.from.position.y}, z:${plan.from.position.z} anymore.`);
+    return false;
+  }
+  const fromContainer = await bot.openContainer(fromBlock);
+  const own = new Map(); // type -> { name, mine }: what she held herself beforehand is never moved
+  let carried = 0;
+  try {
+    const totals = new Map();
+    for (const item of fromContainer.containerItems()) {
+      if (!names.includes(item.name)) continue;
+      const entry = totals.get(item.type) ?? { name: item.name, count: 0, stackSize: item.stackSize ?? 64 };
+      entry.count += item.count;
+      totals.set(item.type, entry);
+    }
+    let room = Math.min(bot.inventory.emptySlotCount() - 1, plan.to.freeSlots ?? Infinity);
+    for (const [type, { name, count, stackSize }] of totals) {
+      if (room < 1) break;
+      const take = Math.min(count, room * stackSize);
+      own.set(type, { name, mine: heldIn(bot.inventory.items(), type) });
+      await fromContainer.withdraw(type, null, take);
+      carried += take;
+      room -= Math.ceil(take / stackSize);
+    }
+    await worldMemory.recordChestSnapshot(plan.from.position, fromContainer.containerItems(), fromContainer.inventoryStart);
+  } finally {
+    await fromContainer.close();
+  }
+  if (!carried) {
+    log(bot, `The chest at x:${plan.from.position.x}, y:${plan.from.position.y}, z:${plan.from.position.z} had none of its ${plan.family} left to move.`);
+    return false;
+  }
+
+  await goToPosition(bot, plan.to.position.x, plan.to.position.y, plan.to.position.z, 2);
+  const toBlock = bot.blockAt(new Vec3(plan.to.position.x, plan.to.position.y, plan.to.position.z));
+  if (!toBlock || (toBlock.name !== "chest" && toBlock.name !== "trapped_chest")) {
+    log(bot, `Took ${carried} ${plan.family} but the chest at x:${plan.to.position.x}, y:${plan.to.position.y}, z:${plan.to.position.z} is gone now.`);
+    return false;
+  }
+  const toContainer = await bot.openContainer(toBlock);
+  let stored = 0;
+  try {
+    const existing = new Map();
+    for (const item of toContainer.containerItems()) {
+      if (!own.has(item.type)) continue;
+      const entry = existing.get(item.type) ?? { count: 0, slots: 0, stackSize: item.stackSize ?? 64 };
+      entry.count += item.count;
+      entry.slots++;
+      existing.set(item.type, entry);
+    }
+    for (const [type, { count, slots, stackSize }] of existing) {
+      const stacks = Math.ceil(count / stackSize);
+      if (slots === stacks || bot.inventory.emptySlotCount() < stacks) continue; // already in whole stacks, or no room to lift them
+      await toContainer.withdraw(type, null, count);
+    }
+    for (const [type, { name, mine }] of own) {
+      const put = heldIn(bot.inventory.items(), type) - mine;
+      if (put < 1) continue;
+      try {
+        await toContainer.deposit(type, null, put);
+        stored += put;
+      } catch (err) {
+        log(bot, `Couldn't put ${name} into the chest at x:${plan.to.position.x}, y:${plan.to.position.y}, z:${plan.to.position.z}: ${err.message}.`);
+        break;
+      }
+    }
+    await worldMemory.recordChestSnapshot(plan.to.position, toContainer.containerItems(), toContainer.inventoryStart);
+  } finally {
+    await toContainer.close();
+  }
+  if (!stored) {
+    log(bot, `Took ${carried} ${plan.family} but couldn't put them in with the rest.`);
+    return false;
+  }
+  log(bot, `Moved ${carried} ${plan.family} from the chest at x:${plan.from.position.x}, y:${plan.from.position.y}, z:${plan.from.position.z} in with the rest at x:${plan.to.position.x}, y:${plan.to.position.y}, z:${plan.to.position.z}.`);
   return true;
 }
 

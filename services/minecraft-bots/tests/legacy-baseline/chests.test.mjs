@@ -1,4 +1,13 @@
-// Version: 1.2.0
+// Version: 1.3.0
+//
+// 1.3.0 (2026-11-29): direct instruction, "look in the archive for the chest use/re-use/
+// consolidation fixes. examine them and bring them forward" -- three test.todo entries (store
+// content-aware ranking, consolidation, and the consolidation hint) converted to real tests
+// against the new skills.js 1.6.0/world-memory.js 2.2.0 functions, now that this file imports
+// skills.js directly; the radius/miss-cache test updated for putInChest/takeFromChest's new
+// findNearbyChests() (viewChest's own selection is unchanged). CHEST_INSPECT_FRESH_MS's
+// freshness-skip test.todo is left as not-ported (a performance nicety, not a reuse/
+// consolidation capability -- deliberately out of scope for this port).
 //
 // 1.2.0 (2026-11-27): direct request, "make the world memory reachable from bots on both nodes"
 // -- world-memory.js 2.0.0 moved off a per-host local file onto the cross-host hermes-memory
@@ -39,6 +48,7 @@ import { fileURLToPath } from "node:url";
 import * as shelter from "../../shelter.js";
 import * as world from "../../world.js";
 import * as worldMemory from "../../world-memory.js";
+import * as skills from "../../skills.js";
 import { V3, makeBot } from "./_mockbot.mjs";
 import minecraftData from "minecraft-data";
 
@@ -112,14 +122,22 @@ test('[legacy:chests] chest lookups reach 128 blocks like the old fleet, not 32'
   // consolidated onto one findNearestChest() helper (previously three separately-written
   // `getNearestBlock(bot, "chest", 32)` calls -- the old regex here matched that literal shape
   // directly; now checks the actual constant/helper instead) that searches CHEST_SEARCH_RADIUS.
+  // 2026-11-29 (skills.js 1.6.0): putInChest/takeFromChest moved off findNearestChest() (a single
+  // nearest block) onto the new findNearbyChests() (every chest in range, for content-aware
+  // ranking below) -- viewChest's own selection is unchanged.
   assert.match(skillsSrc, /CHEST_SEARCH_RADIUS\s*=\s*(\d+)/, "expected a named chest-search-radius constant");
   const radius = Number(skillsSrc.match(/CHEST_SEARCH_RADIUS\s*=\s*(\d+)/)[1]);
   assert(radius >= 128, `expected the chest search radius to reach at least 128 blocks, found ${radius}`);
-  for (const fn of ["putInChest", "takeFromChest", "viewChest"]) {
+  const viewStart = skillsSrc.indexOf(`export async function viewChest(`);
+  assert(viewStart >= 0, "expected to find viewChest");
+  assert.match(skillsSrc.slice(viewStart, skillsSrc.indexOf("\n}", viewStart)), /findNearestChest\(bot\)/,
+    "expected viewChest to call findNearestChest(bot)");
+  for (const fn of ["putInChest", "takeFromChest"]) {
     const start = skillsSrc.indexOf(`export async function ${fn}(`);
     assert(start >= 0, `expected to find ${fn}`);
     const body = skillsSrc.slice(start, skillsSrc.indexOf("\n}", start));
-    assert.match(body, /findNearestChest\(bot\)/, `expected ${fn} to call findNearestChest(bot)`);
+    assert.match(body, /findNearbyChests\(bot\)/,
+      `expected ${fn} to call findNearbyChests(bot), reaching every chest within CHEST_SEARCH_RADIUS, not just the one nearest`);
   }
 });
 
@@ -301,10 +319,111 @@ test.todo('[legacy:chests] Chests: a teammate\'s new chest clears a stale "every
 test.todo('[legacy:chests] Residences: a bed for each active bot, filling empty shelters before building a new one -- NOT PORTED: the residence/shelter goal orchestration (shelter-goals.js, home-scan.js) is archived; no residency-planning concept exists');
 test.todo('[legacy:chests] Residences: a found room (a village house) counts toward the housing tally -- NOT PORTED: same residencePlan()/home-scan.js mechanism as above, archived');
 test.todo('[legacy:chests] Trash: a near-broken weapon and rotten flesh go into visible lava -- NOT PORTED: checkTrash() (index.js) is archived; no proactive trash-disposal routine exists');
-test.todo('[legacy:chests] Chests: an item is stored with its own kind before the nearest empty chest -- NOT PORTED: the known_chests.json content-aware ranking (rankStoreChests/itemFamily, rag-backend.js-backed memory) is archived; putInChest always targets the single nearest chest with no contents awareness');
-test.todo('[legacy:chests] Chests: a split kind is moved from the smaller pile to the larger via consolidation -- NOT PORTED: findConsolidation() depends on the same archived known_chests.json memory');
-test.todo('[legacy:chests] Chests: looking into a chest that shares a kind with another leaves a consolidation hint -- NOT PORTED: same known_chests.json memory system, archived');
 test.todo('[legacy:chests] Chests: loot and chest-first fallback walk far chests in 40-block hops -- NOT PORTED: hopToward()\'s multi-hop long-distance walk (actions.js) is archived; the 128-block radius claim itself is covered above as a real, currently-failing check');
-test.todo('[legacy:chests] Chests: a plain "look in a chest" skips one the registry already knows is fresh -- NOT PORTED: the known-chests freshness registry (CHEST_INSPECT_FRESH_MS, rag-backend.js-backed) is archived');
-test.todo('[legacy:chests] Chests: store walks past the nearest empty chest to the one already holding that kind -- NOT PORTED: same content-aware chest selection as the ranking check above, archived; putInChest has no selection logic at all');
-test.todo('[legacy:chests] Chests: consolidating moves the smaller pile in as full stacks -- NOT PORTED: the "consolidate_chests" action (action-chests.js) is archived; no multi-chest consolidation feature exists in skills.js');
+test.todo('[legacy:chests] Chests: a plain "look in a chest" skips one the registry already knows is fresh -- NOT PORTED: the known-chests freshness registry (CHEST_INSPECT_FRESH_MS, rag-backend.js-backed) is archived -- a performance nicety, not a reuse/consolidation capability, deliberately left out of the 2026-11-29 port below');
+
+// ---- ported 2026-11-29: "look in the archive for the chest use/re-use/consolidation fixes.
+// examine them and bring them forward" -- real tests against skills.js 1.6.0/world-memory.js
+// 2.2.0, replacing what used to be test.todo entries here (rankStoreChests()/itemFamily()'s own
+// pure-logic fidelity against the archive's exact fixtures is covered separately in
+// tests/unit/world-memory-chests.test.mjs; these drive the real skills.js functions end to end
+// against a mock bot/chest, the same way the "table-needing recipe" checks in crafting.test.mjs
+// already do for craftRecipe()).
+
+test('[legacy:chests] Chests: store walks past the nearest empty chest to the one already holding that kind', async () => {
+  const mem = fakeHermesMemory();
+  try {
+    await worldMemory.recordChestSnapshot(new V3(50, 64, 0), [{ name: "oak_log", count: 20 }], 27);
+    const bot = makeBot({ entity: { position: new V3(0, 64, 0) }, inventoryItems: [{ name: "oak_log", type: 1, count: 5, stackSize: 64 }] });
+    bot.findBlocks = ({ matching, maxDistance, count }) =>
+      [new V3(2, 64, 0), new V3(50, 64, 0)].filter((p) => matching({ name: "chest" }) && p.distanceTo(bot.entity.position) <= maxDistance).slice(0, count);
+    bot.blockAt = (p) => ((p.x === 2 || p.x === 50) && p.y === 64 && p.z === 0 ? { name: "chest", position: p } : { name: "air", position: p });
+    const opened = [];
+    bot.openContainer = async (block) => {
+      opened.push({ x: block.position.x, y: block.position.y, z: block.position.z });
+      const items = block.position.x === 50 ? [{ name: "oak_log", type: 1, count: 20, stackSize: 64 }] : [];
+      return {
+        containerItems: () => items,
+        inventoryStart: 27,
+        deposit: async (type, _meta, cnt) => { items.push({ name: "oak_log", type, count: cnt, stackSize: 64 }); },
+        close: async () => {},
+      };
+    };
+    const ok = await skills.putInChest(bot, "oak_log", 5);
+    assert.equal(ok, true, bot.output);
+    assert.deepEqual(opened, [{ x: 50, y: 64, z: 0 }],
+      "the nearer, empty chest at (2,64,0) must never even be opened -- the farther one already holding oak_log is tried first");
+    assert.match(bot.output, /successfully put 5 oak_log/i);
+  } finally {
+    mem.restore();
+  }
+});
+
+test('[legacy:chests] Chests: a split kind is moved from the smaller pile to the larger via consolidation', async () => {
+  const mem = fakeHermesMemory();
+  try {
+    await worldMemory.recordChestSnapshot(new V3(0, 64, 0), [{ name: "oak_log", count: 10 }, { name: "bread", count: 4 }], 27);
+    await worldMemory.recordChestSnapshot(new V3(5, 64, 0), [{ name: "birch_log", count: 70 }, { name: "cobblestone", count: 64 }], 7);
+    const bot = makeBot({ entity: { position: new V3(0, 64, 0) }, inventoryItems: [] });
+    const fromItems = [{ name: "oak_log", type: 1, count: 10, stackSize: 64 }, { name: "bread", type: 2, count: 4, stackSize: 64 }];
+    const toItems = [{ name: "birch_log", type: 3, count: 70, stackSize: 64 }, { name: "cobblestone", type: 4, count: 64, stackSize: 64 }];
+    bot.blockAt = (p) => {
+      if (p.x === 0 && p.y === 64 && p.z === 0) return { name: "chest", position: p };
+      if (p.x === 5 && p.y === 64 && p.z === 0) return { name: "chest", position: p };
+      return { name: "air", position: p };
+    };
+    bot.openContainer = async (block) => {
+      const items = block.position.x === 0 ? fromItems : toItems;
+      return {
+        containerItems: () => items,
+        inventoryStart: 27,
+        withdraw: async (type, _meta, cnt) => {
+          const entry = items.find((i) => i.type === type);
+          entry.count -= cnt;
+          bot.inventory._raw.push({ name: entry.name, type, count: cnt, stackSize: entry.stackSize });
+        },
+        deposit: async (type, _meta, cnt) => {
+          const held = bot.inventory._raw.find((i) => i.type === type);
+          held.count -= cnt;
+          const entry = items.find((i) => i.type === type);
+          if (entry) entry.count += cnt; else items.push({ name: held.name, type, count: cnt, stackSize: held.stackSize });
+        },
+        close: async () => {},
+      };
+    };
+    bot.inventory._raw = [];
+    bot.inventory.items = () => bot.inventory._raw.filter((i) => i.count > 0);
+    bot.inventory.emptySlotCount = () => 36 - bot.inventory._raw.filter((i) => i.count > 0).length;
+
+    const ok = await skills.consolidateChests(bot);
+    assert.equal(ok, true, bot.output);
+    assert.equal(fromItems.find((i) => i.name === "oak_log").count, 0, "all 10 oak_log left the smaller pile");
+    assert.equal(fromItems.find((i) => i.name === "bread").count, 4, "bread is a different family -- untouched");
+    assert.equal(toItems.find((i) => i.name === "oak_log")?.count, 10, "the oak_log joined the chest already holding more of the log family");
+    assert.equal(toItems.find((i) => i.name === "birch_log").count, 70, "the larger pile itself is untouched");
+    assert.match(bot.output, /moved 10 log/i);
+  } finally {
+    mem.restore();
+  }
+});
+
+test('[legacy:chests] Chests: looking into a chest that shares a kind with another leaves a consolidation notice', async () => {
+  const mem = fakeHermesMemory();
+  try {
+    await worldMemory.recordChestSnapshot(new V3(5, 64, 0), [{ name: "birch_log", count: 40 }], 10);
+    const bot = makeBot({ entity: { position: new V3(0, 64, 0) } });
+    bot.blockAt = (p) => (p.x === 0 && p.y === 64 && p.z === 0 ? { name: "chest", position: p } : { name: "air", position: p });
+    bot.findBlocks = () => [new V3(0, 64, 0)];
+    bot.openContainer = async (block) => ({
+      containerItems: () => [{ name: "oak_log", type: 1, count: 3, stackSize: 64 }],
+      inventoryStart: 27,
+      close: async () => {},
+    });
+    const ok = await skills.viewChest(bot);
+    assert.equal(ok, true, bot.output);
+    assert.match(bot.output, /notice:.*log.*consolidateChests/i,
+      "viewing a chest that shares the log family with another known chest must surface a notice the model can act on");
+  } finally {
+    mem.restore();
+  }
+});

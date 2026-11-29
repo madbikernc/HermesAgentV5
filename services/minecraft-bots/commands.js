@@ -1,4 +1,10 @@
-// Version: 1.2.0
+// Version: 1.3.0
+//
+// 1.3.0 (2026-11-29, direct instruction: "look in the archive for the chest use/re-use/
+// consolidation fixes. examine them and bring them forward"): new `!consolidateChests` command,
+// exposing skills.js 1.6.0's ported consolidate_chests action -- the model's own way to act on
+// the consolidation notices putInChest/takeFromChest/viewChest now log when a touched chest
+// shares an item family with another known chest nearby.
 //
 // 1.2.0 (2026-11-28, direct request -- "they still claim things that are not possible, as they
 // are not moving in world"): live on spark, Babs ran !followPlayer at 14:52, which is
@@ -300,6 +306,11 @@ export const actionsList = [
     name: "!viewChest",
     description: "View the items/counts of the nearest chest.",
     perform: (bot) => skills.viewChest(bot),
+  },
+  {
+    name: "!consolidateChests",
+    description: "Find one kind of item split between two known chests nearby and move the smaller pile into the larger one, instead of leaving it scattered.",
+    perform: (bot) => skills.consolidateChests(bot),
   },
   {
     name: "!discard",

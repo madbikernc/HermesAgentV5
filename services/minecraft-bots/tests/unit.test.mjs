@@ -1,4 +1,9 @@
-// Version: 2.11.0
+// Version: 2.12.0
+// 2.12.0 (2026-11-29): runs the new unit/world-memory-chests.test.mjs (world-memory.js 2.2.0's
+// itemFamily()/rankStoreChests()/findConsolidation() -- the archived fleet's chest content-aware
+// reuse/consolidation, "bring them forward"); skills.js 1.6.0's own putInChest/takeFromChest/
+// consolidateChests wiring is covered in tests/legacy-baseline/chests.test.mjs instead, since
+// skills.js already has real-bot-mock coverage there.
 // 2.11.0 (2026-11-29): runs the new unit/world-memory.test.mjs (world-memory.js 2.1.0's
 // forgetSighting()/findNearby() -- the "use existing tables within a reasonable range rather
 // than place a new one or waste resources creating one" fix for the 6-ghost-entry crafting_table
@@ -227,5 +232,6 @@ await import('./unit/movement-tuning.test.mjs');
 await import('./unit/wedge-jump.test.mjs');
 await import('./unit/go-to-surface.test.mjs');
 await import('./unit/world-memory.test.mjs');
+await import('./unit/world-memory-chests.test.mjs');
 
 console.log(`${passedCount()} unit checks passed.`);
