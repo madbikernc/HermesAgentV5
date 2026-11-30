@@ -1,6 +1,6 @@
 # Evaluation: NeoForge for the Firmament Fleet's Minecraft Server
 
-**Version:** 1.2.0
+**Version:** 1.3.0
 
 Evaluates converting "the default Minecraft server linked to The Firmament fleet" to NeoForge
 (a modded server loader), per direct operator request, using
@@ -189,7 +189,41 @@ world — the operator chose this explicitly beforehand), and every one of the 7
 must install NeoForge `21.1.268` plus the exact three mod jars client-side before they can connect
 at all — the operator has accepted that this is on the players to sort out themselves.
 
-## 8. Status
+## 9. Custom `/closest` command mod (2026-11-29)
+
+Direct operator instruction, same effort: build a small server-side mod adding a `/closest
+<block>` command — tab-completion suggests from every registered block id (vanilla and modded),
+and on submit it scans a 120-block-radius sphere around the command source (all loaded chunks,
+regardless of line of sight — not a raycast) and reports the nearest matching block's coordinates
+and straight-line distance.
+
+- Source: `services/minecraft-closest-finder/` in this repo — a NeoForge ModDevGradle project
+  scaffolded from the official `NeoForgeMDKs` 1.21.1 (`-mdg`) template, pinned to `neo_version
+  21.1.268` to match the live server exactly. Two source files:
+  `ClosestFinderMod.java` (registers the command) and `ClosestCommand.java` (the Brigadier command
+  itself — suggestion provider over `BuiltInRegistries.BLOCK.keySet()`, then a bounded chunk/x/z/y
+  scan using squared-distance comparisons, skipping any chunk `ServerChunkCache#getChunkNow`
+  returns null for rather than forcing generation of unexplored terrain within the radius).
+- Built locally (`./gradlew build`, Java 21, first run resolves ~2 min of NeoForge userdev/mapping
+  dependencies) — compiled clean on the first attempt against the real NeoForge 1.21.1 API.
+- Deployed to `/opt/minecraft-neoforge/mods/closestfinder-1.0.0.jar` and the service restarted;
+  boot log confirms `Closest Finder 1.0.0 (closestfinder)` discovered and loaded alongside the
+  other three mods, server still reaches `Done`.
+- Verified live over RCON (`tools/hermes-minecraft-admin.py console "closest <block>"`, matching
+  this file's own §7/§8 RCON credential path): a bare vanilla name (`closest stone`) resolves
+  against the default `minecraft` namespace and finds a real nearby block with coordinates and
+  distance; an unknown id is rejected by name; a real modded block in another namespace
+  (`closest immersiveengineering:ore_lead`) resolves and finds a match, confirming modded-block
+  lookups work, not just vanilla ones.
+- Permission level left at `0` (usable by any player, not just ops) — a judgment call, not an
+  operator instruction either way; trivial to raise to `requires(source -> source.hasPermission(2))`
+  in `ClosestCommand.register()` if the operator wants it op-only later.
+- Open gap, same shape as status row 9: this mod jar isn't covered by any backup/versioning
+  pipeline beyond this git repo itself — reinstalling it after a fresh server rebuild means
+  re-copying the jar from `services/minecraft-closest-finder/build/libs/` (rebuilt via `./gradlew
+  build` if that directory was cleaned), same manual step as the original mod install in §5.
+
+## 10. Status
 
 | Step | Status | Date | Notes |
 |---|---|---|---|
@@ -203,11 +237,13 @@ at all — the operator has accepted that this is on the players to sort out the
 | 7. Install mods, whitelist, ops | done | 2026-11-28 | Farmer's Delight 1.3.4, Immersive Engineering 12.4.2-194, Jade 15.10.6+neoforge all load; whitelist/ops byte-identical to the human server |
 | 8. Cut over to replace the live human server | done | 2026-11-28 | Operator direction — see §7. Old `minecraft.service` disabled (not deleted, world intact); NeoForge now owns `:25565`/`:25575`, boot-enabled; firewall reachability unchanged (port-keyed rules); monitor script repointed |
 | 9. Backup automation for the new instance | not started | | Open gap: the old server's `minecraft-backup.service`/`/opt/minecraft/backups/` pipeline does not cover `/opt/minecraft-neoforge` — nothing backs up the new world yet |
+| 10. Custom `/closest` command mod | done | 2026-11-29 | Built, deployed, and verified live over RCON against both a vanilla and a modded block id — see §9 |
 
 ## Revision History
 
 | Version | Date | Change |
 |---|---|---|
+| 1.3.0 | 2026-11-29 | Direct operator request: built and deployed a custom server-side mod (`services/minecraft-closest-finder/`) adding a `/closest <block>` command with tab-completion and a 120-block radius nearest-match scan — see §9. Renumbered the old `## 8. Status` to `## 10. Status` to keep it immediately before Revision History, per this project's implementation-plan-table convention. |
 | 1.2.0 | 2026-11-28 | Direct operator request: made the NeoForge instance boot-persistent and cut it over to replace the live human server outright — same ports (`:25565`/`:25575`) so existing `ufw` reachability carried over with no firewall changes, old `minecraft.service` disabled (not deleted, world intact, instantly reversible), RCON password matched so existing admin/monitor tooling kept working, and `tools/hermes-game-server-monitor.py` repointed (1.6.0 → 1.6.1) so it doesn't report the deliberately-retired old unit as down. Flagged one real open gap: no backup automation yet for `/opt/minecraft-neoforge`. Operator explicitly accepted that players must resolve client-side mod installation themselves. |
 | 1.1.0 | 2026-11-28 | Direct operator request: dropped the bot-sandbox framing, retargeted to the real human server, and named three mods (Farmer's Delight, Immersive Engineering, Jade), resolving §3c. Found NeoForge itself now reaches 26.1.2 (the original §3a version-gap finding was about the docs page's stale example, not NeoForge's real ceiling) — but Immersive Engineering has no NeoForge build past 1.21.1 anywhere. Operator chose to downgrade to a fresh 1.21.1 world rather than carry the 26.1.2 world backward. Built and verified live as an isolated side instance (`/opt/minecraft-neoforge`, ports 25590/25591, not enabled on boot, not firewalled open) with all three mods loaded and the human server's whitelist/ops copied over; the live `:25565` server was never stopped or modified. |
 | 1.0.0 | 2026-11-28 | Direct operator request: evaluated converting the Firmament fleet's Minecraft bot server to NeoForge per `docs.neoforged.net/user/docs/server`. Found a hard version-compatibility gap (NeoForge's docs example tracks MC 1.21.4 against the fleet's current 26.1.2) and an unverified bot-protocol-compatibility risk (mineflayer has no FML support); recommended not proceeding without a named concrete requirement. |
