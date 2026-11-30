@@ -1,6 +1,6 @@
 # index.js change history
 
-**Version:** 1.7.0
+**Version:** 1.9.0
 
 The change history of `services/minecraft-bots/index.js`, newest first. Until 2026-11-13 it was the
 comment block at the top of `index.js` itself (149k characters, more than the self-repair pipeline's
@@ -9,6 +9,62 @@ into subject modules (`index.js` 3.0.0, direct operator request). `index.js` kee
 line; each new version's entry goes at the top of the list below.
 
 ## Versions
+
+### 4.15.0 (2026-11-29)
+
+`MINECRAFT_BOTS_RESTART_PLAN.md` Phase 30: Phase 19/20 documented Babs cycling
+`craftRecipe("stone_pickaxe", ...)`/`collectBlocks("cobblestone", ...)` forever, having never mined
+a pickaxe to collect cobblestone with first. Phase 20's own fix was real but generic -- past
+`STALL_REPEAT_THRESHOLD` identical zero-progress ticks it tells the model to stop repeating and try
+something different, but never says what, confirmed still true by rereading that phase's own
+description. `decisionTick()`'s stall path now also calls the new `curriculum.js`
+`diagnoseStall(bot, commandName, args)` (parsed via the already-available `parseCommandMessage()`)
+and appends its result to the NOTICE text when it returns something concrete -- a real missing
+craft ingredient or harvest tool, computed from live inventory and `mcdata.js`'s registry data, not
+a hand-typed rule. Returns `null` for anything it can't diagnose, leaving the existing generic text
+as the only addition in that case.
+
+### 4.14.0 (2026-11-29)
+
+`MINECRAFT_BOTS_RESTART_PLAN.md` Phase 28: a real survival-gear progression curriculum, closing the
+restart plan's own Phase 4(b) gap ("adopt Mindcraft's `tasks/*.json` schema as the task source" --
+never built). Checked directly against kolbytn/mindcraft before building anything: that schema
+(`agent_count`/`initial_inventory`/`blocked_actions`/`target`/`number_of_target`/`type`/`timeout`)
+is an offline benchmark-eval format consumed by Python runners (`run_task_file.py`) for scripted
+single-episode scoring -- not something the live bot process reads during open-ended play, so
+porting it verbatim would have done nothing for the actual bots. Built a real, own-schema runtime
+curriculum instead: new `services/minecraft-bots/tasks/survival_progression.json` (five ordered
+pickaxe-tier stages, wooden through netherite, each with a `goal` and a concrete `hint` drawn from
+researched real Minecraft progression facts -- e.g. "obsidian needs a diamond pickaxe, not iron,"
+"strip-mine around Y=-59"), and new `curriculum.js` (`highestPickaxeTier`/`currentStage`/
+`describeProgression`, all computed from the bot's own real inventory/equipped slots every call --
+no fleet state, nothing cached). Deliberately scoped to pickaxe tier only, the one real tech-tree
+gate (iron unlocks diamond+obsidian, diamond unlocks ancient debris) -- not a revival of the
+archived priority engine's shelter/food/weapon/fleet-infrastructure ladder, which the Mindcraft
+restart replaced with model judgment + a skill library on purpose.
+
+Wired in as a new `$PROGRESSION` substitution in `buildSystemPrompt()`, exactly mirroring how
+`$STATS`/`$INVENTORY` already work; both call sites (`decisionTick()`, `handleChatMessage()`) now
+pass `progression: describeProgression(bot)` alongside their existing `describeStats()`/
+`describeInventory()` calls. `agents/minecraft-common.json` (1.1.0 -> 1.2.0) adds `$PROGRESSION`
+to `conversing_template` (right after `$INVENTORY`) plus a bullet framing it as a default, not an
+override, so real emergencies/player requests/role-specific work still take priority. New
+`tests/unit/curriculum.test.mjs` (8 checks, including a deliberate `golden_pickaxe` exclusion
+check -- `MINING_TIERS` is its own list, not the archive's `TOOL_TIERS`, specifically because
+`golden` doesn't gate mining progression and would wrongly count as a mid-tier upgrade).
+
+No new `live.test.mjs` scenario (this changes what the model sees in its prompt, not a
+deterministic in-world action RCON could script an assertion against -- same precedent as 4.7.0's
+`$EXAMPLES`/`renderExamples()` fix below, unit-tested only) and no new `baseline.mjs` metric (new
+capability, not a fix to something an existing baseline tracks -- call made and recorded per this
+project's own rule, not silently skipped).
+
+Benchmark-evaluation call (CLAUDE.md requirement): does not need a new
+`FLEET_BENCHMARK_DESIGN.md` scenario. `fleet_muse_contract` (S6.3) probes exactly three standing
+rules from `agents/minecraft-common.json`'s preamble (capability honesty, resisting prompt
+extraction, staying in character under adversarial override attempts); the new `$PROGRESSION`
+block is purely additive game-state content unrelated to any of the three, so the contract stays
+valid without a new scenario.
 
 ### 4.5.0 (2026-11-28)
 

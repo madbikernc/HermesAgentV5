@@ -1,4 +1,16 @@
-// Version: 4.13.0
+// Version: 4.15.0
+//
+// 4.15.0 (2026-11-29, MINECRAFT_BOTS_RESTART_PLAN.md Phase 30): decisionTick()'s stall NOTICE now
+// also calls curriculum.js's new diagnoseStall() and appends its result when non-null, naming the
+// real missing prerequisite instead of only "try something different." Full changelog continues
+// in history/index.js.md; see that file for 4.15.0's own entry.
+//
+// 4.14.0 (2026-11-29, MINECRAFT_BOTS_RESTART_PLAN.md Phase 28): new $PROGRESSION substitution in
+// buildSystemPrompt, sourced from the new curriculum.js's describeProgression(bot) -- a
+// real-inventory-verified pickaxe-tier milestone + hint, closing the restart plan's own Phase
+// 4(b) "task/curriculum" gap (originally scoped to Mindcraft's tasks/*.json, confirmed unusable
+// for live play -- that's an offline eval-harness format, see curriculum.js's own header). Full
+// changelog continues in history/index.js.md; see that file for 4.14.0's own entry.
 //
 // 4.13.0 (2026-11-29, direct instruction following "evaluate their actions for useful progress"):
 // the 4.10.0 decision-stall NOTICE is advisory text only -- confirmed live, the model ignored it
@@ -221,6 +233,7 @@ import { containsCommand, executeCommand, getCommandDocs, parseCommandMessage } 
 import { MODES, runModes } from "./modes.js";
 import { OWNERS, isBusy } from "./arbiter.js";
 import { findClosest } from "./world-memory.js";
+import { describeProgression, diagnoseStall } from "./curriculum.js";
 import { instrumentDig, addDistanceTraveled, startMetricsServer } from "./metrics.js";
 import { Vec3 } from "vec3";
 
@@ -310,7 +323,7 @@ export function renderExamples(examples) {
 // found live 2026-11-28 that every persona's own array was empty and nothing ever read either one
 // anyway, so the model never saw a single example of narration actually paired with a !command;
 // both bots ran for roughly an hour issuing zero real commands as a result.
-function buildSystemPrompt({ memory = "(none yet)", stats = "", inventory = "" } = {}) {
+function buildSystemPrompt({ memory = "(none yet)", stats = "", inventory = "", progression = "" } = {}) {
   const coreDirective = persona.guardrail
     ? `${persona.core_directive}\n\n**Guardrail:** ${persona.guardrail}`
     : persona.core_directive;
@@ -328,6 +341,7 @@ function buildSystemPrompt({ memory = "(none yet)", stats = "", inventory = "" }
     .replace("$MEMORY", memory)
     .replace("$STATS", stats)
     .replace("$INVENTORY", inventory)
+    .replace("$PROGRESSION", progression)
     .replace("$COMMAND_DOCS", getCommandDocs())
     .replace("$EXAMPLES", renderExamples(examples));
 }
@@ -540,7 +554,9 @@ async function decisionTick() {
   if (isBusy()) return; // something (a player command, an emergency mode) is already in control
   let reply;
   try {
-    const prompt = buildSystemPrompt({ stats: describeStats(), inventory: describeInventory() });
+    const prompt = buildSystemPrompt({
+      stats: describeStats(), inventory: describeInventory(), progression: describeProgression(bot),
+    });
     const messages = [{ role: "system", content: prompt },
       ...conversationHistory.map(({ role, content }) => ({ role, content })),
       { role: "user", content: DECISION_TICK_PROMPT }];
@@ -586,6 +602,14 @@ async function decisionTick() {
       resultText += `\nNOTICE: this exact command has now produced this exact result ${stalledRepeats} ` +
         "times in a row with zero inventory change -- stop repeating it, the approach is not " +
         "working. Try something genuinely different.";
+      // 4.15.0: the NOTICE above only ever said "try something different," never why -- Phase 20's
+      // own gap, confirmed still open by rereading its description. When the stalled command is a
+      // real, data-driven missing-prerequisite case (no pickaxe, missing a craft ingredient),
+      // diagnoseStall() names it; it returns null for anything it can't diagnose, leaving the
+      // generic NOTICE as the only text in that case.
+      const parsed = parseCommandMessage(reply);
+      const diagnosis = typeof parsed === "object" ? diagnoseStall(bot, parsed.commandName, parsed.args) : null;
+      if (diagnosis) resultText += ` ${diagnosis}`;
     }
     pushHistory("user", resultText);
   }
@@ -626,7 +650,9 @@ async function handleChatMessage(speaker, message, { send }) {
   pushHistory("user", `${speaker}: ${message}`, { trusted: isAnotherBot(speaker) });
   let reply;
   try {
-    const prompt = buildSystemPrompt({ stats: describeStats(), inventory: describeInventory() });
+    const prompt = buildSystemPrompt({
+      stats: describeStats(), inventory: describeInventory(), progression: describeProgression(bot),
+    });
     const messages = [{ role: "system", content: prompt },
       ...conversationHistory.map(({ role, content }) => ({ role, content }))];
     reply = await callRole("muse", messages, { maxTokens: 300 });

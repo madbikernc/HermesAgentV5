@@ -1,4 +1,9 @@
-// Version: 1.0.0
+// Version: 1.1.0
+//
+// 1.1.0 (2026-11-29, MINECRAFT_BOTS_RESTART_PLAN.md Phase 30): new getHarvestTools() -- wraps
+// minecraft-data's own real per-block harvestTools field (a real registry lookup, not a
+// hand-typed tool-tier list), for curriculum.js's new diagnoseStall() to name the actual tool a
+// stalled collectBlocks() attempt is missing.
 //
 // Small per-version Minecraft data shim for skills.js/world.js, ported from Mindcraft's
 // src/utils/mcdata.js (https://github.com/kolbytn/mindcraft) -- only the lookups those two files
@@ -57,6 +62,15 @@ export function getBlockId(bot, blockName) {
   ensure(bot);
   const block = mcdata.blocksByName[blockName];
   return block ? block.id : null;
+}
+
+// Returns the list of item names that can harvest the given block, or null if the block needs no
+// particular tool at all (minecraft-data's own harvestTools field is absent in that case).
+export function getHarvestTools(bot, blockName) {
+  ensure(bot);
+  const block = mcdata.blocksByName[blockName];
+  if (!block || !block.harvestTools) return null;
+  return Object.keys(block.harvestTools).map((id) => getItemName(bot, Number(id))).filter(Boolean);
 }
 
 export function getEntityId(bot, entityName) {

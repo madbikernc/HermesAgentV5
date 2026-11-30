@@ -1,4 +1,7 @@
-// Version: 1.0.0
+// Version: 1.1.0
+//
+// 1.1.0 (2026-11-30): a case for isNotableDiscovery()'s new "pen" special case (world-memory.js
+// 2.3.0, MINECRAFT_BOTS_RESTART_PLAN.md Phase 39).
 //
 // Unit checks: world-memory.js's forgetSighting()/findNearby() (2.1.0). Direct instruction,
 // "fix it. they should use existing tables within a reasonable range rather than place a new
@@ -40,6 +43,10 @@ const worldMemory = await import('../../world-memory.js');
 test('isNotableDiscovery: a crafting table is notable, plain terrain is not', () => {
   assert.equal(worldMemory.isNotableDiscovery('crafting_table'), true);
   assert.equal(worldMemory.isNotableDiscovery('dirt'), false);
+});
+
+test('isNotableDiscovery: a pen is notable too, the same special case as *_bed', () => {
+  assert.equal(worldMemory.isNotableDiscovery('pen'), true);
 });
 
 test('recordSightingIfNotable: a non-notable block is never written', async () => {

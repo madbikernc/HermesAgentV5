@@ -1,4 +1,14 @@
-// Version: 1.1.0
+// Version: 1.2.0
+//
+// 1.2.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 39, found relying on this for a pen's
+// site search): getNearestFreeSpace()'s own "top is air" check was `!top.name == "air"` -- real
+// operator precedence makes that `(!top.name) == "air"`, always false, so it never excluded
+// anything; a carried-over typo from the original Mindcraft port (this file's own header), not a
+// deliberate port choice. For size=1 this never showed: the candidate position itself came from a
+// findBlocks() scan already filtered to air, so the one cell checked was always genuinely air
+// regardless. Only a size>1 call (placeBed's 1.8.0 use, and now a pen's 5x5 site) ever asks about
+// OTHER cells in the footprint, where the bug could silently accept a non-air cell. Fixed to a
+// real `top.name !== "air"` check.
 //
 // 1.1.0 (2026-11-27): direct request, "verify that all discovered objects get an entry in the
 // world memory" -- getNearestBlocksWhere() now records every notable result (world-memory.js's
@@ -32,7 +42,7 @@ export function getNearestFreeSpace(bot, size = 1, distance = 8) {
       for (let z = 0; z < size; z++) {
         const top = bot.blockAt(empty_pos[i].offset(x, 0, z));
         const bottom = bot.blockAt(empty_pos[i].offset(x, -1, z));
-        if (!top || !top.name == "air" || !bottom || bottom.drops.length == 0 || !bottom.diggable) {
+        if (!top || top.name !== "air" || !bottom || bottom.drops.length == 0 || !bottom.diggable) {
           empty = false;
           break;
         }

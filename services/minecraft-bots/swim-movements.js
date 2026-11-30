@@ -1,6 +1,14 @@
-// Version: 1.9.0
+// Version: 1.10.0
 //
-// 1.9.0 (2026-11-27, direct request: "if they are trapped underground, they need to dig up in a
+// 1.10.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 39): new markPenFence()/isPenFence(),
+// a position-based registry for ranching-skills.js's buildPen() -- the exact pattern
+// isLivingSpaceWall() (shelter.js) already established for shelters, now extended to pens so
+// safeToBreak() never lets incidental digging cut through a pen's own fence (real incident: an
+// axe-wielding bot did exactly that because the pen stood against the shelters and the fence was
+// the only way through). Owned here rather than in shelter.js or ranching-skills.js specifically
+// to avoid a real import cycle (ranching-skills.js -> skills.js -> this file).
+//
+// 1.9.0 (2026-11-27, direct report: "if they are trapped underground, they need to dig up in a
 // diagonal, creating stairs to the surface"): climbLeg() no longer climbs a pure vertical shaft
 // (GoalY) -- it targets a diagonal GoalBlock instead, snapped to the nearest compass direction
 // toward the goal's own horizontal position (or her current facing if the goal has none), at a
@@ -78,6 +86,19 @@ import { Vec3 } from "vec3";
 import { isLivingSpaceWall } from "./shelter.js";
 
 const { Movements } = pathfinderPkg;
+
+// Real incident this closes (MINECRAFT_BOTS_RESTART_PLAN.md Phase 39): an axe-wielding bot cut
+// through its own pen's only fence because the pen stood against the shelters and the fence was
+// the only way through. isLivingSpaceWall (shelter.js) answers the identical "never dig through
+// THIS specific structure" question for shelters by position, not block type -- a pen needs the
+// same kind of registry, not a second type-based rule (a fence is also used decoratively
+// elsewhere and must stay breakable there). Owned here, not in ranching-skills.js or shelter.js,
+// so this file never has to import either -- ranching-skills.js imports markPenFence() from here
+// instead, the same one-way direction skills.js's own existing import of this file already goes.
+const penFences = new Set();
+const fenceKey = (pos) => `${pos.x},${pos.y},${pos.z}`;
+export function markPenFence(pos) { penFences.add(fenceKey(pos)); }
+export function isPenFence(pos) { return penFences.has(fenceKey(pos)); }
 
 function isWater(block) {
   return !!block && (block.name === "water" || block.name === "flowing_water" || block.name === "bubble_column");
@@ -470,7 +491,7 @@ export class SwimMovements extends Movements {
   // Only the search's own incidental digging is affected: a deliberate "mine"/"clear_access"
   // never consults this, so a bot that genuinely needs a wall gone still has a way to do it.
   safeToBreak(block) {
-    if (block?.position && isLivingSpaceWall(this.bot, block.position)) return false;
+    if (block?.position && (isLivingSpaceWall(this.bot, block.position) || isPenFence(block.position))) return false;
     return super.safeToBreak(block);
   }
 

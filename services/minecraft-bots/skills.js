@@ -1,4 +1,70 @@
-// Version: 1.6.0
+// Version: 1.9.3
+//
+// 1.9.3 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 38, found by actually RUNNING the live
+// shelter-build scenario): 1.9.2's own step-away fix repeated on every one of the 4 distance
+// attempts, with nothing to bound it -- inside buildShelter's own small interior, this marched
+// the bot through the door and 10+ blocks away over successive iterations, landing the bed
+// nowhere near the room. Bounded to one relocation for the whole function call.
+//
+// 1.9.2 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 37, found by actually RUNNING the live
+// bed-placement scenario): getNearestFreeSpace() always returns the single nearest match
+// regardless of maxDistance, so placeBed()'s own widening-distance retry loop never actually
+// changed candidates -- and the nearest "free" cell is very often right where the bot is already
+// standing, which fights her own hitbox when placing. Now steps a few blocks clear and searches
+// again before accepting a candidate that close.
+//
+// 1.9.1 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 35, found by actually RUNNING the fixed
+// live-test scenario, not just reading the code): 1.7.1's own fix checked bot.entities[entity.id]
+// to tell a kill from a flee, reasoning it holds anything mineflayer tracks regardless of
+// distance -- wrong, confirmed live: mineflayer drops an entity from bot.entities once the SERVER
+// stops sending updates for it being out of tracking range, not only on death, so the live test's
+// own tanky husk teleported 600 blocks away still read as a false kill. Switched to mineflayer's
+// own "entityDead" event, fired specifically on a confirmed death, never on merely leaving range --
+// the real, unambiguous signal, and the same mechanism the old architecture's own attack action
+// used (understood correctly only now, via this live run, not copied from it directly).
+//
+// 1.9.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 40): new harvestRipeCrops()/
+// startFarmPlot() -- tillAndSow() already existed but no command or reflex ever reached it, and
+// ripe-only harvesting/replanting from drops had no equivalent at all. harvestRipeCrops() picks
+// up a broken crop's drops BEFORE trying to replant (not after), so a crop she didn't plant
+// herself still has a seed available by the time replanting is attempted, without needing two
+// separate passes. Per-species ripe age is a real, hand-checked fact (beetroot's own 0-3 range,
+// not wheat/carrots/potatoes' 0-7) -- not assumed uniform. startFarmPlot() tries the bot's current
+// footprint first, falling back to a water-adjacent spot if nothing there was plantable.
+//
+// 1.8.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 37): new placeBed() -- goToBed() only
+// ever walked to and slept in an EXISTING bed; nothing placed one. Beds are colour-qualified items
+// (Phase 19's real "Invalid item type: bed" gotcha, index.js's own 4.15.0 header), so this looks
+// for whatever *_bed item is actually held rather than a literal name. Site search reuses
+// world.getNearestFreeSpace() (no new site-finder invented) across widening distances, re-checking
+// for an occupying entity fresh on every attempt (the server refuses a bed whose cell something is
+// standing in), and verifies success by finding whichever real cardinal neighbour became a bed
+// after placing -- the second half lands wherever the bot was actually facing, not a fixed offset.
+//
+// 1.7.2 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 36, found porting tests/live.test.mjs's
+// "won't set a furnace on a chest lid" scenario): placeBlock()'s real (non-cheat) placement path
+// never consulted shelter.js's own wouldBlockAccess() -- the fixture-access rule swim-movements.js
+// already enforces for incidental digging had no equivalent on the placement side, so a solid
+// block could land on a chest's lid, a bed's last approach cell, or a shelter's only doorway as
+// freely as anywhere else. Now checked and refused, with a real reason, before placing.
+//
+// 1.7.1 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 35, found porting tests/live.test.mjs's
+// own "lost track" scenario): attackEntity()'s kill loop exited once the target left the 24-block
+// radius, which is also true for a target that just fled rather than died -- "Successfully killed"
+// was logged either way. Now exits on the same radius check but then checks bot.entities[entity.id]
+// (unaffected by distance, only cleared on real removal) to tell the two apart, logging "Lost track
+// of X" and returning false for a fled target instead of a false kill.
+//
+// 1.7.0 (2026-11-29, MINECRAFT_BOTS_RESTART_PLAN.md Phase 31): smeltItem() had two real, live bugs
+// found while researching the iron-pickaxe curriculum stage, both the same anti-pattern this file
+// already fixed once for crafting tables (1.5.0 below) and once for furnace fuel specifically:
+// (1) putFuel() had no error handling -- a fuel slot that's already capped (or a put_fuel amount
+// over one stack for a low-efficiency fuel) throws, aborting the whole smelt even with enough
+// fuel already present; now wrapped in try/catch, falling through instead of aborting. (2) every
+// exit path collected a furnace this call had just placed, the same "immediately picks the
+// utility block back up" bug 1.5.0 fixed for crafting tables, left unfixed here -- now checks
+// world-memory for a known furnace before placing a new one, and no longer collects one it
+// placed, so a smelted furnace stays a shared, reusable resource like a crafting table does.
 //
 // 1.6.0 (2026-11-29, direct instruction: "look in the archive for the chest use/re-use/
 // consolidation fixes. examine them and bring them forward"): putInChest/takeFromChest used to
@@ -112,6 +178,7 @@ import Vec3 from "vec3";
 import { SwimMovements as Movements } from "./swim-movements.js";
 import { tuneMovements } from "./pathfinding.js";
 import { equipBestArmor } from "./equipment.js";
+import { wouldBlockAccess } from "./shelter.js";
 import { recordMobKilled, recordBlockPlaced, recordItemsCrafted } from "./metrics.js";
 
 export function log(bot, message) {
@@ -225,16 +292,25 @@ export async function smeltItem(bot, itemName, num = 1) {
     return false;
   }
 
-  let placedFurnace = false;
   const furnaceRange = 16;
+  const furnaceSearchRange = 48;
   let furnaceBlock = world.getNearestBlock(bot, "furnace", furnaceRange);
+  if (!furnaceBlock) {
+    // 1.7.0: ask world-memory (shared across bots/hosts) for a known furnace before placing a
+    // new one -- the same reuse-before-place pattern craftRecipe() already uses for crafting
+    // tables (Phase 26).
+    const known = await worldMemory.findNearby("furnace", bot.entity.position, furnaceSearchRange);
+    if (known) {
+      await goToPosition(bot, known.x, known.y, known.z, 4);
+      furnaceBlock = world.getNearestBlock(bot, "furnace", furnaceRange);
+    }
+  }
   if (!furnaceBlock) {
     const hasFurnace = world.getInventoryCounts(bot)["furnace"] > 0;
     if (hasFurnace) {
       const pos = world.getNearestFreeSpace(bot, 1, furnaceRange);
       await placeBlock(bot, "furnace", pos.x, pos.y, pos.z);
       furnaceBlock = world.getNearestBlock(bot, "furnace", furnaceRange);
-      placedFurnace = true;
     }
   }
   if (!furnaceBlock) {
@@ -251,13 +327,11 @@ export async function smeltItem(bot, itemName, num = 1) {
   const input_item = furnace.inputItem();
   if (input_item && input_item.type !== mc.getItemId(bot, itemName) && input_item.count > 0) {
     log(bot, `The furnace is currently smelting ${mc.getItemName(bot, input_item.type)}.`);
-    if (placedFurnace) await collectBlock(bot, "furnace", 1);
     return false;
   }
   const inv_counts = world.getInventoryCounts(bot);
   if (!inv_counts[itemName] || inv_counts[itemName] < num) {
     log(bot, `You do not have enough ${itemName} to smelt.`);
-    if (placedFurnace) await collectBlock(bot, "furnace", 1);
     return false;
   }
 
@@ -265,17 +339,24 @@ export async function smeltItem(bot, itemName, num = 1) {
     const fuel = mc.getSmeltingFuel(bot);
     if (!fuel) {
       log(bot, `You have no fuel to smelt ${itemName}, you need coal, charcoal, or wood.`);
-      if (placedFurnace) await collectBlock(bot, "furnace", 1);
       return false;
     }
     const put_fuel = Math.ceil(num / mc.getFuelSmeltOutput(fuel.name));
     if (fuel.count < put_fuel) {
       log(bot, `You don't have enough ${fuel.name} to smelt ${num} ${itemName}; you need ${put_fuel}.`);
-      if (placedFurnace) await collectBlock(bot, "furnace", 1);
       return false;
     }
-    await furnace.putFuel(fuel.type, null, put_fuel);
-    log(bot, `Added ${put_fuel} ${mc.getItemName(bot, fuel.type)} to furnace fuel.`);
+    // 1.7.0: putFuel() can reject a slot it considers already full (e.g. a maxed coal_block
+    // stack, or a put_fuel amount over one stack for a low-efficiency fuel) even though
+    // furnace.fuelItem() just read empty. Treat that as "proceed with whatever fuel is already
+    // there" instead of aborting a smelt that may well have enough fuel already -- a genuinely
+    // fuel-less furnace still fails below, at the real 11-second no-progress timeout, not here.
+    try {
+      await furnace.putFuel(fuel.type, null, put_fuel);
+      log(bot, `Added ${put_fuel} ${mc.getItemName(bot, fuel.type)} to furnace fuel.`);
+    } catch (err) {
+      log(bot, `Could not add fuel (${err.message}) -- proceeding with whatever fuel the furnace already has.`);
+    }
   }
   await furnace.putInput(mc.getItemId(bot, itemName), null, num);
 
@@ -298,7 +379,9 @@ export async function smeltItem(bot, itemName, num = 1) {
   if (furnace.inputItem()) await furnace.takeInput();
   if (furnace.fuelItem()) await furnace.takeFuel();
   await bot.closeWindow(furnace);
-  if (placedFurnace) await collectBlock(bot, "furnace", 1);
+  // 1.7.0: no longer collects a furnace this call placed -- the identical "picks the utility
+  // block back up immediately" anti-pattern Phase 26 already fixed for crafting tables; left
+  // standing, it's a shared, reusable resource the worldMemory.findNearby() check above can find.
 
   if (total === 0) {
     log(bot, `Failed to smelt ${itemName}.`);
@@ -355,12 +438,32 @@ export async function attackEntity(bot, entity, kill = true) {
     return true;
   }
   bot.pvp.attack(entity);
-  while (world.getNearbyEntities(bot, 24).includes(entity)) {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    if (bot.interrupt_code) {
-      bot.pvp.stop();
-      return false;
+  // Real bug (found LIVE, not just by reading the code -- a first fix here checked
+  // bot.entities[entity.id] instead, reasoning that unlike the radius-filtered
+  // getNearbyEntities() it holds anything mineflayer is tracking regardless of distance... which
+  // is exactly the problem: mineflayer drops an entity from bot.entities once the SERVER stops
+  // sending it updates for being out of tracking range, not only on death, so teleporting a tanky
+  // test husk 600 blocks away removed it from bot.entities the same way dying would have, and the
+  // live run still reported a false kill). The real, unambiguous signal is mineflayer's own
+  // "entityDead" event, fired specifically on a confirmed death, never on merely leaving range.
+  let died = false;
+  const onDead = (e) => { if (e === entity || e.id === entity.id) died = true; };
+  bot.on("entityDead", onDead);
+  try {
+    while (!died && world.getNearbyEntities(bot, 24).includes(entity)) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (bot.interrupt_code) {
+        bot.pvp.stop();
+        return false;
+      }
     }
+  } finally {
+    bot.removeListener("entityDead", onDead);
+  }
+  if (!died) {
+    bot.pvp.stop();
+    log(bot, `Lost track of ${entity.name}.`);
+    return false;
   }
   log(bot, `Successfully killed ${entity.name}.`);
   recordMobKilled(entity.name);
@@ -550,6 +653,16 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn = "bottom", do
   if (blockType === "air") {
     log(bot, `Placing air (removing block) at ${target_dest}.`);
     return await breakBlockAt(bot, x, y, z);
+  }
+
+  // Real gap found porting tests/live.test.mjs's own "won't set a furnace on a chest lid"
+  // scenario (MINECRAFT_BOTS_RESTART_PLAN.md Phase 36): nothing here ever checked shelter.js's own
+  // access-blocking rule before placing, so a solid block landed on a chest's lid, a bed's last
+  // approach cell, or a shelter's only doorway exactly as freely as anywhere else.
+  const blocked = wouldBlockAccess(bot, target_dest, blockType);
+  if (blocked) {
+    log(bot, `Cannot place ${blockType} at ${target_dest}: that would block ${blocked.reason} ${blocked.fixture} at ${blocked.at}.`);
+    return false;
   }
 
   if (bot.modes.isOn("cheat") && !dontCheat) {
@@ -1403,6 +1516,63 @@ export async function goToBed(bot) {
   return true;
 }
 
+const BED_NEIGHBOUR_OFFSETS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+export async function placeBed(bot, near = null) {
+  /** Place a held bed in a clear, open spot near the given position (default: home, or here). */
+  const bedItem = bot.inventory.items().find((item) => item.name.endsWith("_bed"));
+  if (!bedItem) {
+    log(bot, `Don't have a bed to place.`);
+    return false;
+  }
+  const target = near ?? bot.spawnPoint ?? bot.entity.position;
+  if (bot.entity.position.distanceTo(target) > 8) await goToPosition(bot, target.x, target.y, target.z, 4);
+
+  // Real placement puts the bed's second half wherever the bot happened to be facing at the
+  // moment it placed, not a fixed offset -- so success is verified by finding whichever cardinal
+  // neighbour actually became a bed afterward, never assumed from the direction placed.
+  const tried = new Set();
+  let steppedAway = false;
+  for (const distance of [16, 24, 32, 40]) {
+    let corner = world.getNearestFreeSpace(bot, 2, distance);
+    if (!corner) continue;
+    // Real gap found live: getNearestFreeSpace() always returns the single nearest match
+    // regardless of maxDistance, so varying distance alone never changes the candidate -- and
+    // the nearest "free" cell is often right where she's already standing, which fights her own
+    // hitbox when placing. Step a few blocks clear and search again from there once -- bounded to
+    // a single relocation for the whole function (not once per distance value), found live:
+    // repeating it on every iteration can march her arbitrarily far from a small enclosed room
+    // (e.g. buildShelter's own interior) with nothing to stop the drift.
+    if (bot.entity.position.distanceTo(corner) < 2) {
+      if (steppedAway) continue;
+      steppedAway = true;
+      await goToPosition(bot, bot.entity.position.x + 3, bot.entity.position.y, bot.entity.position.z + 3, 1);
+      corner = world.getNearestFreeSpace(bot, 2, distance);
+      if (!corner || bot.entity.position.distanceTo(corner) < 2) continue;
+    }
+    const key = `${corner.x},${corner.y},${corner.z}`;
+    if (tried.has(key)) continue;
+    tried.add(key);
+    // Re-checked fresh on every attempt, not cached: the server refuses a bed whose cell is
+    // occupied (a mob standing on it, live-confirmed behavior), and who's standing where can
+    // change between attempts.
+    const occupied = world.getNearbyEntities(bot, 4).some((e) => e.position.distanceTo(corner.offset(0.5, 0, 0.5)) < 0.8);
+    if (occupied) continue;
+
+    const placed = await placeBlock(bot, bedItem.name, corner.x, corner.y, corner.z, "bottom", true);
+    if (!placed) continue;
+    await new Promise((resolve) => setTimeout(resolve, 400)); // the second half's update can land a tick later
+    const otherHalf = BED_NEIGHBOUR_OFFSETS.map(([dx, dz]) => corner.offset(dx, 0, dz))
+      .find((pos) => bot.blockAt(pos)?.name?.endsWith("_bed"));
+    if (bot.blockAt(corner)?.name?.endsWith("_bed") && otherHalf) {
+      log(bot, `Placed a ${bedItem.name} at ${corner}.`);
+      return true;
+    }
+  }
+  log(bot, `Could not find a clear, open spot to place a bed.`);
+  return false;
+}
+
 export async function tillAndSow(bot, x, y, z, seedType = null) {
   /** Till the ground at the given position and plant the given seed type. */
   const pos = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
@@ -1460,6 +1630,64 @@ export async function tillAndSow(bot, x, y, z, seedType = null) {
     log(bot, `Planted ${seedType} at x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)}.`);
   }
   return true;
+}
+
+// Real per-species ripe age and replant seed (minecraft-data mechanics, not assumed uniform --
+// beetroot's own age range is 0-3, not wheat/carrots/potatoes' 0-7).
+const CROP_MAX_AGE = { wheat: 7, carrots: 7, potatoes: 7, beetroots: 3 };
+const CROP_REPLANT = { wheat: "wheat_seeds", carrots: "carrot", potatoes: "potato", beetroots: "beetroot_seeds" };
+
+export async function harvestRipeCrops(bot, count = 8) {
+  /** Harvest up to `count` ripe crops nearby, replanting from whatever's held or just dropped. */
+  const cropNames = Object.keys(CROP_MAX_AGE);
+  const ripe = world.getNearestBlocksWhere(bot, (block) => {
+    if (!cropNames.includes(block.name)) return false;
+    return Number(block.getProperties?.().age ?? -1) === CROP_MAX_AGE[block.name];
+  }, 32, count);
+  if (ripe.length === 0) {
+    log(bot, `No ripe crops found nearby.`);
+    return false;
+  }
+  let harvested = 0;
+  for (const crop of ripe) {
+    const { x, y, z } = crop.position;
+    const broken = await breakBlockAt(bot, x, y, z);
+    if (!broken) continue;
+    harvested++;
+    // Picked up BEFORE trying to replant -- a crop she didn't plant herself gives her no seed in
+    // hand until this break's own drop lands, so replanting from only what she walked in with
+    // would miss the common case.
+    await pickupNearbyItems(bot);
+    const seed = CROP_REPLANT[crop.name];
+    if (seed) await tillAndSow(bot, x, y - 1, z, seed); // the farmland sits one cell below the crop
+  }
+  log(bot, `Harvested ${harvested} ripe crop(s).`);
+  return harvested > 0;
+}
+
+export async function startFarmPlot(bot, seedType, width = 4, length = 4) {
+  /** Till and plant a width x length plot of grass/dirt/farmland near the bot, or near water if found. */
+  const candidates = [bot.entity.position.floored()];
+  const water = world.getNearestBlocksWhere(bot, (block) => block.name === "water", 24, 1)[0];
+  if (water) candidates.push(water.position.offset(1, 0, 1));
+
+  for (const origin of candidates) {
+    let planted = 0;
+    for (let dx = 0; dx < width; dx++) {
+      for (let dz = 0; dz < length; dz++) {
+        const pos = origin.offset(dx, 0, dz);
+        const ground = bot.blockAt(pos.offset(0, -1, 0));
+        if (!ground || !["grass_block", "dirt", "farmland"].includes(ground.name)) continue;
+        if (await tillAndSow(bot, pos.x, pos.y - 1, pos.z, seedType)) planted++;
+      }
+    }
+    if (planted > 0) {
+      log(bot, `Planted ${planted} ${seedType} in the plot.`);
+      return planted;
+    }
+  }
+  log(bot, `Could not plant ${seedType} anywhere in the plot -- no suitable ground found.`);
+  return false;
 }
 
 export async function activateNearestBlock(bot, type) {

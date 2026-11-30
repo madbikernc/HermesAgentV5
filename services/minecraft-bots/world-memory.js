@@ -1,4 +1,22 @@
-// Version: 2.2.0
+// Version: 2.4.0
+//
+// 2.4.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 34, found rewriting tests/live.test.mjs):
+// MEMORY_AGENT is now overridable via MC_MEMORY_AGENT. Real gap found, not previously flagged:
+// unlike the old architecture's MC_MEMORY_ROOT (a local file, trivially isolated per test run),
+// this file's hermes-memory store is the real fleet's shared, remote instance with MEMORY_AGENT
+// hardcoded -- a live test run against the real server had no way to avoid writing test sightings
+// into the same namespace the real fleet reads from. The new live-test harness sets
+// MC_MEMORY_AGENT to a test-only value before any bot module loads, the same "isolate before
+// import" discipline the old file's own header already established for MC_MEMORY_ROOT.
+//
+// 2.3.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 39): isNotableDiscovery() now also
+// treats "pen" as notable, the same kind of special case it already makes for "*_bed" -- a pen is
+// a built structure, not a real registered block name, so it could never have qualified via
+// NOTABLE_BLOCK_NAMES (that set, by this file's own header, exists specifically to keep an
+// incidental block SCAN from becoming a database flood; one deliberate pen-location write is the
+// opposite of that problem). This is the only way ranching-skills.js's buildPen()/herdToPen() can
+// share a pen's location via recordSightingIfNotable()/findNearby() without a new, parallel
+// persistence path next to this file's existing one.
 //
 // 2.2.0 (2026-11-29): direct instruction, "look in the archive for the chest use/re-use/
 // consolidation fixes. examine them and bring them forward" -- ported the content-aware half of
@@ -55,7 +73,12 @@ import { FOOD_NAMES } from "./action-vocab.js";
 
 const MEMORY_URL = process.env.MEMORY_URL || "http://10.129.1.15:8102";
 const MEMORY_TOKEN = process.env.MEMORY_TOKEN || "";
-const MEMORY_AGENT = "minecraft-world-memory";
+// Overridable so tests/live.test.mjs can isolate itself into its own namespace -- unlike the old
+// architecture's local, MC_MEMORY_ROOT-isolated JSON file, this store is the real fleet's shared,
+// remote hermes-memory instance with no per-run isolation otherwise; a live test run against the
+// real server would silently write test sightings (chests, furnaces, beds, pens) in among the
+// real fleet's own knowledge without this.
+const MEMORY_AGENT = process.env.MC_MEMORY_AGENT || "minecraft-world-memory";
 const MEMORY_TIMEOUT_MS = 3000;
 
 // "Objects" worth remembering: interactable utility/storage structures, and ore/valuable blocks
@@ -79,7 +102,7 @@ const NOTABLE_BLOCK_NAMES = new Set([
   "spawner",
 ]);
 export function isNotableDiscovery(name) {
-  return NOTABLE_BLOCK_NAMES.has(name) || name.endsWith("_bed");
+  return NOTABLE_BLOCK_NAMES.has(name) || name.endsWith("_bed") || name === "pen";
 }
 
 function posKey(p) { return `${Math.round(p.x)},${Math.round(p.y)},${Math.round(p.z)}`; }

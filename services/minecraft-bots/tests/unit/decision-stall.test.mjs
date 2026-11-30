@@ -1,4 +1,9 @@
-// Version: 1.1.0
+// Version: 1.2.0
+//
+// 1.2.0 (2026-11-29, MINECRAFT_BOTS_RESTART_PLAN.md Phase 30): new source-scan check confirming
+// decisionTick()'s NOTICE path now also calls curriculum.js's diagnoseStall() and appends its
+// result -- Phase 20's own NOTICE text never said why to stop repeating, only that the model
+// should; this is the real fix for that gap, not just a logging improvement.
 //
 // 1.1.0 (2026-11-29, direct instruction following "evaluate their actions for useful progress"):
 // the NOTICE text alone (4.10.0, below) was confirmed live to be insufficient -- the model ignored
@@ -163,6 +168,16 @@ test('index.js: decisionTick() warns the model only once a real stall streak cro
   const body = between(indexSrc, 'async function decisionTick()', 'guardedInterval(decisionTick');
   assert.match(body, /stalledRepeats\s*>=\s*STALL_REPEAT_THRESHOLD/, 'the NOTICE must be gated on the real threshold constant');
   assert.match(body, /stop repeating it/i, 'the NOTICE text must actually tell the model to stop repeating');
+});
+
+test('index.js: decisionTick() diagnoses a stall with a real, data-driven reason instead of only advising it to stop', () => {
+  const body = between(indexSrc, 'async function decisionTick()', 'guardedInterval(decisionTick');
+  assert.match(body, /diagnoseStall\(/, 'must actually call the new diagnoser, not just the generic NOTICE');
+  // Must be inside the same STALL_REPEAT_THRESHOLD branch as the generic NOTICE, not a separate,
+  // unconditional path that would fire even when nothing is actually stalled.
+  const noticeIdx = body.search(/stop repeating it/i);
+  const diagnoseIdx = body.indexOf('diagnoseStall(');
+  assert(noticeIdx >= 0 && diagnoseIdx > noticeIdx, 'the diagnosis must be appended after the generic NOTICE, in the same branch');
 });
 
 function between(source, start, end) {

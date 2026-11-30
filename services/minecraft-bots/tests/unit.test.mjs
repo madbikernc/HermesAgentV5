@@ -1,4 +1,30 @@
-// Version: 2.12.0
+// Version: 2.21.0
+// 2.21.0 (2026-11-30): runs the new unit/farming-skills.test.mjs (skills.js 1.9.0's new
+// harvestRipeCrops()/startFarmPlot() -- MINECRAFT_BOTS_RESTART_PLAN.md Phase 40).
+// 2.20.0 (2026-11-30): runs the new unit/ranching-skills.test.mjs (ranching-skills.js 1.0.0, new --
+// real pen/herding/breeding capability, MINECRAFT_BOTS_RESTART_PLAN.md Phase 39).
+// 2.19.0 (2026-11-30): runs the new unit/world-free-space.test.mjs (world.js 1.2.0's
+// getNearestFreeSpace() real "top is air" fix, and unit/world-memory.test.mjs's extended
+// isNotableDiscovery() "pen" case -- MINECRAFT_BOTS_RESTART_PLAN.md Phase 39).
+// 2.18.0 (2026-11-30): runs the new unit/shelter-skills.test.mjs (shelter-skills.js 1.0.0, new --
+// real shelter building/repair capability, MINECRAFT_BOTS_RESTART_PLAN.md Phase 38).
+// 2.17.0 (2026-11-30): runs the new unit/place-bed.test.mjs (skills.js 1.8.0's new placeBed() --
+// MINECRAFT_BOTS_RESTART_PLAN.md Phase 37).
+// 2.16.0 (2026-11-30): runs the new unit/place-access.test.mjs (skills.js 1.7.2's placeBlock() now
+// consulting shelter.js's wouldBlockAccess() before placing -- MINECRAFT_BOTS_RESTART_PLAN.md
+// Phase 36).
+// 2.15.0 (2026-11-30): runs the new unit/combat-skills.test.mjs (skills.js 1.7.1's attackEntity()
+// death-vs-fled fix, found porting tests/live.test.mjs's own "lost track" scenario --
+// MINECRAFT_BOTS_RESTART_PLAN.md Phase 35).
+// 2.14.0 (2026-11-29): runs the new unit/progression-skills.test.mjs (progression-skills.js 1.0.0,
+// new -- one orchestrating skill per survival-progression curriculum stage) and the new
+// unit/smelt-fuel.test.mjs (skills.js 1.7.0's smeltItem() fuel-exception and furnace-reuse fixes);
+// also re-runs the extended unit/curriculum.test.mjs (diagnoseStall()) and
+// unit/decision-stall.test.mjs (decisionTick()'s NOTICE now calling it) --
+// MINECRAFT_BOTS_RESTART_PLAN.md Phases 29-33.
+// 2.13.0 (2026-11-29): runs the new unit/curriculum.test.mjs (curriculum.js 1.0.0, new -- the
+// survival-gear progression curriculum wired into index.js 4.14.0's $PROGRESSION substitution;
+// MINECRAFT_BOTS_RESTART_PLAN.md Phase 28, closing Phase 4(b)'s never-built task/curriculum gap).
 // 2.12.0 (2026-11-29): runs the new unit/world-memory-chests.test.mjs (world-memory.js 2.2.0's
 // itemFamily()/rankStoreChests()/findConsolidation() -- the archived fleet's chest content-aware
 // reuse/consolidation, "bring them forward"); skills.js 1.6.0's own putInChest/takeFromChest/
@@ -233,5 +259,15 @@ await import('./unit/wedge-jump.test.mjs');
 await import('./unit/go-to-surface.test.mjs');
 await import('./unit/world-memory.test.mjs');
 await import('./unit/world-memory-chests.test.mjs');
+await import('./unit/curriculum.test.mjs');
+await import('./unit/progression-skills.test.mjs');
+await import('./unit/smelt-fuel.test.mjs');
+await import('./unit/combat-skills.test.mjs');
+await import('./unit/place-access.test.mjs');
+await import('./unit/place-bed.test.mjs');
+await import('./unit/shelter-skills.test.mjs');
+await import('./unit/world-free-space.test.mjs');
+await import('./unit/ranching-skills.test.mjs');
+await import('./unit/farming-skills.test.mjs');
 
 console.log(`${passedCount()} unit checks passed.`);

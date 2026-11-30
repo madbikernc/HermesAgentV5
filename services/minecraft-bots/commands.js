@@ -1,4 +1,26 @@
-// Version: 1.3.0
+// Version: 1.8.0
+//
+// 1.8.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 40): new `!tillAndSow`/
+// `!harvestRipeCrops`/`!startFarmPlot` commands exposing skills.js 1.9.0's farming additions --
+// tillAndSow() already existed but was model-unreachable, and ripe-only harvest/replant had no
+// equivalent at all.
+//
+// 1.7.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 39): new `!buildPen`/`!herdToPen`/
+// `!breedAnimals` commands exposing the new ranching-skills.js (1.0.0) -- no pen/herding/breeding
+// capability existed anywhere in the live code before this.
+//
+// 1.6.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 38): new `!buildShelter`/`!repairShelter`
+// commands exposing the new shelter-skills.js (1.0.0) -- shelter.js only ever detected a shelter
+// or a hole in one; nothing built or patched either.
+//
+// 1.5.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 37): new `!placeBed` command exposing
+// skills.js 1.8.0's new placeBed() -- goToBed() could only ever walk to an existing bed.
+//
+// 1.4.0 (2026-11-29, MINECRAFT_BOTS_RESTART_PLAN.md Phases 29-33): five new commands exposing the
+// new progression-skills.js orchestrator functions -- !bootstrapTools, !upgradeToIron,
+// !stripMine, !buildNetherPortal, !mineAncientDebris -- one per survival-progression curriculum
+// stage (tasks/survival_progression.json), each a plain command the model can choose to issue
+// like any other, not a standing priority loop.
 //
 // 1.3.0 (2026-11-29, direct instruction: "look in the archive for the chest use/re-use/
 // consolidation fixes. examine them and bring them forward"): new `!consolidateChests` command,
@@ -63,6 +85,9 @@
 
 import * as skills from "./skills.js";
 import * as world from "./world.js";
+import * as progression from "./progression-skills.js";
+import * as shelterSkills from "./shelter-skills.js";
+import * as ranchingSkills from "./ranching-skills.js";
 import { OWNERS, cancelAndClear, requestControl, releaseControl } from "./arbiter.js";
 import { equipBestArmor, equipBestWeapon } from "./equipment.js";
 
@@ -354,6 +379,97 @@ export const actionsList = [
     perform: (bot) => skills.clearNearestFurnace(bot),
   },
   {
+    name: "!bootstrapTools",
+    description: "Get your first wooden pickaxe and sword from scratch -- finds and chops logs, crafts a table if needed, and crafts the tools in one call.",
+    perform: (bot) => progression.bootstrapTools(bot),
+  },
+  {
+    name: "!upgradeToIron",
+    description: "Mine iron ore, smelt it, and craft an iron pickaxe and shield.",
+    perform: (bot) => progression.upgradeToIron(bot),
+  },
+  {
+    name: "!stripMine",
+    description: "Descend to a real diamond-bearing depth and branch-mine, collecting any exposed ore along the way.",
+    params: {
+      target_y: { type: "int", description: "The y-level to mine at. Around -59 is the real diamond-bearing depth.", domain: [-64, 0] },
+      branch_length: { type: "int", description: "How many blocks to dig the branch tunnel.", domain: [1, 64] },
+    },
+    perform: (bot, target_y, branch_length) => progression.stripMine(bot, target_y, branch_length),
+  },
+  {
+    name: "!buildNetherPortal",
+    description: "Place and light a 4x5 obsidian Nether portal frame. Requires a diamond pickaxe to mine the obsidian.",
+    perform: (bot) => progression.buildNetherPortal(bot),
+  },
+  {
+    name: "!mineAncientDebris",
+    description: "Branch-mine the Nether's ancient-debris band (y 8-22) for netherite material, retreating from lava or fire instead of digging into it.",
+    params: {
+      branch_length: { type: "int", description: "How many blocks to dig the branch tunnel.", domain: [1, 64] },
+    },
+    perform: (bot, branch_length) => progression.mineAncientDebris(bot, branch_length),
+  },
+  {
+    name: "!buildShelter",
+    description: "Build a sealed shelter (floor, walls, roof, a real door, and a bed) near home. Needs a held door and enough of one plain building block.",
+    params: { radius: { type: "int", description: "How far to search for a clear site.", domain: [4, 64] } },
+    perform: (bot, radius) => shelterSkills.buildShelter(bot, { radius }),
+  },
+  {
+    name: "!repairShelter",
+    description: "Find and patch any real holes in the shelter nearest home.",
+    perform: (bot) => shelterSkills.repairShelter(bot),
+  },
+  {
+    name: "!buildPen",
+    description: "Fence off a pen near home for a species, remembered for !herdToPen and !breedAnimals.",
+    params: {
+      species: { type: "string", description: "The animal species the pen is for, e.g. cow, sheep, pig, chicken." },
+      size: { type: "int", description: "The pen's width/depth in blocks.", domain: [3, 16] },
+    },
+    perform: (bot, species, size) => ranchingSkills.buildPen(bot, species, size),
+  },
+  {
+    name: "!herdToPen",
+    description: "Lead the nearest matching animal to the known pen by holding its breeding food.",
+    params: { species: { type: "string", description: "The animal species to herd." } },
+    perform: (bot, species) => ranchingSkills.herdToPen(bot, species),
+  },
+  {
+    name: "!breedAnimals",
+    description: "Feed two adult animals of a species to breed them.",
+    params: { species: { type: "string", description: "The animal species to breed." } },
+    perform: (bot, species) => ranchingSkills.breedAnimals(bot, species),
+  },
+  {
+    name: "!tillAndSow",
+    description: "Till one cell of grass/dirt/farmland and plant a seed there.",
+    params: {
+      x: { type: "float", description: "The x coordinate." },
+      y: { type: "float", description: "The y coordinate." },
+      z: { type: "float", description: "The z coordinate." },
+      seed_type: { type: "ItemName", description: "The seed/crop item to plant." },
+    },
+    perform: (bot, x, y, z, seed_type) => skills.tillAndSow(bot, x, y, z, seed_type),
+  },
+  {
+    name: "!harvestRipeCrops",
+    description: "Harvest up to a number of ripe crops nearby, replanting from what's held or just dropped.",
+    params: { count: { type: "int", description: "The maximum number of crops to harvest.", domain: [1, 64] } },
+    perform: (bot, count) => skills.harvestRipeCrops(bot, count),
+  },
+  {
+    name: "!startFarmPlot",
+    description: "Till and plant a rectangular plot of grass/dirt/farmland near the bot (or near water, if found).",
+    params: {
+      seed_type: { type: "ItemName", description: "The seed/crop item to plant." },
+      width: { type: "int", description: "The plot's width in blocks.", domain: [1, 16] },
+      length: { type: "int", description: "The plot's length in blocks.", domain: [1, 16] },
+    },
+    perform: (bot, seed_type, width, length) => skills.startFarmPlot(bot, seed_type, width, length),
+  },
+  {
     name: "!placeHere",
     description: "Place a given block at the current location. Not for structures -- single blocks/torches only.",
     params: { type: { type: "BlockOrItemName", description: "The block type to place." } },
@@ -372,6 +488,11 @@ export const actionsList = [
     name: "!goToBed",
     description: "Go to the nearest bed and sleep.",
     perform: (bot) => skills.goToBed(bot),
+  },
+  {
+    name: "!placeBed",
+    description: "Place a held bed in a clear, open spot near home.",
+    perform: (bot) => skills.placeBed(bot),
   },
   {
     name: "!stay",

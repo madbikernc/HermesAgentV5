@@ -1,0 +1,34 @@
+{
+  "_version": "1.1.0",
+  "_comment": "Runtime survival-gear progression curriculum, own schema -- NOT Mindcraft's tasks/*.json eval-harness format (agent_count/initial_inventory/blocked_actions/target/timeout), which is consumed by offline Python scripts (run_task_file.py) for scripted single-episode benchmark scoring, not by a live bot process. Confirmed directly against kolbytn/mindcraft before designing this. Scoped deliberately to pickaxe tier only -- the one real tech-tree gate (an iron pickaxe unlocks diamond ore and obsidian; a diamond pickaxe unlocks ancient debris) -- not a revival of the archived priority engine's shelter/food/weapon/fleet-infrastructure ladder. Stage array index i = the goal for reaching tier i; curriculum.js looks up stages[highestPickaxeTier(bot) + 1]. 1.1.0 (2026-11-29, MINECRAFT_BOTS_RESTART_PLAN.md Phases 29-33): each hint now names the new progression-skills.js command (commands.js) that can do most of that stage in one call, so the model knows it exists instead of only being told the manual steps.",
+
+  "stages": [
+    {
+      "tier": "wooden",
+      "goal": "Get your first wooden tools and a crafting table",
+      "hint": "Punch logs from nearby trees, craft a crafting table, a wooden pickaxe and sword, and sticks -- or just use !bootstrapTools to do the whole sequence in one call."
+    },
+    {
+      "tier": "stone",
+      "goal": "Upgrade to stone tools and get a furnace going",
+      "hint": "Mine cobblestone with your wooden pickaxe, craft a stone pickaxe and sword, make a furnace, and keep torches on hand -- hostile mobs spawn at light level 7 or below. If a craft or mine keeps failing the same way, read the command result closely -- it now names the real missing tool or ingredient."
+    },
+    {
+      "tier": "iron",
+      "goal": "Get iron tools and basic armor",
+      "hint": "Mine iron ore (common near the surface and in caves) and smelt it in a furnace. Craft the iron pickaxe first -- it's the one tool that unlocks both diamond ore and obsidian. A shield and armor come after. !upgradeToIron does the mine-smelt-craft sequence in one call."
+    },
+    {
+      "tier": "diamond",
+      "goal": "Mine diamonds and set up enchanting",
+      "hint": "Strip-mine for diamonds around Y=-59 with your iron pickaxe -- !stripMine will descend there and branch-mine for you. Mining obsidian requires a diamond pickaxe, not iron -- once you have one, a Nether portal (4x5 frame, 10 obsidian, flint and steel) and an enchanting table (2 diamonds, 4 obsidian, a book) are both in reach."
+    },
+    {
+      "tier": "netherite",
+      "goal": "Upgrade your gear to netherite",
+      "hint": "In the Nether, mine ancient debris with your diamond pickaxe, smelt it to netherite scrap, then combine 4 scrap with 4 gold ingots at a smithing table to upgrade one piece of diamond gear at a time. !buildNetherPortal gets you there; !mineAncientDebris does the Nether-side branch mining."
+    }
+  ],
+
+  "complete_message": "You've reached netherite tools -- the core survival gear ladder is done. Focus on your role's own work, or help a teammate who's still behind."
+}
