@@ -1,4 +1,56 @@
-// Version: 1.7.0
+// Version: 1.9.0
+//
+// 1.9.0 (2026-12-01, MINECRAFT_BOTS_RESTART_PLAN.md Phase 49, direct operator instruction "try
+// both, see if one or both work"): the 1.7.0 wedge assist below now stands aside when she's boxed
+// in solid on all 4 cardinal sides at both foot and head height, instead of firing its vel.y=0.42
+// hop unconditionally. Second of two candidate fixes tried for the same sealed-in-rock livelock
+// 1.8.0 below root-caused: the assist's own trigger (collided horizontally, near-zero horizontal
+// velocity, airborne) turns out to fire on essentially every tick of a vertical pillar/scaffold-up
+// move too (see swim-movements.js 1.11.0 for why climbLeg's own search can produce one), not just
+// a tree-root lip -- a 1-wide shaft's walls brush her hitbox on every side by construction, so the
+// hop fires nearly continuously while climbing one and stomps the precise jump-then-place timing
+// the pillar move needs, so the placed block never lands and the climb can't complete a single
+// step. A tree-lip wedge always has at least one open cardinal side to hop into; a pillar shaft
+// has none -- that's the distinguishing signature used here, cheap to check (4 cardinal
+// neighbors, 2 heights) against a method called once per physics tick only while already
+// suspected wedged.
+//
+// 1.8.0 (2026-12-01, MINECRAFT_BOTS_RESTART_PLAN.md Phase 48, direct operator instruction "open
+// investigation"/"Go"): root-caused -- but NOT yet fixed -- the sealed-in-rock live-test timeout
+// Phase 42 had flagged as a vague "pathfinder-performance condition." Two permanent diagnostics
+// added first, since neither existed and both were needed to see this at all: `path_update` and
+// `path_reset` now log the bot's own (x,y,z) (live evidence otherwise invisible -- a probe found
+// her y frozen across 3+ seconds and dozens of search/reset cycles with nothing in the log to
+// show it); a `stuck`-specific listener (same evidence-based pattern as the dig_error diagnostic
+// above) logs onGround/isCollidedHorizontally/velocity/yaw plus a full 8-direction, 2-height
+// solid-block survey around her the moment a "stuck" reset fires.
+//
+// With that in hand: she digs a 32-block climb as a pure VERTICAL SHAFT, not the staircase
+// climbLeg()'s own header describes -- confirmed live, the survey shows solid stone on all 8
+// horizontal neighbors at both leg and head height, the moment she sticks. The 1.7.0 wedge assist
+// right below fires exactly as designed (onGround=false, isCollidedHorizontally=true, horizontal
+// velocity ~0 -- its own precise trigger signature) and gives its vel.y=0.42 hop, but a vertical
+// hop cannot resolve a diagonal step genuinely blocked by solid rock on both sides, the way it
+// resolves a tree-root lip (that case's own hop promptly lands her on slightly higher solid
+// ground; this one doesn't -- she dug through where the ground would be). Each hop decays back to
+// the same near-zero state under gravity, so the wedge condition re-triggers every couple of
+// ticks forever: a genuine livelock between this file's own 1.7.0 assist and climbLeg's diagonal
+// staircase move, not server load, not a search-budget shortfall (the search itself finds a
+// nominally valid cost-51.6 path three times over, identically, confirmed by the repeated
+// `status=success` lines right before each stuck reset -- the move it hands back is what cannot
+// execute from here). `node_modules/mineflayer-pathfinder/lib/movements.js`'s own
+// `getMoveDiagonal()` (read directly, not assumed) does build a correct per-step toBreak list for
+// a diagonal step-up, so the search's cost model isn't lying about what digging the move needs --
+// why execution never gets through that list from this exact wedged, airborne state is the real
+// open question, not yet confirmed against the library's own move-execution code.
+//
+// Not fixed here: a real fix is a design choice between at least two shapes (make the wedge assist
+// recognize and stand aside for a dig-blocked case instead of a hop-clearable one, or change
+// climbLeg's own staircase to a shallower grade some other way) and risks regressing the already-
+// working 1.7.0 tree-lip case if done hastily -- flagged for the operator rather than guessed at
+// under time pressure. The scenario still fails (`The goal was changed before it could be
+// completed!`, the stuck-burst detector's own correct abandonment, not a hang) -- that detector
+// worked exactly as designed throughout this investigation, it just can't make the climb succeed.
 //
 // 1.7.0 (2026-11-28, direct report -- "still no victory. they have not noticeably moved in
 // hours"): a third land-stuck shape, worse than 1.2.0's "resting against a step" one -- a lateral
@@ -401,11 +453,21 @@ export function setupPathfinding(bot, { username: USERNAME }) {
   // what pathfinder itself actually concluded, the same evidence-based approach that found
   // every other real bug this build. Kept permanently, not stripped after one use --
   // correctness/diagnosability over minimizing log volume, per direct instruction.
+  // Direct request, 2026-12-01, found investigating the sealed-in-rock live-test timeout: cost/
+  // nodes/time alone couldn't tell a bot genuinely inching toward a climb goal apart from one
+  // stuck replanning in place -- a live probe found her y unchanged across 3+ seconds and
+  // dozens of path_update/path_reset lines, invisible without her own position right there in
+  // the same log line. Kept permanently alongside the rest of this block, same reasoning as
+  // the comment above it.
+  const pos3 = () => {
+    const p = bot.entity?.position;
+    return p ? `(${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(2)})` : "(?,?,?)";
+  };
   let lastPathToBreak = null;
   bot.on("path_update", (r) => {
     console.log(`[${USERNAME}] path_update status=${r.status} nodes=${r.path?.length ?? 0} ` +
                 `visited=${r.visitedNodes ?? "?"} cost=${r.cost?.toFixed?.(1) ?? "?"} ` +
-                `time=${r.time?.toFixed?.(0) ?? "?"}ms`);
+                `time=${r.time?.toFixed?.(0) ?? "?"}ms pos=${pos3()}`);
     lastPathToBreak = r.path && r.path.length ? r.path[0].toBreak : null;
   });
   bot.on("goal_reached", () => console.log(`[${USERNAME}] goal_reached`));
@@ -461,7 +523,7 @@ export function setupPathfinding(bot, { username: USERNAME }) {
   let digErrorTimestamps = [];
   let digSuppressedUntil = 0;
   bot.on("path_reset", (reason) => {
-    console.log(`[${USERNAME}] path_reset: ${reason}`);
+    console.log(`[${USERNAME}] path_reset: ${reason} pos=${pos3()}`);
     if (reason !== "dig_error") return;
     const now = Date.now();
     digErrorTimestamps.push(now);
@@ -534,6 +596,30 @@ export function setupPathfinding(bot, { username: USERNAME }) {
   // ‑turn doesn't false-trigger. Self-limiting exactly like 1.2.0: the injected impulse makes
   // vel.y positive, so the streak's own velocity check can't be satisfied again until she's
   // wedged afresh.
+  // Direct operator instruction, 2026-12-01 ("try both, see if one or both work") -- the other
+  // candidate fix for the same sealed-in-rock livelock swim-movements.js's climbLeg() (1.11.0) now
+  // also targets directly. This assist's own trigger (collided horizontally, near-zero horizontal
+  // velocity, airborne) turns out to fire on essentially EVERY tick of a vertical pillar-up move
+  // too, not just a tree-lip wedge -- a 1-wide shaft's walls brush her hitbox on every side by
+  // construction, so "collided horizontally" reads true nearly continuously while climbing one,
+  // and the vel.y=0.42 hop this fires stomps the precise jump-then-place timing a pillar move
+  // needs, so the placed block never lands and the climb can't complete even one step (confirmed
+  // live: the "stuck" burst this produced, frozen position, dozens of identical path_update/
+  // path_reset cycles). A tree-lip wedge always has at least one open cardinal side to hop into;
+  // a pillar shaft has none -- boxed in solid on all 4 cardinal sides at both foot and head height
+  // is exactly climbLeg's "stuck IN the shaft" shape, never the lip case this assist was built
+  // for, so it now stands aside for it instead of fighting a scaffold move it cannot help.
+  function boxedIn(bot) {
+    const here = bot.entity?.position?.floored();
+    if (!here) return false;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      for (const dy of [0, 1]) {
+        const b = bot.blockAt(here.offset(dx, dy, dz));
+        if (!b || b.boundingBox !== "block") return false;
+      }
+    }
+    return true;
+  }
   const WEDGE_TICK_THRESHOLD = 2;
   const WEDGE_VELOCITY_EPSILON = 0.01;
   let wedgeStreak = 0;
@@ -546,6 +632,7 @@ export function setupPathfinding(bot, { username: USERNAME }) {
     wedgeStreak++;
     if (wedgeStreak < WEDGE_TICK_THRESHOLD) return;
     wedgeStreak = 0;
+    if (boxedIn(bot)) return; // dig-blocked shaft, not a hop-clearable lip -- see comment above
     bot.entity.velocity.y = 0.42;
   });
   // Direct report, 2026-11-27 ("they're still standing there seemingly stuck"), a long-standing
@@ -571,6 +658,29 @@ export function setupPathfinding(bot, { username: USERNAME }) {
   // library's own fixed ~3500ms no-progress timeout firing once, so unlike dig_error (which can
   // refire many times per second) a handful of consecutive occurrences is already a strong signal
   // -- no time window needed, just a run length.
+  // Direct request, 2026-12-01, found investigating the sealed-in-rock live-test timeout: the
+  // same "stuck" reason covers at least two different physical shapes (a horizontal wedge the
+  // 1.7.0 assist above targets, and whatever else leaves no onGround/no net motion), and without
+  // the physics state at the moment it fires there was no way to tell which one a given run hit
+  // from the log alone -- same evidence-based reasoning as the dig_error diagnostic above.
+  bot.on("path_reset", (reason) => {
+    if (reason !== "stuck") return;
+    const e = bot.entity;
+    if (!e) return;
+    console.log(`[${USERNAME}] stuck: onGround=${e.onGround} collidedHoriz=${e.isCollidedHorizontally} ` +
+                `vel=(${e.velocity.x.toFixed(3)},${e.velocity.y.toFixed(3)},${e.velocity.z.toFixed(3)}) ` +
+                `isInWater=${e.isInWater} yaw=${e.yaw.toFixed(2)}`);
+    const here = e.position.floored();
+    const ring = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]];
+    for (const [dx, dz] of ring) {
+      for (const dy of [0, 1]) {
+        const b = bot.blockAt(here.offset(dx, dy, dz));
+        if (b && b.boundingBox === "block") {
+          console.log(`[${USERNAME}] stuck: solid at (${dx>=0?"+":""}${dx},${dy>=0?"+":""}${dy},${dz>=0?"+":""}${dz}) = ${b.name}`);
+        }
+      }
+    }
+  });
   const STUCK_BURST_THRESHOLD = 3;
   const STUCK_PROGRESS_EPSILON = 1.0;
   let stuckPositions = [];

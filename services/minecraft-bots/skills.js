@@ -1,4 +1,36 @@
-// Version: 1.12.0
+// Version: 1.12.1
+//
+// 1.12.1 (2026-12-01, MINECRAFT_BOTS_RESTART_PLAN.md Phase 48, direct operator instruction "open
+// investigation"): root-caused the live "Ranching: builds a pen..." failure the Phase 42 note had
+// flagged as a "pre-existing pathfinder-performance condition," confirmed live it was not a
+// performance issue at all. placeBlock()'s "back away before placing" GoalInvert maneuver (and
+// three other direct-GoalInvert retreat/back-away maneuvers found to share the identical shape:
+// defendSelf()'s melee retreat, moveAwayFromEntity(), avoidEnemies()) built a bare `new
+// Movements(bot)` and handed it straight to bot.pathfinder.goto()/setGoal(), bypassing
+// goToGoal()'s own non-destructive-preferred/destructive-fallback logic entirely. tuneMovements()
+// never touches `canDig`, so it stayed at the mineflayer-pathfinder library's own implicit `true`
+// default. While buildPen() closes a 5x5 fence ring, backing 2 blocks away from a freshly-placed
+// fence post became expensive enough (observed live: partial-path cost 47.8-189.0, pruned by
+// astar.js's own searchRadius ceiling) that digging straight down through the test arena's thin
+// floor -- which satisfies "2 blocks from the target" just as validly as a sideways detour --
+// scored cheaper. Live-reproduced a ~147-block fall through the floor to real unmodified terrain,
+// followed by swim-movements.js's own legitimate climb-back-up fallback exhausting the search
+// budget on repeated attempts until the raw library's own `"Took to long to decide path to
+// goal!"` Timeout surfaced. Fixed by setting `canDig = false` explicitly on each of these four
+// throwaway Movements instances -- a retreat/back-away maneuver should never be satisfied by
+// digging a hole under the bot's own feet. Live-verified against the real bot-sandbox server from
+// a disposable copy: pre-fix, two independent Ranching runs reproduced the same fall/timeout
+// (partial-path cost 96.7 and 189.0); post-fix, a third run completed pen-build/herd/breed cleanly
+// (status=success throughout, cost <= 6.8, no fall). defendSelf()'s own chase maneuver (a few
+// lines above its retreat) is legitimate real-travel digging (chasing an enemy), not this bug's
+// shape, left alone. Writing the regression test for this surfaced a second, related gap:
+// goToGoal()'s own "non-destructive" path (moveAway(), placeBlock()'s approach-nav,
+// tillAndSow(), and activateNearestBlock() all route through it) was never actually canDig:false
+// either -- it only set digCost=10, a *lower* cost than the tuned default of 15, which if
+// anything made digging more attractive, not less. Closed the same way: nonDestructiveMovements
+// now sets canDig=false (the now-redundant digCost=10 line removed), with destructiveMovements
+// as the real fallback when a genuinely non-destructive path doesn't exist -- same two-tier
+// structure as before, just with "non-destructive" actually meaning it.
 //
 // 1.12.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 46, direct operator instruction "Start
 // on all"): craftRecipe() closes a real, long-flagged regression versus the old, archived
@@ -588,7 +620,9 @@ export async function defendSelf(bot, range = 9) {
     }
     if (bot.entity.position.distanceTo(enemy.position) <= 2) {
       try {
-        bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
+        const retreatMovements = tuneMovements(bot, new Movements(bot));
+        retreatMovements.canDig = false;
+        bot.pathfinder.setMovements(retreatMovements);
         const inverted_goal = new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 2));
         await bot.pathfinder.goto(inverted_goal, true);
       } catch (err) {}
@@ -895,7 +929,9 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn = "bottom", do
   if (!dont_move_for.includes(item_name) && (pos.distanceTo(targetBlock.position) < 1.1 || pos_above.distanceTo(targetBlock.position) < 1.1)) {
     const goal = new pf.goals.GoalNear(targetBlock.position.x, targetBlock.position.y, targetBlock.position.z, 2);
     const inverted_goal = new pf.goals.GoalInvert(goal);
-    bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
+    const backAwayMovements = tuneMovements(bot, new Movements(bot));
+    backAwayMovements.canDig = false;
+    bot.pathfinder.setMovements(backAwayMovements);
     await bot.pathfinder.goto(inverted_goal);
   }
   if (bot.entity.position.distanceTo(targetBlock.position) > 4.5) {
@@ -1302,7 +1338,7 @@ export async function goToGoal(bot, goal) {
     nonDestructiveMovements.blocksCantBreak.add(mc.getBlockId(bot, block));
   }
   nonDestructiveMovements.placeCost = 2;
-  nonDestructiveMovements.digCost = 10;
+  nonDestructiveMovements.canDig = false;
 
   const destructiveMovements = tuneMovements(bot, new Movements(bot));
   let final_movements = destructiveMovements;
@@ -1558,7 +1594,9 @@ export async function moveAwayFromEntity(bot, entity, distance = 16) {
   /** Move away from the given entity. */
   const goal = new pf.goals.GoalFollow(entity, distance);
   const inverted_goal = new pf.goals.GoalInvert(goal);
-  bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
+  const retreatMovements = tuneMovements(bot, new Movements(bot));
+  retreatMovements.canDig = false;
+  bot.pathfinder.setMovements(retreatMovements);
   await bot.pathfinder.goto(inverted_goal);
   return true;
 }
@@ -1570,7 +1608,9 @@ export async function avoidEnemies(bot, distance = 16) {
   while (enemy) {
     const follow = new pf.goals.GoalFollow(enemy, distance + 1);
     const inverted_goal = new pf.goals.GoalInvert(follow);
-    bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
+    const retreatMovements = tuneMovements(bot, new Movements(bot));
+    retreatMovements.canDig = false;
+    bot.pathfinder.setMovements(retreatMovements);
     bot.pathfinder.setGoal(inverted_goal, true);
     await new Promise((resolve) => setTimeout(resolve, 500));
     enemy = world.getNearestEntityWhere(bot, (entity) => mc.isHostile(entity), distance);

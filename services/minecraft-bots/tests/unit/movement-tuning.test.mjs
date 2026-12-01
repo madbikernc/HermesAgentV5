@@ -1,4 +1,29 @@
-// Version: 1.1.0
+// Version: 1.3.0
+//
+// 1.3.0 (2026-12-01, MINECRAFT_BOTS_RESTART_PLAN.md Phase 49, direct operator instruction "try
+// both, see if one or both work"): new regression for pathfinding.js 1.9.0's wedge assist, which
+// now stands aside when fully boxed in on all 4 cardinal sides, rather than firing its hop into a
+// pillar move it cannot help -- the fix live A/B testing actually kept for the sealed-in-rock
+// livelock Phase 48/49 root-caused. Checked by source scan, same reasoning as the canDig checks
+// below -- setupPathfinding()'s listeners close over bot-internal state not worth mocking just to
+// prove this is wired in. The other candidate tried alongside it (disabling climbLeg()'s own
+// allow1by1towers, swim-movements.js) was reverted after the SAME live A/B testing found it
+// regressed the search instead of fixing anything -- its own guard below now asserts the opposite,
+// that climbLeg() must NOT touch allow1by1towers, so that regression can't be silently reintroduced.
+//
+// 1.2.0 (2026-12-01, MINECRAFT_BOTS_RESTART_PLAN.md Phase 48, direct operator instruction "open
+// investigation"): new regression for skills.js 1.12.1's canDig=false fix. Every direct
+// GoalInvert-based retreat/back-away maneuver (placeBlock()'s back-away-before-placing,
+// defendSelf()'s melee retreat, moveAwayFromEntity(), avoidEnemies()) built a bare, digging-
+// enabled Movements and handed it straight to goto()/setGoal(), bypassing goToGoal()'s own
+// non-destructive preference entirely. Live-reproduced on dgx-spark: backing away from an
+// already-placed fence post mid-pen-build became expensive enough that digging straight down
+// through the test arena's floor scored cheaper than detouring, dropping the bot ~147 blocks and
+// exhausting the search budget on the climb back up. Two checks: the four direct-GoalInvert call
+// sites each disable canDig on their own Movements, and goToGoal()'s own "non-destructive" path
+// (which moveAway()/placeBlock()'s approach-nav/tillAndSow()/activateNearestBlock() all route
+// through) is genuinely canDig:false rather than just a lower digCost, a second instance of the
+// same gap found while writing this test. Both fail on the pre-fix source.
 //
 // 1.1.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 43): new regression for skills.js
 // 1.10.0's collectBlock() fix -- mineflayer-collectblock's own collect() rebuilds an untuned
@@ -100,4 +125,67 @@ test('skills.js: collectBlock() hands its own tuned movements to the collectbloc
   const collectIdx = body.indexOf('.collect(');
   assert(assignIdx >= 0 && collectIdx > assignIdx,
     'the assignment must happen before the first .collect() call, not after');
+});
+
+function extractFunction(src, name) {
+  const start = src.indexOf(`export async function ${name}(`);
+  assert(start >= 0, `${name}() not found`);
+  const end = src.indexOf('\nexport async function', start + 1);
+  return src.slice(start, end >= 0 ? end : undefined);
+}
+
+test('skills.js: every direct GoalInvert-to-goto/setGoal retreat maneuver disables canDig on its own throwaway Movements (live fall-through-floor bug, Ranching scenario, Phase 48)', async () => {
+  const src = (await readFile(new URL('../../skills.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+
+  // These four call GoalInvert and consume it via goto()/setGoal() directly -- never through
+  // goToGoal()'s own non-destructive-preferred logic -- so each must disable canDig itself.
+  for (const name of ['placeBlock', 'defendSelf', 'moveAwayFromEntity', 'avoidEnemies']) {
+    const body = extractFunction(src, name);
+    assert.match(body, /new pf\.goals\.GoalInvert\(/,
+      `${name}() is expected to still contain a direct GoalInvert retreat maneuver`);
+    assert.match(body, /\.canDig\s*=\s*false/,
+      `${name}()'s retreat maneuver must disable canDig on its Movements -- an un-flagged bare ` +
+      `Movements defaults to canDig:true and will dig through floors/walls to satisfy "move away"`);
+  }
+});
+
+test('skills.js: goToGoal()\'s "non-destructive" path is genuinely non-destructive -- canDig disabled, not just a higher dig cost (live bug: moveAway()/placeBlock()-approach/tillAndSow()/activateNearestBlock() all route through this and shared the same fall-through-floor risk)', async () => {
+  const src = (await readFile(new URL('../../skills.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  const body = extractFunction(src, 'goToGoal');
+
+  const nonDestructiveDecl = body.indexOf('const nonDestructiveMovements');
+  assert(nonDestructiveDecl >= 0, 'goToGoal() must declare its own nonDestructiveMovements');
+  const destructiveDecl = body.indexOf('const destructiveMovements');
+  assert(destructiveDecl > nonDestructiveDecl, 'destructiveMovements must be declared after nonDestructiveMovements');
+
+  const nonDestructiveBlock = body.slice(nonDestructiveDecl, destructiveDecl);
+  assert.match(nonDestructiveBlock, /nonDestructiveMovements\.canDig\s*=\s*false/,
+    'a merely higher digCost still permits digging -- "non-destructive" must mean canDig:false, not just discouraged');
+});
+
+test('swim-movements.js: climbLeg() must NOT disable allow1by1towers (Phase 49 live A/B finding: tried once, confirmed live to regress the search -- without the pillar move\'s cheap shortcut it never again returned status=success within budget, timing out the full 240s scenario window instead of the livelock it was meant to replace)', async () => {
+  const src = (await readFile(new URL('../../swim-movements.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  const start = src.indexOf('async function climbLeg(');
+  assert(start >= 0, 'climbLeg() not found');
+  const end = src.indexOf('\nexport function installSteppedGoto', start + 1);
+  assert(end > start, 'installSteppedGoto() not found after climbLeg()');
+  const body = src.slice(start, end);
+
+  assert.doesNotMatch(body, /movements\.allow1by1towers\s*=/,
+    'climbLeg() must leave allow1by1towers alone -- confirmed live this regresses the search, not a safe tightening');
+});
+
+test('pathfinding.js: the wedge assist stands aside when fully boxed in on all 4 cardinal sides, instead of hopping into a pillar move it cannot help (Phase 49 live sealed-in-rock livelock fix)', async () => {
+  const src = (await readFile(new URL('../../pathfinding.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  const start = src.indexOf('export function setupPathfinding(');
+  assert(start >= 0, 'setupPathfinding() not found');
+  const body = src.slice(start);
+
+  assert.match(body, /function boxedIn\(bot\)\s*\{/, 'must define a boxedIn() helper');
+
+  const resetIdx = body.indexOf('wedgeStreak = 0;\n    if (boxedIn(bot)) return;');
+  assert(resetIdx >= 0,
+    'the wedge-assist listener must reset the streak, then check boxedIn(bot) and stand aside, BEFORE injecting the vel.y hop');
+  const hopIdx = body.indexOf('bot.entity.velocity.y = 0.42;', resetIdx);
+  assert(hopIdx > resetIdx, 'the boxedIn() stand-aside check must come before the hop it is meant to suppress');
 });

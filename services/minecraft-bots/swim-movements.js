@@ -1,4 +1,21 @@
-// Version: 1.10.0
+// Version: 1.11.0
+//
+// 1.11.0 (2026-12-01, MINECRAFT_BOTS_RESTART_PLAN.md Phase 49, direct operator instruction "try
+// both, see if one or both work"): tried, and reverted, disabling movements.allow1by1towers for
+// climbLeg()'s own goto as the other of two candidate fixes for the sealed-in-rock livelock
+// (pathfinding.js's own 1.9.0 changelog has the full live-evidence narrative and the fix that was
+// actually kept). The reasoning that led here was sound and confirmed directly against
+// node_modules/mineflayer-pathfinder/lib/movements.js's getMoveUp (gated only on this flag, true
+// by default): it's a scaffold "pillar" move, break the block above/place one underfoot/jump,
+// that climbs straight up the SAME x,z column, cheaper than this function's own diagonal
+// staircase step once digCost is cut to CLIMB_DIG_COST for the leg, so astar fronts the climb
+// with a run of cheap vertical pillar moves before ever taking the lateral step toward (toX,
+// toZ) -- exactly the fully-enclosed shaft the live block survey caught her in. But live A/B
+// testing (both candidates run against the same scenario) found disabling the move outright
+// REGRESSES the search: without its cheap shortcut the search never again returned a single
+// status=success within budget, timing out for the full 240s scenario window instead of
+// livelocking fast -- worse, not better. See climbLeg()'s own comment, right where the disable
+// used to be, for the kept explanation of why this stays as-is.
 //
 // 1.10.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 39): new markPenFence()/isPenFence(),
 // a position-based registry for ranching-skills.js's buildPen() -- the exact pattern
@@ -281,6 +298,23 @@ async function climbLeg(bot, goto, goal, leg, lastResult, force = false) {
   console.log(`[${bot.username}] pathfinder: the goal is ${target - here.y} blocks up` +
     (underRock ? ", under rock" : " -- walking round found no route") +
     ` -- leg ${leg}: climbing a staircase to (${toX}, ${toY}, ${toZ}), then searching again`);
+  // Direct operator instruction, 2026-12-01 ("try both, see if one or both work") -- disabling
+  // movements.allow1by1towers here was tried and torn back out. Root cause reasoning was sound
+  // (confirmed against mineflayer-pathfinder's own getMoveUp, lib/movements.js:523-555: a scaffold
+  // "pillar" move -- break the block above, place one underfoot, jump -- that climbs straight up
+  // the SAME x,z column, cheaper than this function's own diagonal staircase step once digCost is
+  // cut to CLIMB_DIG_COST below, so astar fronts the climb with a vertical pillar run before ever
+  // taking the lateral step toward (toX, toZ)), but live A/B testing (both tried against the same
+  // sealed-in-rock scenario) found disabling it REGRESSES the search instead of fixing execution:
+  // without the pillar move's cheap shortcut, the search's branching factor explodes and it never
+  // again returned a single status=success within CLIMB_SEARCH_BUDGET/thinkTimeout -- status
+  // stayed partial/timeout for the full 240s scenario budget, worse than the livelock it was meant
+  // to replace (that at least failed fast via the stuck-burst detector). pathfinding.js 1.9.0's
+  // wedge-assist stand-aside fix, tried alongside this on the same scenario, is the one that
+  // actually worked (live: zero "stuck" events, genuine y/x/z progress climbing the real
+  // staircase) -- see that file's own 1.9.0 changelog for the live evidence. Left unfixed here
+  // deliberately: the pillar move staying available is *why* the other fix's own A-only run
+  // climbed cleanly.
   const { digCost } = movements;
   const { searchRadius } = bot.pathfinder;
   movements.digCost = Math.min(digCost, CLIMB_DIG_COST);
