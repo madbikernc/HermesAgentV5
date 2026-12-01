@@ -1,4 +1,8 @@
-// Version: 2.21.0
+// Version: 2.23.0
+// 2.23.0 (2026-11-30): runs the new unit/craft-chain.test.mjs (skills.js 1.12.0's craftRecipe()
+// sub-ingredient auto-chaining -- MINECRAFT_BOTS_RESTART_PLAN.md Phase 46).
+// 2.22.0 (2026-11-30): runs the new unit/collect-block.test.mjs (skills.js 1.11.0's collectBlock()
+// candidate-pool/exposed-first fix -- MINECRAFT_BOTS_RESTART_PLAN.md Phase 44).
 // 2.21.0 (2026-11-30): runs the new unit/farming-skills.test.mjs (skills.js 1.9.0's new
 // harvestRipeCrops()/startFarmPlot() -- MINECRAFT_BOTS_RESTART_PLAN.md Phase 40).
 // 2.20.0 (2026-11-30): runs the new unit/ranching-skills.test.mjs (ranching-skills.js 1.0.0, new --
@@ -269,5 +273,7 @@ await import('./unit/shelter-skills.test.mjs');
 await import('./unit/world-free-space.test.mjs');
 await import('./unit/ranching-skills.test.mjs');
 await import('./unit/farming-skills.test.mjs');
+await import('./unit/collect-block.test.mjs');
+await import('./unit/craft-chain.test.mjs');
 
 console.log(`${passedCount()} unit checks passed.`);

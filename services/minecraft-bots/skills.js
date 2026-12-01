@@ -1,4 +1,54 @@
-// Version: 1.10.0
+// Version: 1.12.0
+//
+// 1.12.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 46, direct operator instruction "Start
+// on all"): craftRecipe() closes a real, long-flagged regression versus the old, archived
+// architecture -- no sub-ingredient auto-chaining. Confirmed by reading the function: when
+// `bot.recipesFor()` (which only ever returns recipes the bot can CURRENTLY afford) comes back
+// empty, craftRecipe() just reported "you do not have the resources" and gave up, even when a
+// missing ingredient was itself trivially craftable from what the bot already held (e.g. asking
+// for a stick with logs but no planks on hand). Fixed: on that empty-recipes path (after the
+// existing table-placement logic has already ruled out "needs a table" as the cause), reads the
+// unaffordable recipe's own ingredient list, and for each ingredient that's short AND itself has
+// a crafting recipe (a raw/mined material never qualifies), recursively craft it one run at a
+// time -- rechecking real inventory after each run rather than precomputing an exact run count
+// from a sub-recipe's own output-per-run, which this file doesn't assume the shape of -- then
+// retries the original recipe fetch. Bounded two ways: CRAFT_CHAIN_MAX_DEPTH=3 (how many
+// ingredient levels deep the chain can go) and CRAFT_CHAIN_MAX_ATTEMPTS=8 (how many runs of one
+// sub-ingredient it will try before giving up on it), plus an explicit identity guard so a
+// recipe can never chain into itself. Lives inside craftRecipe() itself, not a separate wrapping
+// function -- every existing caller (progression-skills.js's bootstrapTools()/upgradeToIron(),
+// shelter-skills.js, commands.js's own !craftRecipe) already calls craftRecipe() expecting it to
+// "just work," and this project's own history (Phases 29-33's atomic-vs-orchestrator judgment
+// calls) only splits into a separate orchestrator when the added behavior is itself a distinct,
+// nameable action -- auto-chaining missing materials is squarely part of what "craft this" means.
+// Live-testing (crafting a stick from a log alone, no planks on hand) found a real, intermittent
+// race: a chain-crafted ingredient's own bot.craft() can still be settling server-side the instant
+// it resolves, so recipesFor()/craft() for the ORIGINAL item, run immediately after, missed the
+// just-crafted ingredient roughly half the time across repeated live runs despite
+// world.getInventoryCounts() already reporting it correctly. Fixed with a short settle delay
+// (300ms), paid only when a chain actually happened -- same shape as this project's other
+// settle-delay fixes (e.g. buildShelter's door-facing wait).
+//
+// 1.11.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 44): root-caused the "Mining: exposed
+// stone is mined before nearer buried stone" live-test failure that Phase 43's fail-fast fix
+// surfaced instead of masking with an infinite hang. Reproduced live with a raw probe bot
+// (aroundprobe.mjs): the "buried" stone sits dead-center in a solid 3x3x3 dirt cube with zero
+// exposed faces, while the "open" stone has clear air on every side. collectBlock() fetched only
+// the single nearest-by-raw-distance candidate (`getNearestBlocksWhere(..., 64, 1)`) with no
+// fallback -- the buried stone is physically nearer, so it was always candidate #1, and reaching
+// it needs the search to tunnel in within pathfinder's own thinkTimeout budget, which it couldn't
+// do, so the whole call failed outright instead of ever trying the farther, trivially-reachable
+// open stone. Fixed: fetches a small pool of candidates (MINING_CANDIDATE_POOL=6), tries exposed
+// ones (new isBlockBuried() check) before fully-buried ones regardless of raw distance, and falls
+// back to the next candidate -- tracked via a per-call failedPositions list, so a known-bad
+// position is never retried within the same collectBlock() call -- if one throws. The
+// failedPositions check itself introduced a second, independent live bug (caught by a stack
+// trace, not guessed): mineflayer's own bot.findBlocks() calls this file's matching predicate
+// with a provisional block during its internal section scan, before a position is attached to
+// it -- true for ordinary candidates too, just never exercised before, since the only prior
+// position read here (the old `exclude` check) sat behind `if (exclude)`, which almost every
+// real caller leaves null. matchesPosition() now guards against a missing position instead of
+// throwing (see its own comment, right below).
 //
 // 1.10.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 43, found while investigating a
 // live-test pathfinder-timeout report): collectBlock()'s own tuned `movements` (tuneMovements(),
@@ -224,7 +274,10 @@ async function equipHighestAttack(bot) {
   if (weapon) await bot.equip(weapon, "hand");
 }
 
-export async function craftRecipe(bot, itemName, num = 1) {
+const CRAFT_CHAIN_MAX_DEPTH = 3;
+const CRAFT_CHAIN_MAX_ATTEMPTS = 8;
+
+export async function craftRecipe(bot, itemName, num = 1, _chainDepth = 0) {
   /** Attempt to craft the given item name from a recipe. May craft many items. */
   if (mc.getItemCraftingRecipes(bot, itemName) == null) {
     log(bot, `${itemName} is either not an item, or it does not have a crafting recipe!`);
@@ -262,6 +315,36 @@ export async function craftRecipe(bot, itemName, num = 1) {
       }
     }
     if (craftingTable) recipes = bot.recipesFor(mc.getItemId(bot, itemName), null, 1, craftingTable);
+  }
+  if ((!recipes || recipes.length === 0) && _chainDepth < CRAFT_CHAIN_MAX_DEPTH) {
+    // Not a missing-table problem (ruled out above) -- missing ingredients. Chain-craft whichever
+    // of THIS recipe's own ingredients are themselves short and themselves craftable, then retry.
+    // One run at a time, rechecked against real inventory after each: a sub-recipe's own output
+    // count per run isn't something this file assumes the shape of, so this is self-correcting
+    // regardless, rather than trying to precompute an exact run count from recipe metadata.
+    const recipeInfo = mc.getItemCraftingRecipes(bot, itemName)[0][0];
+    let chained = false;
+    for (const [ingredientName, perCraft] of Object.entries(recipeInfo)) {
+      if (ingredientName === itemName) continue; // never chain into the item currently being chased
+      const needed = perCraft * num;
+      if ((world.getInventoryCounts(bot)[ingredientName] ?? 0) >= needed) continue;
+      if (mc.getItemCraftingRecipes(bot, ingredientName) == null) continue; // raw material -- mined, not crafted
+      for (let attempt = 0; attempt < CRAFT_CHAIN_MAX_ATTEMPTS &&
+           (world.getInventoryCounts(bot)[ingredientName] ?? 0) < needed; attempt++) {
+        chained = true;
+        if (!(await craftRecipe(bot, ingredientName, 1, _chainDepth + 1))) break;
+      }
+    }
+    // A chain-crafted ingredient's own bot.craft() can still be settling server-side (window/
+    // inventory sync) the instant it resolves -- found live, Phase 46: recipesFor()/craft() for
+    // THIS item, run immediately after, intermittently missed the just-crafted ingredient despite
+    // world.getInventoryCounts() already reporting it, failing or hanging about half the time
+    // across repeated live runs. Same shape as this project's other settle-delay fixes elsewhere
+    // (e.g. buildShelter's door-facing wait) -- only paid when a chain actually happened.
+    if (chained) await new Promise((resolve) => setTimeout(resolve, 300));
+    recipes = craftingTable
+      ? bot.recipesFor(mc.getItemId(bot, itemName), null, 1, craftingTable)
+      : bot.recipesFor(mc.getItemId(bot, itemName), null, 1, null);
   }
   if (!recipes || recipes.length === 0) {
     const recipeInfo = mc.getItemCraftingRecipes(bot, itemName)[0][0];
@@ -524,6 +607,33 @@ export async function defendSelf(bot, range = 9) {
   return attacked;
 }
 
+const MINING_CANDIDATE_POOL = 6;
+
+// True if every one of the 6 face-adjacent neighbors is solid -- the block has no exposed face to
+// approach from without digging a way in first. Real incident, Phase 44: a target fully encased
+// like this can need the search to tunnel in within its own thinkTimeout budget, while a farther
+// but exposed target of the same type is a trivial walk-up -- collectBlock() below tries exposed
+// candidates first regardless of raw distance, closing by construction the specific live failure
+// ("exposed stone is mined before nearer buried stone") a single-candidate, no-fallback fetch
+// couldn't express.
+export function isBlockBuried(bot, block) {
+  const { x, y, z } = block.position;
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+    const neighbor = bot.blockAt(new Vec3(x + dx, y + dy, z + dz));
+    if (!neighbor || neighbor.boundingBox === "empty") return false;
+  }
+  return true;
+}
+
+// position can be undefined here -- confirmed live, Phase 44: mineflayer's own bot.findBlocks()
+// calls this file's matching predicate with a provisional block during its internal section scan
+// before a position is attached to it (stack trace: isBlockInSection -> bot.findBlocks ->
+// collectBlock's own predicate), not just for confirmed final candidates. A block without a
+// position yet simply can't be excluded by position at this stage -- it is NOT a bug in the
+// exclude/failedPositions lists themselves, so treat it as "not excluded" rather than throw.
+export const matchesPosition = (position, list) =>
+  !!position && !!list?.some((p) => p.x === position.x && p.y === position.y && p.z === position.z);
+
 export async function collectBlock(bot, blockType, num = 1, exclude = null) {
   /** Collect `num` of the given block type. */
   if (num < 1) {
@@ -543,64 +653,73 @@ export async function collectBlock(bot, blockType, num = 1, exclude = null) {
   movements.dontCreateFlow = true;
   bot.collectBlock.movements = movements;
   const unsafeBlocks = ["obsidian"];
+  const failedPositions = []; // positions a candidate attempt already threw on; never retried within this call
 
   for (let i = 0; i < num; i++) {
-    const blocks = world.getNearestBlocksWhere(bot, (block) => {
+    const candidates = world.getNearestBlocksWhere(bot, (block) => {
       if (!blocktypes.includes(block.name)) return false;
-      if (exclude) {
-        for (const position of exclude) {
-          if (block.position.x === position.x && block.position.y === position.y && block.position.z === position.z) return false;
-        }
-      }
+      if (matchesPosition(block.position, exclude) || matchesPosition(block.position, failedPositions)) return false;
       if (isLiquid) return block.metadata === 0;
       return movements.safeToBreak(block) || unsafeBlocks.includes(block.name);
-    }, 64, 1);
+    }, 64, MINING_CANDIDATE_POOL)
+      // getNearestBlocksWhere maps matched positions back through bot.blockAt() a second time;
+      // defensive against a candidate going stale (block removed) in that gap, which would
+      // otherwise reach isBlockBuried's position destructure below as null.
+      .filter(Boolean);
 
-    if (blocks.length === 0) {
+    if (candidates.length === 0) {
       log(bot, collected === 0 ? `No ${blockType} nearby to collect.` : `No more ${blockType} nearby to collect.`);
       break;
     }
-    const block = blocks[0];
-    await bot.tool.equipForBlock(block);
-    if (isLiquid) {
-      const bucket = bot.inventory.findInventoryItem("bucket");
-      if (!bucket) {
-        log(bot, `Don't have bucket to harvest ${blockType}.`);
+    candidates.sort((a, b) => Number(isBlockBuried(bot, a)) - Number(isBlockBuried(bot, b)));
+
+    let success = false;
+    let giveUp = false;
+    for (const block of candidates) {
+      await bot.tool.equipForBlock(block);
+      if (isLiquid) {
+        const bucket = bot.inventory.findInventoryItem("bucket");
+        if (!bucket) {
+          log(bot, `Don't have bucket to harvest ${blockType}.`);
+          return false;
+        }
+        await bot.equip(bucket, "hand");
+      }
+      const itemId = bot.heldItem ? bot.heldItem.type : null;
+      if (!block.canHarvest(itemId)) {
+        log(bot, `Don't have right tools to harvest ${blockType}.`);
         return false;
       }
-      await bot.equip(bucket, "hand");
-    }
-    const itemId = bot.heldItem ? bot.heldItem.type : null;
-    if (!block.canHarvest(itemId)) {
-      log(bot, `Don't have right tools to harvest ${blockType}.`);
-      return false;
-    }
-    try {
-      let success = false;
-      if (isLiquid) {
-        success = await useToolOnBlock(bot, "bucket", block);
-      } else if (mc.mustCollectManually(blockType)) {
-        await goToPosition(bot, block.position.x, block.position.y, block.position.z, 2);
-        await bot.dig(block);
-        await pickupNearbyItems(bot);
-        success = true;
-      } else {
-        await bot.collectBlock.collect(block);
-        success = true;
+      try {
+        if (isLiquid) {
+          success = await useToolOnBlock(bot, "bucket", block);
+        } else if (mc.mustCollectManually(blockType)) {
+          await goToPosition(bot, block.position.x, block.position.y, block.position.z, 2);
+          await bot.dig(block);
+          await pickupNearbyItems(bot);
+          success = true;
+        } else {
+          await bot.collectBlock.collect(block);
+          success = true;
+        }
+        if (success) {
+          collected++;
+          await worldMemory.forgetSighting(block.name, block.position);
+        }
+        await autoLight(bot);
+      } catch (err) {
+        if (err.name === "NoChests") {
+          log(bot, `Failed to collect ${blockType}: Inventory full, no place to deposit.`);
+          giveUp = true;
+          break;
+        }
+        failedPositions.push(block.position);
+        continue;
       }
-      if (success) {
-        collected++;
-        await worldMemory.forgetSighting(block.name, block.position);
-      }
-      await autoLight(bot);
-    } catch (err) {
-      if (err.name === "NoChests") {
-        log(bot, `Failed to collect ${blockType}: Inventory full, no place to deposit.`);
-        break;
-      }
-      log(bot, `Failed to collect ${blockType}: ${err}.`);
-      continue;
+      break;
     }
+    if (giveUp) break;
+    if (!success) log(bot, `Failed to collect ${blockType}: no reachable candidate found.`);
     if (bot.interrupt_code) break;
   }
   log(bot, `Collected ${collected} ${blockType}.`);

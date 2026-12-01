@@ -1,4 +1,11 @@
-// Version: 2.0.1
+// Version: 2.1.0
+//
+// 2.1.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 46): new scenario for skills.js 1.12.0's
+// craftRecipe() sub-ingredient auto-chaining -- crafts a stick from a log alone, with no planks on
+// hand, confirming the chain-craft-then-retry path actually works live, not just in source-scan
+// unit tests. Confirmed 2/2 clean passes after this phase's own settle-delay fix for a live race
+// found testing it (a chain-crafted ingredient's own bot.craft() can still be settling server-side
+// the instant it resolves).
 //
 // 2.0.1 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 43, found while investigating this
 // session's own pathfinder-timeout report): the bot setup here installed a raw, untuned
@@ -307,6 +314,14 @@ scenario("Crafting: planks from a single log", async () => {
   const result = await runCommand("!craftRecipe", ["oak_planks", 1]);
   assert.match(result, /successfully crafted/i, result);
   await waitFor(() => held("oak_planks") >= 4, 5000, "planks from the log");
+});
+
+scenario("Crafting: sticks auto-chained from logs alone, with no planks on hand", async () => {
+  await rcon(`give ${TESTER} minecraft:oak_log 1`);
+  await waitFor(() => held("oak_log") >= 1 && held("oak_planks") === 0 && held("stick") === 0, 5000, "only a log, no planks or sticks");
+  const result = await runCommand("!craftRecipe", ["stick", 1]);
+  assert.match(result, /successfully crafted/i, result);
+  await waitFor(() => held("stick") >= 4, 5000, "sticks chained from the log alone");
 });
 
 scenario("Crafting: a table-requiring item is crafted using a real table already standing nearby", async () => {
