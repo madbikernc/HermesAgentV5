@@ -1,4 +1,10 @@
-// Version: 1.0.0
+// Version: 1.1.0
+//
+// 1.1.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 43): new regression for skills.js
+// 1.10.0's collectBlock() fix -- mineflayer-collectblock's own collect() rebuilds an untuned
+// Movements at plugin construction and unconditionally calls setMovements() with it on every
+// call, discarding collectBlock()'s own tuned instance unless it's explicitly handed to the
+// plugin via bot.collectBlock.movements first.
 //
 // New (2026-11-28, direct report -- "look deeper. the bots are NOT moving, even when they say
 // they are"): regression for pathfinding.js 1.5.0's new exported tuneMovements()/exclusionBlockIds()
@@ -78,4 +84,20 @@ test('skills.js: every navigation call site wraps its own new Movements(bot) in 
   const wrapped = src.match(/tuneMovements\(bot, new Movements\(bot\)\)/g) ?? [];
   assert(wrapped.length >= 15,
     `expected at least 15 call sites wrapped in tuneMovements(), found ${wrapped.length}`);
+});
+
+test('skills.js: collectBlock() hands its own tuned movements to the collectblock plugin before calling .collect() (live bug, Phase 43: the plugin rebuilds an untuned Movements at construction and calls setMovements() with THAT on every .collect() call, discarding all real tuning otherwise)', async () => {
+  const src = (await readFile(new URL('../../skills.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
+  const start = src.indexOf('export async function collectBlock(');
+  assert(start >= 0, 'collectBlock() not found');
+  const end = src.indexOf('\nexport async function', start + 1);
+  const body = src.slice(start, end >= 0 ? end : undefined);
+
+  assert.match(body, /bot\.collectBlock\.movements\s*=\s*movements;/,
+    'must assign the tuned movements onto bot.collectBlock.movements, the property the plugin itself reads on every .collect() call');
+
+  const assignIdx = body.search(/bot\.collectBlock\.movements\s*=\s*movements;/);
+  const collectIdx = body.indexOf('.collect(');
+  assert(assignIdx >= 0 && collectIdx > assignIdx,
+    'the assignment must happen before the first .collect() call, not after');
 });

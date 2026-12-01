@@ -1,4 +1,21 @@
-// Version: 2.0.0
+// Version: 2.0.1
+//
+// 2.0.1 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 43, found while investigating this
+// session's own pathfinder-timeout report): the bot setup here installed a raw, untuned
+// `new Movements(bot)` with canDig hardcoded off, instead of pathfinding.js's own
+// setupPathfinding() -- the real function index.js wires up on every production bot. That meant
+// this test bot had none of production's stuck-loop safety nets (STUCK_BURST_THRESHOLD/
+// DIG_ERROR_BURST_THRESHOLD, which force-abandon a goal stuck in a success->stuck->success loop)
+// or its path_update/path_reset diagnostic logging, so a scenario that hit that exact pathology
+// hung silently until the external 900s `timeout` killed it, instead of self-aborting in seconds
+// the way production does. Switched to calling setupPathfinding(bot, {username: TESTER})
+// directly, which also installs installDoorSupport()/installSteppedGoto() itself -- the separate
+// calls to those (and the now-unused raw Movements/installDoorSupport/installSteppedGoto
+// imports) are removed, since calling them twice would double-register their listeners.
+// setupPathfinding() itself leaves canDig at the library default (true, right for production);
+// this harness's own deliberate canDig=false baseline is restored with one explicit line right
+// after, so every scenario that relies on inheriting it (not just the ones that set it directly)
+// keeps the exact behavior it had before.
 //
 // 2.0.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phases 34-41): full rewrite. This file had been
 // silently non-functional since the architecture restart -- its shared imports included actions.js
@@ -81,14 +98,15 @@ process.env.MC_MEMORY_AGENT ||= "minecraft-world-memory-test";
 const { performCommand } = await import("../commands.js");
 const arbiter = await import("../arbiter.js");
 const { equipBestArmor, installEnchantsFix } = await import("../equipment.js");
-const { SwimMovements, installDoorSupport, installSteppedGoto, isPenFence } = await import("../swim-movements.js");
+const { SwimMovements, isPenFence } = await import("../swim-movements.js");
+const { setupPathfinding } = await import("../pathfinding.js");
 const { isProtectedBlockName } = await import("../action-vocab.js");
 const { MODES, runModes } = await import("../modes.js");
 const skills = await import("../skills.js");
 const world = await import("../world.js");
 const worldMemory = await import("../world-memory.js");
 
-const { pathfinder, Movements, goals } = pathfinderPkg;
+const { pathfinder, goals } = pathfinderPkg;
 const execFileAsync = promisify(execFile);
 
 const HOST = process.env.MC_HOST || "192.168.1.221";
@@ -162,6 +180,15 @@ async function summonHusk(dx, { tanky = false } = {}) {
 async function runCommand(name, args = [], opts = {}) {
   bot.output = "";
   return performCommand(bot, name, args, opts);
+}
+
+// Bounded variant for commands whose own internal pathfinding/collectBlock search can hang with
+// no external cap of its own (found live, Phase 43: a stuck-loop deadlock with nothing watching
+// it just hangs silently in this harness, where index.js's own setupPathfinding() would otherwise
+// have broken it within seconds -- see withTimeoutMs above). setGoal(null) is a best-effort
+// rescue attempt even without a direct handle to whatever Movements instance is in play.
+async function runCommandBounded(name, args = [], ms = 30_000) {
+  return withTimeoutMs(runCommand(name, args), ms, () => bot.pathfinder.setGoal(null));
 }
 
 // ---- scenarios -----------------------------------------------------------------------------
@@ -389,7 +416,7 @@ scenario("Pathfinding: a water channel past the search budget is crossed leg by 
   scenarioCleanup.push(() => { movements.liquidCost = liquidCost; bot.pathfinder.searchRadius = searchRadius; });
   await rcon(`fill ${x + 2} ${y + 1} ${z - r + 1} ${x + 5} ${y + 1} ${z + r - 1} minecraft:water`);
   await waitFor(() => bot.blockAt(new Vec3(x + 3, y + 1, z))?.name === "water", 5000, "the channel");
-  await bot.pathfinder.goto(new goals.GoalNear(x + 8, y + 1, z, 1));
+  await withTimeoutMs(bot.pathfinder.goto(new goals.GoalNear(x + 8, y + 1, z, 1)), 60_000, () => bot.pathfinder.setGoal(null));
   assert(bot.entity.position.x > x + 6, `she got across: ${bot.entity.position}`);
 });
 
@@ -460,7 +487,7 @@ scenario("Mining: exposed stone is mined before nearer buried stone", async () =
     `give ${TESTER} minecraft:stone_pickaxe`);
   await waitFor(() => bot.blockAt(buried)?.name === "stone" && bot.blockAt(open)?.name === "stone" && held("stone_pickaxe") === 1,
     8000, "buried and open stone placed, pickaxe in hand");
-  const result = await runCommand("!collectBlocks", ["stone", 1]);
+  const result = await runCommandBounded("!collectBlocks", ["stone", 1]);
   assert.doesNotMatch(result, /error/i, result);
   assert.equal(bot.blockAt(open)?.name, "air", "the stone standing in the open was mined");
   assert.equal(bot.blockAt(buried)?.name, "stone", "the nearer buried stone was left alone");
@@ -473,7 +500,7 @@ scenario("Mining: a whole trunk is felled in one collect even when path searches
   const savedThink = bot.pathfinder.thinkTimeout;
   bot.pathfinder.thinkTimeout = 1;
   try {
-    const result = await runCommand("!collectBlocks", ["birch_log", 4]);
+    const result = await runCommandBounded("!collectBlocks", ["birch_log", 4], 60_000);
     assert.doesNotMatch(result, /error/i, result);
   } finally {
     bot.pathfinder.thinkTimeout = savedThink;
@@ -484,7 +511,7 @@ scenario("Mining: a whole trunk is felled in one collect even when path searches
 
 scenario("Chests: a mixed-species stack is withdrawn across types", async () => {
   await placeChest(3, 0, [["oak_log", 2], ["birch_log", 2]]);
-  const result = await runCommand("!collectBlocks", ["oak_log", 4]);
+  const result = await runCommandBounded("!collectBlocks", ["oak_log", 4]);
   assert.doesNotMatch(result, /error/i, result);
   const logCount = () => bot.inventory.items().filter((i) => i.name.endsWith("_log")).reduce((n, i) => n + i.count, 0);
   assert.equal(logCount(), 4, "2 oak + 2 birch taken");
@@ -755,11 +782,20 @@ try {
     bot.once("error", reject);
     setTimeout(() => reject(new Error("no spawn within 30s")), 30_000);
   });
-  const movements = new Movements(bot);
-  movements.canDig = false;
-  bot.pathfinder.setMovements(movements);
-  installDoorSupport(bot); // as index.js does
-  installSteppedGoto(bot);
+  // setupPathfinding() is what index.js actually wires up on every real bot -- the raw
+  // `new Movements(bot)` this used to install instead gave the test bot none of production's
+  // stuck-loop safety nets (STUCK_BURST_THRESHOLD/DIG_ERROR_BURST_THRESHOLD, which force-abandon
+  // a goal stuck in a success->stuck->success loop) or its path_update/path_reset diagnostic
+  // logging, so a scenario hitting that exact pathology hung silently until the external 900s
+  // `timeout` killed it instead of self-aborting in seconds like production does. Also installs
+  // installDoorSupport()/installSteppedGoto() itself, so the separate calls to those below are
+  // gone too (calling them twice would double-register their listeners).
+  setupPathfinding(bot, { username: TESTER });
+  // setupPathfinding() leaves canDig at the library default (true, right for production bots
+  // that need to dig ore/terrain) -- this harness's own baseline is deliberately off instead, so
+  // scenarios opt INTO digging explicitly (movementsRespectingProtectedBlocks()'s header above
+  // documents why: a scenario that silently inherited digging-on once caused a real false pass).
+  bot.pathfinder.movements.canDig = false;
   installEnchantsFix(bot);
   console.log(`connected as ${TESTER} to ${HOST}:${PORT} (${bot.version})`);
   await buildArena();

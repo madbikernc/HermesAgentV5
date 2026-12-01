@@ -1,4 +1,22 @@
-// Version: 1.9.3
+// Version: 1.10.0
+//
+// 1.10.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 43, found while investigating a
+// live-test pathfinder-timeout report): collectBlock()'s own tuned `movements` (tuneMovements(),
+// right below) was only ever used locally to filter candidate blocks via safeToBreak -- it was
+// never actually handed to the bot. mineflayer-collectblock's own `collect()` builds its own
+// untuned `new Movements(bot)` at plugin-construction time and unconditionally calls
+// `bot.pathfinder.setMovements()` with THAT on every single call (confirmed directly in
+// node_modules/mineflayer-collectblock/lib/CollectBlock.js), which would otherwise discard every
+// real tuning (digCost, liquidCost, entityCost, blocksCantBreak) this file and pathfinding.js
+// have built up. **Correction, same investigation:** pathfinding.js's own setupPathfinding()
+// already closed this exact gap for every real bot back on 2026-09-13 (`bot.collectBlock.movements
+// = movements`, its own comment confirms) -- production was never actually exposed to this, only
+// tests/live.test.mjs was, since that harness never called setupPathfinding() at all (now fixed
+// separately, see that file's own 2.0.1 header). Kept here anyway as real defense-in-depth, so
+// this function doesn't depend on that prior setup step having already run: assigns our own
+// already-tuned instance onto `bot.collectBlock.movements` before calling `.collect()`, since the
+// plugin re-reads that property each call rather than trusting whatever is already active on
+// bot.pathfinder.
 //
 // 1.9.3 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 38, found by actually RUNNING the live
 // shelter-build scenario): 1.9.2's own step-away fix repeated on every one of the 4 distance
@@ -523,6 +541,7 @@ export async function collectBlock(bot, blockType, num = 1, exclude = null) {
   const movements = tuneMovements(bot, new Movements(bot));
   movements.dontMineUnderFallingBlock = false;
   movements.dontCreateFlow = true;
+  bot.collectBlock.movements = movements;
   const unsafeBlocks = ["obsidian"];
 
   for (let i = 0; i < num; i++) {
