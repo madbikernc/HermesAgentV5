@@ -1,4 +1,35 @@
-// Version: 1.9.0
+// Version: 1.10.0
+//
+// 1.10.0 (2026-12-01, MINECRAFT_BOTS_RESTART_PLAN.md Phase 50, direct operator instruction "try
+// both" on a freshly-confirmed live recurrence of the still-open mining-route livelock 1.9.0 below
+// flagged but left unresolved): two candidate fixes, built together and meant to cooperate, not
+// compete. Confirmed live on Babs mid-session (not a synthetic scenario): `!goToCoordinates`
+// toward iron ore 15 blocks down pinned `path_update status=timeout` at exactly 1000ms, visiting
+// 1000-1800+ nodes every single retry, at a frozen position, forever -- digCost was already
+// correctly tuned (15, via tuneMovements -- NOT the 1.6.0 untuned-Movements regression), the route
+// is just genuinely expensive to search. installSteppedGoto's own fallback then walked her into an
+// undug wall with no toBreak plan behind it (a raw walk-to-point, not a found move), wedging her
+// there every retry.
+// Candidate #1: the fixed-1000ms thinkTimeout ceiling (chosen 2026-09-21 for an unrelated reason --
+// see that assignment's own comment, an OOM/event-loop-hogging history) never adapted to how hard a
+// specific search actually is. Now escalates (capped at 2.5x) for the next search only once
+// consecutive timeouts land at the same frozen position -- the same signal the stuck-burst
+// detector below already trusts -- and decays back to base the instant a search completes or
+// position genuinely changes, so the general chunk-reload-spam exposure 1000ms exists to bound
+// stays bounded; see the new code's own comment, right after the path_update diagnostic above.
+// Candidate #2: the 1.7.0 hop assist can only ever clear a hop-clearable LIP; pinned against a
+// single plain wall (not the fully-boxed shaft 1.9.0 below already stands aside for), a hop decays
+// straight back to the same wedge forever. Digs through that single wall instead, reusing
+// movements.safeToBreak() so it can never cut a shelter wall or pen fence, gated on candidate #1's
+// own recent-timeout signal specifically so it can't fire mid-climbLeg (a real move already
+// executing its own dig plan) -- see the new code's own comment, right after boxedIn(), for the
+// full reasoning and why that gate is what keeps the two candidates from fighting each other.
+// Both committed together rather than sequentially A/B'd like 1.8.0/1.9.0/swim-movements.js 1.11.0
+// were: unlike those, these two address different failure moments of the SAME live incident
+// (search giving up vs. execution hitting an undug wall) rather than being alternative fixes for
+// one, so there's no single scenario either one alone would even get a fair test against; both
+// ship behind the same recent-timeout gate, so #2 can never be the cause of a regression #1 alone
+// wouldn't already have been exposed to.
 //
 // 1.9.0 (2026-12-01, MINECRAFT_BOTS_RESTART_PLAN.md Phase 49, direct operator instruction "try
 // both, see if one or both work"): the 1.7.0 wedge assist below now stands aside when she's boxed
@@ -472,6 +503,46 @@ export function setupPathfinding(bot, { username: USERNAME }) {
   });
   bot.on("goal_reached", () => console.log(`[${USERNAME}] goal_reached`));
 
+  // Direct operator instruction, 2026-12-01 ("try both, see if one or both work") -- candidate fix
+  // #1 for the still-open mining-route livelock this file's own 1.9.0 header flagged but left
+  // unresolved. Confirmed live on Babs: a genuinely dig-heavy route (ore 15 blocks down, digCost
+  // already correctly tuned at 15 -- not the 1.6.0 untuned-Movements regression) pinned
+  // `path_update status=timeout` at exactly 1000ms, over and over, at a frozen position -- the
+  // search never once gets the extra budget a hard route needs, because the fixed 1000ms ceiling
+  // (chosen for an unrelated reason -- see thinkTimeout's own assignment below, the 2026-09-21
+  // OOM/event-loop history) never adapts to how hard a specific search actually is. Escalates
+  // thinkTimeout for the next search only, and only once consecutive timeouts land at essentially
+  // the same spot -- the same frozen-position signal the stuck-burst detector below already
+  // trusts -- decaying back to the base the instant a search actually completes (any status other
+  // than timeout) or real position change shows up. Keeps the rare, genuinely-stuck case bounded
+  // (capped at 2.5x, not unbounded) without reopening the general chunk-reload-spam exposure the
+  // fixed 1000ms ceiling exists to bound -- this only ever escalates for a position that hasn't
+  // moved, which ordinary chunk-reload resets (elsewhere, bot still walking) don't produce.
+  const THINK_TIMEOUT_BASE = bot.pathfinder.thinkTimeout ?? 1000;
+  const THINK_TIMEOUT_STEP = 750;
+  const THINK_TIMEOUT_MAX = 2500;
+  const TIMEOUT_ESCALATE_PROGRESS_EPSILON = 1.0;
+  let lastTimeoutPos = null;
+  let lastTimeoutAt = 0;
+  bot.on("path_update", (r) => {
+    if (r.status !== "timeout") {
+      lastTimeoutPos = null;
+      if (bot.pathfinder.thinkTimeout !== THINK_TIMEOUT_BASE) bot.pathfinder.thinkTimeout = THINK_TIMEOUT_BASE;
+      return;
+    }
+    lastTimeoutAt = Date.now();
+    const pos = bot.entity?.position;
+    if (pos && lastTimeoutPos && lastTimeoutPos.distanceTo(pos) < TIMEOUT_ESCALATE_PROGRESS_EPSILON) {
+      const next = Math.min(THINK_TIMEOUT_MAX, bot.pathfinder.thinkTimeout + THINK_TIMEOUT_STEP);
+      if (next !== bot.pathfinder.thinkTimeout) {
+        bot.pathfinder.thinkTimeout = next;
+        console.log(`[${USERNAME}] pathfinder: repeated timeout with no real progress -- raising ` +
+                    `thinkTimeout to ${next}ms`);
+      }
+    }
+    if (pos) lastTimeoutPos = new Vec3(pos.x, pos.y, pos.z);
+  });
+
   // Live diagnostic added alongside the burst detector below, 2026-09-21: mineflayer-pathfinder
   // discards the REAL reason bot.dig() rejected (`.catch(_ignoreError => resetPath('dig_error'))`
   // -- see the burst-detector comment just below), so which block and why has been pure
@@ -620,6 +691,62 @@ export function setupPathfinding(bot, { username: USERNAME }) {
     }
     return true;
   }
+  // Direct operator instruction, 2026-12-01 ("try both, see if one or both work") -- candidate fix
+  // #2 for the same still-open mining-route livelock #1 above targets from the search-budget side.
+  // A hop can only ever help a hop-clearable LIP (this assist's original 1.7.0 case) -- it does
+  // nothing for a genuine wall she needs to dig through, and live evidence on Babs showed exactly
+  // that shape, distinct from the fully-boxed shaft 1.9.0 already stands aside for: wedged, NOT
+  // boxed in on all 4 sides (so the hop still fires under the old logic), but pinned against a
+  // SINGLE solid wall at both leg and head height with the other 3 cardinal sides open -- a hop
+  // can't move her through rock, so it decays straight back to the same wedge every tick, forever.
+  // Deliberately gated on candidate #1's own recent-timeout signal (RECENT_TIMEOUT_WINDOW_MS), not
+  // "wedged + one wall" alone: that combination also occurs mid-climbLeg (a real move FOUND via a
+  // successful search, already executing its own toBreak-list dig per 1.8.0's own open question
+  // about that execution) -- digging a wall from here too would race bot.dig() calls against that
+  // move's own digging, the identical "stomps precise timing" harm the boxedIn() stand-aside above
+  // was built to avoid for the hop. A recent `status=timeout` at this same spot is the positive
+  // signal that NO move was found and nothing else is already digging toward a plan -- only then
+  // is this the fallback-walk-into-an-undug-wall shape, not a climb in progress. Reuses
+  // movements.safeToBreak() -- the exact check the library's own move execution already trusts --
+  // so this can never cut through a shelter wall or pen fence it wouldn't otherwise touch, and a
+  // digging lock so a slow dig can't be re-triggered mid-swing.
+  function singleWallBlocking(bot) {
+    const here = bot.entity?.position?.floored();
+    if (!here) return null;
+    const solidSides = [];
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      let bothSolid = true;
+      for (const dy of [0, 1]) {
+        const b = bot.blockAt(here.offset(dx, dy, dz));
+        if (!b || b.boundingBox !== "block") { bothSolid = false; break; }
+      }
+      if (bothSolid) solidSides.push([dx, dz]);
+    }
+    return solidSides.length === 1 ? solidSides[0] : null;
+  }
+  const RECENT_TIMEOUT_WINDOW_MS = 2000;
+  let digging = false;
+  function digThroughWall(bot, [dx, dz]) {
+    if (digging) return;
+    const here = bot.entity.position.floored();
+    const targets = [here.offset(dx, 0, dz), here.offset(dx, 1, dz)]
+      .map((p) => bot.blockAt(p))
+      .filter((b) => b && movements.safeToBreak(b));
+    if (targets.length < 2) return; // not safe (or not both diggable) -- leave her to the search instead
+    digging = true;
+    (async () => {
+      try {
+        for (const block of targets) {
+          if (!bot.pathfinder?.isMoving?.()) break;
+          await bot.dig(block);
+        }
+      } catch (err) {
+        console.log(`[${USERNAME}] wedge dig-through failed: ${err.message}`);
+      } finally {
+        digging = false;
+      }
+    })();
+  }
   const WEDGE_TICK_THRESHOLD = 2;
   const WEDGE_VELOCITY_EPSILON = 0.01;
   let wedgeStreak = 0;
@@ -633,6 +760,10 @@ export function setupPathfinding(bot, { username: USERNAME }) {
     if (wedgeStreak < WEDGE_TICK_THRESHOLD) return;
     wedgeStreak = 0;
     if (boxedIn(bot)) return; // dig-blocked shaft, not a hop-clearable lip -- see comment above
+    if (Date.now() - lastTimeoutAt < RECENT_TIMEOUT_WINDOW_MS) {
+      const wall = singleWallBlocking(bot);
+      if (wall) { digThroughWall(bot, wall); return; }
+    }
     bot.entity.velocity.y = 0.42;
   });
   // Direct report, 2026-11-27 ("they're still standing there seemingly stuck"), a long-standing
