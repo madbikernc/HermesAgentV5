@@ -277,7 +277,7 @@ export function goalTickContext(bot, extras) {
   return c;
 }
 
-export const ragBackend = await readFile(root + 'rag-backend.js', 'utf8');
+export const ragBackend = await readFile(ARCHIVE_ROOT + 'rag-backend.js', 'utf8');
 export const ragContext = (extras) => {
   const c = vm.createContext({ JSON, Map, AbortSignal, PYTHON: 'py', SEARCH_SCRIPT: 's.py', INGEST_SCRIPT: 'i.py',
     SEARCH_TIMEOUT_MS: 30000, INGEST_TIMEOUT_MS: 180000, REMOTE_TIMEOUT_MS: 35000, RAG_TOKEN: 'tok',
