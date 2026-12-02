@@ -1,4 +1,17 @@
-// Version: 1.6.6
+// Version: 1.6.7
+// 1.6.7 (2026-12-02, fleet health check): this harness still sourced the ENTIRE pre-Phase-4/5
+// hand-built layer from the live minecraft-bots/ path -- all of it except index.js, equipment.js,
+// skills.js, swim-movements.js, shelter.js, arbiter.js and action-vocab.js was archived to
+// minecraft-bots-archive-11-2026/ on 2026-11-27 (8132b43), and every run since has ENOENT'd at
+// this module's own top-level awaits, crashing every unit-test file that imports it
+// (combat-skills/gathering/metrics/stop-cancel-only.test.mjs) and failing
+// minecraft-bots-tests-fast.service daily. Now reads every archived module -- the seven other
+// ACTION_MODULES plus actions.js, self-defense.js/chat.js/planning.js/home-scan.js/priorities.js,
+// all twelve INDEX_MODULES, tunneling.js, longterm.js, shelter-memory.js, and the whole actions/
+// directory actionFiles readdir()s -- from ARCHIVE_ROOT instead; index.js/equipment.js/skills.js/
+// swim-movements.js/shelter.js/arbiter.js/action-vocab.js stay sourced from the live path, since
+// they're still real, live dependencies.
+//
 // 1.6.6 (2026-11-27): climbLeg's climb (swim-movements.js 1.9.0) is a diagonal GoalBlock now,
 // not a vertical GoalY -- steppedGotoWorld's mock goto() tells a climb's own primary attempt
 // apart from an ordinary "walk to this point" GoalBlock call by searchRadius (climbs always
@@ -46,32 +59,41 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const root = fileURLToPath(new URL('../../', import.meta.url));
 const readSource = async (file) => (await readFile(root + file, 'utf8')).replace(/\r\n/g, '\n');
+// Phase 4-5 (8132b43, 2026-11-27) archived the whole hand-built action-*.js/actions.js layer to
+// minecraft-bots-archive-11-2026/ -- except action-vocab.js, which turned out to still be a live
+// dependency (pathfinding.js/shelter-skills.js/world-memory.js import isProtectedBlockName/
+// FOOD_NAMES from it) and was left in place. The other seven plus actions.js only exist in the
+// archive now; this harness kept slicing them from the live path and ENOENT'd at import time ever
+// since, crashing every unit-test file that imports it (combat-skills/gathering/metrics/
+// stop-cancel-only.test.mjs). Found during the 2026-12-02 fleet health check.
+const ARCHIVE_ROOT = fileURLToPath(new URL('../../../minecraft-bots-archive-11-2026/', import.meta.url));
+const readArchivedSource = async (file) => (await readFile(ARCHIVE_ROOT + file, 'utf8')).replace(/\r\n/g, '\n');
 // actions.js 3.0.0 (2026-11-13): its helpers moved to action-*.js; `actions` joins them back, imports dropped, with
 // what stayed in actions.js (performAction and the dispatcher) last, where it was.
-const ACTION_MODULES = ['action-vocab.js', 'action-search.js', 'action-movement.js', 'action-crafting.js', 'action-world.js',
+const ARCHIVED_ACTION_MODULES = ['action-search.js', 'action-movement.js', 'action-crafting.js', 'action-world.js',
   'action-shelter.js', 'action-chests.js', 'action-claims.js'];
 const dropImportsA = (s) => s.replace(/^(import [^;]*|export {[^}]*} from [^;]*);$/gm, '');
-export const actions = [...(await Promise.all(ACTION_MODULES.map(readSource))), await readSource('actions.js')]
-  .map(dropImportsA).join(String.fromCharCode(10));
+export const actions = [await readSource('action-vocab.js'), ...(await Promise.all(ARCHIVED_ACTION_MODULES.map(readArchivedSource))),
+  await readArchivedSource('actions.js')].map(dropImportsA).join(String.fromCharCode(10));
 // index.js plus the modules split out of it (self-defense.js, chat.js, planning.js, home-scan.js, priorities.js, 2026-11-10), so a check that slices a
 // function by its markers finds it wherever it now lives.
 export const indexOnly = await readSource('index.js');
-export const selfDefenseSrc = await readSource('self-defense.js');
-export const chatSrc = await readSource('chat.js');
-export const planningSrc = await readSource('planning.js');
-export const homeScanSrc = await readSource('home-scan.js');
-export const prioritiesSrc = await readSource('priorities.js');
+export const selfDefenseSrc = await readArchivedSource('self-defense.js');
+export const chatSrc = await readArchivedSource('chat.js');
+export const planningSrc = await readArchivedSource('planning.js');
+export const homeScanSrc = await readArchivedSource('home-scan.js');
+export const prioritiesSrc = await readArchivedSource('priorities.js');
 const INDEX_MODULES = ['fleet-coordination.js', 'goal-proposal.js', 'goal-runners.js', 'gear-goals.js', 'shelter-goals.js',
   'goal-tick.js', 'mayor.js', 'night-survival.js', 'upkeep-inventory.js', 'upkeep-home.js', 'upkeep-world.js', 'incoming.js'];
 const dropImports = (s) => s.replace(/^(import [^;]*|export {[^}]*} from [^;]*);$/gm, '');
-export const indexModulesSrc = (await Promise.all(INDEX_MODULES.map(readSource))).map(dropImports);
+export const indexModulesSrc = (await Promise.all(INDEX_MODULES.map(readArchivedSource))).map(dropImports);
 export const index = [dropImports(indexOnly), ...indexModulesSrc, selfDefenseSrc, chatSrc, planningSrc, homeScanSrc, prioritiesSrc]
   .join(String.fromCharCode(10));
 export const equipment = await readSource('equipment.js');
 export const skills = await readSource('skills.js');
 export const swim = await readSource('swim-movements.js');
 export const shelterSrc = await readSource('shelter.js');
-export const tunnelSrc = await readSource('tunneling.js');
+export const tunnelSrc = await readArchivedSource('tunneling.js');
 export const arbiter = await import(pathToFileURL(root + 'arbiter.js').href);
 
 // The `vec3` stand-in for every context below: there is no node_modules in this suite. Declared
@@ -114,11 +136,11 @@ export function between(source, start, end) {
 // actions.js 2.0.0: each action is its own file under actions/, dispatched by ACTION_HANDLERS.
 // Their source, imports dropped, is appended to every slice that runs performActionAs, so the
 // handlers are plain functions in the same context, the way the switch's cases used to be.
-const actionFiles = (await readdir(root + 'actions')).filter((f) => f.endsWith('.js')).sort();
-export const actionHandlerSrc = (await Promise.all(actionFiles.map((f) => readSource('actions/' + f))))
+const actionFiles = (await readdir(ARCHIVE_ROOT + 'actions')).filter((f) => f.endsWith('.js')).sort();
+export const actionHandlerSrc = (await Promise.all(actionFiles.map((f) => readArchivedSource('actions/' + f))))
   .map((s) => s.replace(/^import [^;]*;$/gm, '').replace(/export /g, '')).join(String.fromCharCode(10));
 const actionSources = Object.fromEntries(await Promise.all(actionFiles.map(async (f) =>
-  [f.replace(/\.js$/, '').replace(/-/g, '_'), await readSource('actions/' + f)])));
+  [f.replace(/\.js$/, '').replace(/-/g, '_'), await readArchivedSource('actions/' + f)])));
 // The source of one action's own file (what used to be its `case "<type>":` block).
 export const actionSource = (type) => { assert(actionSources[type], type); return actionSources[type]; };
 // The old performActionAs switch, rebuilt from the action files in ACTION_HANDLERS' order: each
@@ -191,8 +213,8 @@ export async function check(name, fn) { await fn(); passed++; console.log('PASS:
 export const passedCount = () => passed;
 
 // ---- 2026-09-24 follow-up: remaining gaps from the review ----------------------------------------
-export const longterm = await readFile(root + 'longterm.js', 'utf8');
-export const shelterMemorySrc = await readSource('shelter-memory.js');
+export const longterm = await readFile(ARCHIVE_ROOT + 'longterm.js', 'utf8');
+export const shelterMemorySrc = await readArchivedSource('shelter-memory.js');
 
 // Builder-item claims (2026-10-11, PRIORITIES_PROPOSAL.md Tier 2 PR2): same shape as bedWorld's
 // own claims directory + shared-store mock, just a {item, claimedAt} value instead of a position.
