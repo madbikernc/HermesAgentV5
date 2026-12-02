@@ -1,4 +1,15 @@
-// Version: 1.1.0
+// Version: 1.2.0
+//
+// 1.2.0 (2026-12-01, found while verifying Phase 50's skills.js fix): pathfinding.js 1.8.0's new
+// "stuck"-reason path_reset diagnostic (logs onGround/isCollidedHorizontally/velocity/isInWater/
+// yaw plus an 8-direction solid-block survey) reads bot.entity.velocity.x/.yaw/.position.floored(),
+// none of which this file's mock entity carried -- every test here crashed with "Cannot read
+// properties of undefined (reading 'x')" the moment Phase 49 shipped, never caught because that
+// change was verified with a targeted test run, not the full `node --test tests/unit/*.test.mjs`
+// sweep. Added onGround/isCollidedHorizontally/isInWater/yaw/velocity to the mock entity and
+// floored()/offset() to V3, matching the real Vec3/Entity shape (confirmed against the vendored
+// library and mineflayer-core). blockAt stays a no-op null returner, so the survey logs nothing,
+// same as before -- this file's own assertions were never about that diagnostic's output.
 //
 // 1.1.0 (2026-11-28, found while merging in pathfinding.js 1.6.0's own fix): the slice anchor
 // 'function setupPathfinding' stopped including the function's own tuning logic once that logic
@@ -53,6 +64,8 @@ function between(source, start, end) {
 class V3 {
   constructor(x, y, z) { Object.assign(this, { x, y, z }); }
   distanceTo(o) { return Math.hypot(this.x - o.x, this.y - o.y, this.z - o.z); }
+  floored() { return new V3(Math.floor(this.x), Math.floor(this.y), Math.floor(this.z)); }
+  offset(dx, dy, dz) { return new V3(this.x + dx, this.y + dy, this.z + dz); }
 }
 
 async function makeBot() {
@@ -63,7 +76,15 @@ async function makeBot() {
   Object.assign(bot, {
     registry: { blocksArray: [] },
     pathfinder: { setMovements(m) { this.movements = m; }, setGoal(g) { goal = g; } },
-    pvp: {}, collectBlock: {}, entity: { position: new V3(10, 64, 0) }, entities: {}, blockAt: () => null,
+    pvp: {}, collectBlock: {}, entities: {}, blockAt: () => null,
+    entity: {
+      position: new V3(10, 64, 0),
+      onGround: true,
+      isCollidedHorizontally: false,
+      isInWater: false,
+      yaw: 0,
+      velocity: { x: 0, y: 0, z: 0 },
+    },
   });
   const c = vm.createContext({ console: { log() {}, error() {} }, Vec3: V3, SwimMovements: Movements, setTimeout, Date,
     installDoorSupport: () => {}, installSteppedGoto: () => {}, isProtectedBlockName: () => false, wouldBlockAccess: () => false });

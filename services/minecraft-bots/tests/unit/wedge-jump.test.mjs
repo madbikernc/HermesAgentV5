@@ -1,6 +1,17 @@
-// Version: 1.0.0
+// Version: 1.1.0
 //
-// Unit checks: pathfinding.js's lateral wedge-recovery jump (1.7.0). Direct report, 2026-11-28
+// 1.1.0 (2026-12-01, found while verifying Phase 50's skills.js fix): pathfinding.js 1.9.0's
+// boxedIn() helper (the Phase 49 wedge-assist stand-aside check) calls bot.entity.position
+// .floored() and the result's .offset() on every wedged physicsTick -- this file's mock V3 had
+// neither, so "two consecutive wedged ticks inject the jump impulse" (the one test that actually
+// drives the assist to fire) crashed with "floored is not a function" the moment Phase 49 shipped,
+// never caught because that change was verified with a targeted test run, not the full
+// `node --test tests/unit/*.test.mjs` sweep. Added both methods to the mock, matching the real
+// Vec3 API exactly (confirmed against the vendored library). blockAt stays a no-op null returner,
+// so boxedIn() still short-circuits false on its first iteration, same observable behavior this
+// test already asserted.
+//
+// 1.0.0: Unit checks: pathfinding.js's lateral wedge-recovery jump (1.7.0). Direct report, 2026-11-28
 // ("still no victory. they have not noticeably moved in hours") -- a raw probe bot (forward+
 // sprint+jump held, no pathfinder) got permanently wedged against this world's own tree terrain
 // within 2-3 physics ticks: isCollidedHorizontally true, velocity.x/z both ~0, onGround false and
@@ -34,6 +45,8 @@ function between(source, start, end) {
 class V3 {
   constructor(x, y, z) { Object.assign(this, { x, y, z }); }
   distanceTo(o) { return Math.hypot(this.x - o.x, this.y - o.y, this.z - o.z); }
+  floored() { return new V3(Math.floor(this.x), Math.floor(this.y), Math.floor(this.z)); }
+  offset(dx, dy, dz) { return new V3(this.x + dx, this.y + dy, this.z + dz); }
 }
 
 async function makeBot({ moving = true } = {}) {

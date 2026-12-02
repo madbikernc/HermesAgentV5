@@ -1,4 +1,22 @@
-// Version: 1.12.1
+// Version: 1.12.2
+//
+// 1.12.2 (2026-12-01, MINECRAFT_BOTS_RESTART_PLAN.md Phase 50, direct operator question "why are
+// they not fleeing or fighting?"): root-caused and fixed a real bug -- self_defense and cowardice
+// (modes.js's own fight/flee reflexes) were permanently disabled fleet-wide, confirmed live from
+// 48+ hours of journal history with zero "Fighting X!"/"Aaa! A X!" trigger lines on either bot
+// despite hostile mobs standing 0.5-1.8 blocks away repeatedly, including within 30 seconds of a
+// fresh process restart. bot.modes.pause(name) saves the mode's on/off state once (guarded by
+// `_savedOn === undefined`) and only bot.modes.unpause(name) restores it -- but attackNearest()
+// (cowardice), defendSelf() (self_defense + cowardice), and goToPlayer() (self_defense +
+// cowardice) each paused and never unpaused, so the FIRST call to any of these three functions in
+// a bot's process lifetime turned both reflexes off for good. followPlayer(), a few dozen lines
+// below goToPlayer() in this same file, already shows the correct symmetric pattern (pause when
+// far, unpause when near) for a different set of modes -- proof this was an oversight, not a
+// design choice. Fixed by wrapping each function's body in try/finally and unpausing in the
+// finally, so an exception, an interrupt, or an early return can't leave the reflexes stuck off
+// either (unpause() on a mode that was never paused is a documented no-op, so calling it
+// unconditionally in attackNearest()'s finally for self_preservation, which it only conditionally
+// pauses, is safe).
 //
 // 1.12.1 (2026-12-01, MINECRAFT_BOTS_RESTART_PLAN.md Phase 48, direct operator instruction "open
 // investigation"): root-caused the live "Ranching: builds a pen..." failure the Phase 42 note had
@@ -554,10 +572,15 @@ export async function attackNearest(bot, mobType, kill = true) {
   /** Attack the nearest mob of the given type. */
   bot.modes.pause("cowardice");
   if (["drowned", "cod", "salmon", "tropical_fish", "squid"].includes(mobType)) bot.modes.pause("self_preservation");
-  const mob = world.getNearbyEntities(bot, 24).find((entity) => entity.name === mobType);
-  if (mob) return await attackEntity(bot, mob, kill);
-  log(bot, "Could not find any " + mobType + " to attack.");
-  return false;
+  try {
+    const mob = world.getNearbyEntities(bot, 24).find((entity) => entity.name === mobType);
+    if (mob) return await attackEntity(bot, mob, kill);
+    log(bot, "Could not find any " + mobType + " to attack.");
+    return false;
+  } finally {
+    bot.modes.unpause("cowardice");
+    bot.modes.unpause("self_preservation");
+  }
 }
 
 export async function attackEntity(bot, entity, kill = true) {
@@ -608,37 +631,42 @@ export async function defendSelf(bot, range = 9) {
   /** Defend yourself from all nearby hostile mobs until there are no more. */
   bot.modes.pause("self_defense");
   bot.modes.pause("cowardice");
-  let attacked = false;
-  let enemy = world.getNearestEntityWhere(bot, (entity) => mc.isHostile(entity), range);
-  while (enemy) {
-    await equipHighestAttack(bot);
-    if (bot.entity.position.distanceTo(enemy.position) >= 4 && enemy.name !== "creeper" && enemy.name !== "phantom") {
-      try {
-        bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
-        await bot.pathfinder.goto(new pf.goals.GoalFollow(enemy, 3.5), true);
-      } catch (err) {}
+  try {
+    let attacked = false;
+    let enemy = world.getNearestEntityWhere(bot, (entity) => mc.isHostile(entity), range);
+    while (enemy) {
+      await equipHighestAttack(bot);
+      if (bot.entity.position.distanceTo(enemy.position) >= 4 && enemy.name !== "creeper" && enemy.name !== "phantom") {
+        try {
+          bot.pathfinder.setMovements(tuneMovements(bot, new Movements(bot)));
+          await bot.pathfinder.goto(new pf.goals.GoalFollow(enemy, 3.5), true);
+        } catch (err) {}
+      }
+      if (bot.entity.position.distanceTo(enemy.position) <= 2) {
+        try {
+          const retreatMovements = tuneMovements(bot, new Movements(bot));
+          retreatMovements.canDig = false;
+          bot.pathfinder.setMovements(retreatMovements);
+          const inverted_goal = new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 2));
+          await bot.pathfinder.goto(inverted_goal, true);
+        } catch (err) {}
+      }
+      bot.pvp.attack(enemy);
+      attacked = true;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      enemy = world.getNearestEntityWhere(bot, (entity) => mc.isHostile(entity), range);
+      if (bot.interrupt_code) {
+        bot.pvp.stop();
+        return false;
+      }
     }
-    if (bot.entity.position.distanceTo(enemy.position) <= 2) {
-      try {
-        const retreatMovements = tuneMovements(bot, new Movements(bot));
-        retreatMovements.canDig = false;
-        bot.pathfinder.setMovements(retreatMovements);
-        const inverted_goal = new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 2));
-        await bot.pathfinder.goto(inverted_goal, true);
-      } catch (err) {}
-    }
-    bot.pvp.attack(enemy);
-    attacked = true;
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    enemy = world.getNearestEntityWhere(bot, (entity) => mc.isHostile(entity), range);
-    if (bot.interrupt_code) {
-      bot.pvp.stop();
-      return false;
-    }
+    bot.pvp.stop();
+    log(bot, attacked ? `Successfully defended self.` : `No enemies nearby to defend self from.`);
+    return attacked;
+  } finally {
+    bot.modes.unpause("self_defense");
+    bot.modes.unpause("cowardice");
   }
-  bot.pvp.stop();
-  log(bot, attacked ? `Successfully defended self.` : `No enemies nearby to defend self from.`);
-  return attacked;
 }
 
 const MINING_CANDIDATE_POOL = 6;
@@ -1509,16 +1537,21 @@ export async function goToPlayer(bot, username, distance = 3) {
   }
   bot.modes.pause("self_defense");
   bot.modes.pause("cowardice");
-  const player = bot.players[username]?.entity;
-  if (!player) {
-    log(bot, `Could not find ${username}.`);
-    return false;
+  try {
+    const player = bot.players[username]?.entity;
+    if (!player) {
+      log(bot, `Could not find ${username}.`);
+      return false;
+    }
+    distance = Math.max(distance, 0.5);
+    const goal = new pf.goals.GoalFollow(player, distance);
+    await goToGoal(bot, goal, true);
+    log(bot, `You have reached ${username}.`);
+    return true;
+  } finally {
+    bot.modes.unpause("self_defense");
+    bot.modes.unpause("cowardice");
   }
-  distance = Math.max(distance, 0.5);
-  const goal = new pf.goals.GoalFollow(player, distance);
-  await goToGoal(bot, goal, true);
-  log(bot, `You have reached ${username}.`);
-  return true;
 }
 
 export async function followPlayer(bot, username, distance = 4) {
