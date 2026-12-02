@@ -1,4 +1,34 @@
-// Version: 1.10.0
+// Version: 1.11.0
+//
+// 1.11.0 (2026-12-02, MINECRAFT_BOTS_RESTART_PLAN.md Phase 52, direct live report "goal completions
+// keep getting interrupted", operator instruction "try both"): confirmed live on Babs --
+// `!smeltItem`'s own furnace approach got killed by the stuck-burst detector below
+// (`Pathfinding stopped: The goal was changed before it could be completed!`), yet the IDENTICAL
+// command, retried unaided 34 seconds later on the next decision tick, succeeded cleanly with no
+// changes. The goal was never actually unreachable -- the detector just didn't wait long enough to
+// find out, and setGoal(null) kills whatever command is in flight regardless of whose goal it is.
+// Root cause of why the existing wedge assist (1.7.0/1.9.0/1.10.0) never got a chance to help
+// first: live block survey showed her wedged in a diorite nook for 7+ seconds (three full ~3.5s
+// library stuck-timeouts, zero net displacement), but her instantaneous velocity (0.017) sat just
+// over WEDGE_VELOCITY_EPSILON (0.01) -- oscillating tick to tick rather than settling near zero, so
+// the fast velocity-only check below never once read this as "wedged," not even on one tick.
+// Two complementary candidates, not alternatives for the same moment (same reasoning Phase 50 gave
+// for its own pair): candidate #1 catches the shape the velocity check misses; candidate #2 is a
+// backstop for whatever shape candidate #1 still misses.
+// Candidate #1: a second, slower companion signal alongside the existing per-tick velocity check --
+// net position displacement over a WEDGE_POSITION_WINDOW_MS rolling window, the same "real (x,y,z)
+// change, not just velocity" signal the stuck-burst detector below already trusts, just applied at
+// physicsTick cadence so it can act fast enough to actually help before that detector's own
+// multi-reset threshold ever fires. Purely additive (an OR against the existing velocity check, same
+// wedgeStreak/boxedIn/singleWallBlocking gating below it, unchanged) -- every existing wedge-jump/
+// wedge-wall-dig test keeps passing unmodified; this only adds a path by which a wedge the velocity
+// check alone would have missed can still reach the SAME hop/dig recovery.
+// Candidate #2: the stuck-burst handler itself gets exactly one try at the same hop/dig recovery on
+// its 3rd consecutive "stuck" reset, before calling setGoal(null) -- not a loop, not a skip of the
+// 1.5.0 guarantee (arbiter control always eventually releases): if the recovery was already tried
+// this burst, or there's nothing it can do (boxed in, no single wall, not even collided
+// horizontally), it falls straight through to the real abandon. Bounded to at most one extra ~3.5s
+// stuck-timeout cycle of grace, never unbounded.
 //
 // 1.10.0 (2026-12-01, MINECRAFT_BOTS_RESTART_PLAN.md Phase 50, direct operator instruction "try
 // both" on a freshly-confirmed live recurrence of the still-open mining-route livelock 1.9.0 below
@@ -749,12 +779,41 @@ export function setupPathfinding(bot, { username: USERNAME }) {
   }
   const WEDGE_TICK_THRESHOLD = 2;
   const WEDGE_VELOCITY_EPSILON = 0.01;
+  // 1.11.0 companion signal -- see this file's own header for the live incident (oscillating
+  // ~0.017 velocity, just over WEDGE_VELOCITY_EPSILON, that never once read as "wedged" by itself
+  // despite 7+ seconds of zero real position change). Anchors to her (x,y,z) the moment she's
+  // first collided-horizontally-and-airborne; as long as she stays within WEDGE_POSITION_EPSILON
+  // of that anchor, the anchor holds, and once WEDGE_POSITION_WINDOW_MS has passed with it still
+  // holding, that's the same "genuinely not moving" signal the velocity check exists to catch,
+  // just immune to velocity that never settles near zero. Any real drift past the epsilon resets
+  // the anchor to right now, same as genuinely becoming un-wedged. Purely additive: ORed into the
+  // same `wedged` flag below, so every existing gate (boxedIn stand-aside, recent-timeout-gated
+  // wall dig, the plain hop fallback) applies identically regardless of which signal tripped it.
+  const WEDGE_POSITION_WINDOW_MS = 1500;
+  const WEDGE_POSITION_EPSILON = 0.05;
+  let wedgePositionAnchor = null; // { pos, at }
   let wedgeStreak = 0;
   bot.on("physicsTick", () => {
-    if (!bot.pathfinder?.isMoving?.() || bot.entity?.isInWater) { wedgeStreak = 0; return; }
+    if (!bot.pathfinder?.isMoving?.() || bot.entity?.isInWater) { wedgeStreak = 0; wedgePositionAnchor = null; return; }
     const vel = bot.entity?.velocity;
-    const wedged = !bot.entity?.onGround && bot.entity?.isCollidedHorizontally && vel &&
+    const velocityWedged = !bot.entity?.onGround && bot.entity?.isCollidedHorizontally && vel &&
       Math.abs(vel.x) < WEDGE_VELOCITY_EPSILON && Math.abs(vel.z) < WEDGE_VELOCITY_EPSILON;
+
+    let positionWedged = false;
+    const pos = bot.entity?.position;
+    if (!bot.entity?.onGround && bot.entity?.isCollidedHorizontally && pos) {
+      const here = new Vec3(pos.x, pos.y, pos.z);
+      const now = Date.now();
+      if (!wedgePositionAnchor || wedgePositionAnchor.pos.distanceTo(here) >= WEDGE_POSITION_EPSILON) {
+        wedgePositionAnchor = { pos: here, at: now }; // first sample, or real drift -- restart the clock
+      } else {
+        positionWedged = now - wedgePositionAnchor.at >= WEDGE_POSITION_WINDOW_MS;
+      }
+    } else {
+      wedgePositionAnchor = null;
+    }
+
+    const wedged = velocityWedged || positionWedged;
     if (!wedged) { wedgeStreak = 0; return; }
     wedgeStreak++;
     if (wedgeStreak < WEDGE_TICK_THRESHOLD) return;
@@ -815,9 +874,19 @@ export function setupPathfinding(bot, { username: USERNAME }) {
   const STUCK_BURST_THRESHOLD = 3;
   const STUCK_PROGRESS_EPSILON = 1.0;
   let stuckPositions = [];
+  // 1.11.0 candidate #2 -- see this file's own header for the live incident (a perfectly fine
+  // command's goal killed by this detector, then the SAME command succeeding unaided 34s later).
+  // One try at the SAME hop/wall-dig recovery the physicsTick wedge assist above owns, per burst,
+  // before paying the cost of setGoal(null) -- not a loop, not a skip of the 1.5.0 guarantee this
+  // detector exists to provide: if the recovery was already tried this burst, or there's nothing it
+  // can do (boxed in, no single wall, not even collided horizontally -- a "stuck" reset can fire for
+  // reasons that assist was never built for), it falls straight through to the real abandon below.
+  // Bounded to at most one extra ~3.5s stuck-timeout cycle of grace, never unbounded.
+  let stuckRecoveryTried = false;
   bot.on("path_reset", (reason) => {
     if (reason !== "stuck") {
       stuckPositions = []; // something else changed -- give the new state a fresh chance
+      stuckRecoveryTried = false;
       return;
     }
     const pos = bot.entity?.position;
@@ -826,10 +895,27 @@ export function setupPathfinding(bot, { username: USERNAME }) {
     if (stuckPositions.length > STUCK_BURST_THRESHOLD) stuckPositions.shift();
     if (stuckPositions.length < STUCK_BURST_THRESHOLD) return;
     const moved = stuckPositions[0].distanceTo(stuckPositions[stuckPositions.length - 1]);
-    if (moved >= STUCK_PROGRESS_EPSILON) return; // genuinely inching forward, not deadlocked
+    if (moved >= STUCK_PROGRESS_EPSILON) { stuckRecoveryTried = false; return; } // genuinely inching forward, not deadlocked
+    if (!stuckRecoveryTried) {
+      stuckRecoveryTried = true;
+      const e = bot.entity;
+      if (e && !e.onGround && e.isCollidedHorizontally && !boxedIn(bot)) {
+        const wall = singleWallBlocking(bot);
+        stuckPositions = [];
+        if (wall) {
+          console.log(`[${USERNAME}] stuck burst -- giving the wall-dig recovery one try before abandoning`);
+          digThroughWall(bot, wall);
+        } else {
+          console.log(`[${USERNAME}] stuck burst -- giving the hop recovery one try before abandoning`);
+          e.velocity.y = 0.42;
+        }
+        return;
+      }
+    }
     console.log(`[${USERNAME}] stuck burst -- ${STUCK_BURST_THRESHOLD} consecutive "stuck" ` +
       `resets with only ${moved.toFixed(2)} blocks of real progress, abandoning goal`);
     stuckPositions = [];
+    stuckRecoveryTried = false;
     bot.pathfinder.setGoal(null);
   });
 
