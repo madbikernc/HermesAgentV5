@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
+#
+# 1.3.0 (2026-12-03) — offline checks for hermes-guard.py 2.4.0's classify() fix: the CPU
+# classifier's tokenize+forward+softmax now runs under _classify_lock (concurrent /classify calls
+# were found live fighting each other for torch's whole thread pool instead of queuing) and logs
+# SLOW_MS the same way classify_llm() always has. Fakes _torch/_tokenizer/_model so classify()
+# runs with no real transformers/torch dependency, same "stub everything, load nothing" rule this
+# file already follows for classify_llm().
 #
 # 1.2.0 (2026-11-20) — offline checks for hermes-guard.py 2.3.0's classifier-mode confirmation
 # step (confirm_verdict()): a confirmed NO downgrades to BENIGN, a confirmed YES (or an
@@ -19,6 +26,8 @@ import importlib.util
 import json
 import os
 import sys
+import threading
+import time
 import types
 from pathlib import Path
 
@@ -208,6 +217,74 @@ def main():
     guard.urllib.request.urlopen = lambda *a, **k: fake_response(reply_payload("MAYBE"))
     check("an off-format confirmation reply fails CLOSED (keeps MALICIOUS)",
           guard.confirm_verdict("text", 0.97) == "MALICIOUS")
+
+    print("\n[classify() CPU path serializes concurrent calls and times itself (2.4.0)]")
+
+    class _FakeTensor:
+        def __init__(self, value):
+            self._value = value
+
+        def item(self):
+            return self._value
+
+    class _FakeTorch:
+        class no_grad:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        @staticmethod
+        def softmax(logits, dim=-1):
+            return [[_FakeTensor(0.1), _FakeTensor(0.9)]]
+
+    class _FakeOut:
+        logits = None
+
+    def fake_model(delay=0.0, record=None):
+        def _call(**kwargs):
+            if record is not None:
+                record.append(time.perf_counter())
+            if delay:
+                time.sleep(delay)
+            return _FakeOut()
+        return _call
+
+    guard._torch = _FakeTorch()
+    guard._tokenizer = lambda text, **kw: {}
+    guard._injection_index = 1
+    orig_threshold, orig_confirm, orig_slow_ms, orig_log = (
+        guard.THRESHOLD, guard.CONFIRM, guard.SLOW_MS, guard.log)
+    guard.THRESHOLD = 1.1  # keep every call BENIGN -- isolate the lock/timing fix from confirm_verdict()
+    guard.CONFIRM = False
+
+    starts = []
+    guard._model = fake_model(delay=0.05, record=starts)
+    threads = [threading.Thread(target=guard.classify, args=("x",)) for _ in range(4)]
+    t0 = time.perf_counter()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    elapsed = time.perf_counter() - t0
+    check("4 concurrent classify() calls serialize behind _classify_lock "
+          "(took ~4x one call's delay, not ~1x)", elapsed >= 0.05 * 4 * 0.8, f"elapsed={elapsed:.3f}s")
+    gaps = [b - a for a, b in zip(sorted(starts), sorted(starts)[1:])]
+    check("each call only starts its forward pass once the previous one released the lock",
+          all(g >= 0.03 for g in gaps), f"gaps={[round(g, 3) for g in gaps]}")
+
+    logged = []
+    guard.log = logged.append
+    guard.SLOW_MS = 10
+    guard._model = fake_model(delay=0.05)
+    guard.classify("x")
+    check("a slow classify() call logs SLOW classifier inference (classify_llm() always could; "
+          "classify() never could before 2.4.0)",
+          any("SLOW classifier inference" in m for m in logged), logged)
+
+    guard.THRESHOLD, guard.CONFIRM, guard.SLOW_MS, guard.log = (
+        orig_threshold, orig_confirm, orig_slow_ms, orig_log)
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")
     if FAILURES:

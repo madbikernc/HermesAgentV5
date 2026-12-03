@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 2.3.0
+# Version: 2.4.0
+#
+# 2.4.0 (2026-12-03) — direct operator request, chasing down live-measured hermes-retrieve.py
+# "Layer 2 unreachable ... timed out" noise: classify()'s own CPU inference path had NO timing
+# instrumentation at all (SLOW_MS logging only ever existed inside classify_llm(), reached only
+# in llm mode or confirm_verdict()'s sub-call) -- so there was no way to see this half of the
+# latency callers were timing out on. Measured live over a 6h window: 69 BrokenPipeErrors against
+# only 3 confirm-step calls that even crossed 1.5s -- far more timeouts than the instrumented LLM
+# confirm path alone can explain, pointing at classify() itself. Mechanism: load_model() sets
+# torch's intra-op thread pool to use every core (torch.set_num_threads(os.cpu_count())) for ONE
+# inference call, but ThreadingHTTPServer lets multiple /classify requests run their forward pass
+# concurrently -- each one fighting the others for that same core-sized pool instead of queuing
+# cleanly, which thrashes under the exact fleet-wide concurrent load this service's own "What this
+# costs" section already warned every caller pays. Fix: classify()'s tokenize+forward+softmax now
+# runs under a new _classify_lock, serializing concurrent CPU inference calls so each one gets the
+# full thread pool to itself (matching what torch.set_num_threads() already assumed), and logs
+# SLOW_MS the same way classify_llm() always has -- closing the blind spot either way, whether or
+# not the lock alone fully resolves it. confirm_verdict()'s own LLM call is a separate network hop
+# to dispatch and does not touch _model/_tokenizer, so it is NOT covered by this lock.
 #
 # 2.3.0 (2026-11-20) — direct operator request, after hermes-guard-report flagged 5 self-repair
 # intake blocks in 72h (IMPLEMENTATION_PLAN.md self-repair follow-up): classifier mode now
@@ -137,6 +155,7 @@ import hmac
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -230,6 +249,8 @@ def load_model():
 
 
 _torch = _tokenizer = _model = None
+_classify_lock = threading.Lock()  # see 2.4.0 changelog -- serializes classify()'s forward pass so
+# concurrent /classify calls queue instead of each fighting for torch's whole core-sized thread pool
 
 
 # Words that identify the injection/unsafe class in a classifier's own id2label. Checked against
@@ -287,11 +308,23 @@ def classify(text):
     GUARD_CONFIRM (default on): a MALICIOUS verdict is not returned as final until confirm_verdict()
     has had a chance to veto it. See this file's 2.3.0 changelog entry for the measurement that
     justified this — the classifier alone false-positives on ordinary incident-triage text at a
-    high rate, and confirmation recovers nearly all of it without losing a single true positive."""
-    inputs = _tokenizer(text, return_tensors="pt", truncation=True, max_length=512)
-    with _torch.no_grad():
-        logits = _model(**inputs).logits
-    probs = _torch.softmax(logits, dim=-1)[0]
+    high rate, and confirmation recovers nearly all of it without losing a single true positive.
+
+    The tokenize+forward+softmax runs under _classify_lock (2.4.0) — torch's intra-op thread pool
+    is sized for one inference call at a time (load_model()'s torch.set_num_threads()), so letting
+    ThreadingHTTPServer run several forward passes concurrently just makes them fight each other for
+    the same pool instead of queuing cleanly. Timed the same way classify_llm() always has, which
+    this path never was before — SLOW_MS now means what it says for both."""
+    t0 = time.perf_counter()
+    with _classify_lock:
+        inputs = _tokenizer(text, return_tensors="pt", truncation=True, max_length=512)
+        with _torch.no_grad():
+            logits = _model(**inputs).logits
+        probs = _torch.softmax(logits, dim=-1)[0]
+    dt_ms = (time.perf_counter() - t0) * 1000
+    if dt_ms > SLOW_MS:
+        log(f"SLOW classifier inference: {dt_ms:.0f} ms (budget {SLOW_MS} ms) — "
+            f"concurrent /classify calls queued behind _classify_lock?")
     p_mal = float(probs[_injection_index].item())
     label = "MALICIOUS" if p_mal >= THRESHOLD else "BENIGN"
     if label == "MALICIOUS" and CONFIRM:
