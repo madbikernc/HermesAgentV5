@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
 #
-# 1.1.0 (2026-12-03) — coverage for 1.6.0's is_trusted_citation(): the trusted-podcast auto-decide
-# logic is exercised directly (no DB/network needed, same reason it was split out of cmd_scan() in
-# the first place) rather than only through a doc comment, so a future edit can't silently narrow or
-# widen TRUSTED_PODCAST_SHOWS matching without a test noticing.
+# 1.2.0 (2026-12-03) — coverage for 1.7.0's generalized is_trusted_citation(): whole-corpus trust
+# (TRUSTED_CORPORA, feeds and, by direct operator decision, personal-kb despite the Firearms noise
+# it also contains), the TRUSTED_SOURCES (corpus, prefix) mechanism exercised generically since it's
+# currently empty in real config, and the 1.6.0 podcasts checks extended to cover the newly-added
+# "This Week in Tech".
+#
+# 1.1.0 — coverage for 1.6.0's is_trusted_citation(): the trusted-podcast auto-decide logic is
+# exercised directly (no DB/network needed, same reason it was split out of cmd_scan() in the first
+# place) rather than only through a doc comment, so a future edit can't silently narrow or widen
+# TRUSTED_PODCAST_SHOWS matching without a test noticing.
 #
 # 1.0.0 — Offline checks for hermes-rag-source-discovery.py 1.5.0. No network, no model, no service --
 # rag.router_chat is stubbed throughout, same "stub everything" rule hermes-guard's own test file
@@ -99,18 +105,44 @@ def main():
     check("an unreachable router returns None (distinct from [] -- chunks stay unscanned, not "
           "silently marked empty)", disc.extract_candidates(batch) is None)
 
-    print("\n[1.6.0: trusted-podcast citations are recognized for auto-decide]")
+    print("\n[1.6.0/1.7.0: trusted-podcast citations are recognized for auto-decide]")
     check("Security Now! citation in the podcasts corpus is trusted",
           disc.is_trusted_citation("podcasts", "Security Now! #900 — Some Episode (2026-12-01)"))
     check("Intelligent Machines citation in the podcasts corpus is trusted",
           disc.is_trusted_citation("podcasts", "Intelligent Machines #42 — Some Episode"))
+    check("This Week in Tech citation in the podcasts corpus is trusted (1.7.0)",
+          disc.is_trusted_citation("podcasts", "This Week in Tech (part 3/99)"))
     check("an untrusted show (TBRH) in the podcasts corpus is not trusted",
           not disc.is_trusted_citation("podcasts", "Tech Brew Ride Home (2026-12-01)"))
     check("a trusted show's name is not enough outside the podcasts corpus",
-          not disc.is_trusted_citation("feeds", "Security Now! #900 — Some Episode"))
+          not disc.is_trusted_citation("ops", "Security Now! #900 — Some Episode"))
     check("a citation merely mentioning a trusted show's name mid-string does not match "
           "(startswith, not a substring search)",
           not disc.is_trusted_citation("podcasts", "A recap of Security Now! #900"))
+
+    print("\n[1.7.0: the whole feeds corpus is trusted outright]")
+    check("any feeds-corpus citation is trusted regardless of which outlet",
+          disc.is_trusted_citation("feeds", "Krebs on Security (security, confidence=high) — x"))
+    check("an unconfigured/unknown outlet name is still trusted (corpus-level, not a show list)",
+          disc.is_trusted_citation("feeds", "Some New Feed Nobody Configured Yet — x"))
+    check("feeds-trust doesn't leak into other corpora",
+          not disc.is_trusted_citation("ops", "Krebs on Security (security, confidence=high) — x"))
+
+    print("\n[1.7.0: personal-kb trusted as a whole corpus, by operator decision -- Firearms included]")
+    check("personal-kb/AIInside citation is trusted",
+          disc.is_trusted_citation("personal-kb", "AIInside/aiinside-20230628-some-episode.txt"))
+    check("personal-kb/Firearms is ALSO trusted (whole-corpus trust, not scoped to AIInside)",
+          disc.is_trusted_citation("personal-kb", "Firearms/GLOCK 2024 BG.pdf (part 1/17)"))
+
+    print("\n[1.7.0: TRUSTED_SOURCES (corpus, prefix) mechanism itself, exercised generically "
+          "since real config currently leaves it empty]")
+    orig_sources = disc.TRUSTED_SOURCES
+    disc.TRUSTED_SOURCES = (("minecraft", "ServerAnnouncement"),)
+    check("a citation matching a configured TRUSTED_SOURCES (corpus, prefix) pair is trusted",
+          disc.is_trusted_citation("minecraft", "ServerAnnouncement/2026-12-03.md"))
+    check("the same corpus with a different source prefix is not trusted",
+          not disc.is_trusted_citation("minecraft", "PlayerChat/2026-12-03.md"))
+    disc.TRUSTED_SOURCES = orig_sources
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")
     if FAILURES:

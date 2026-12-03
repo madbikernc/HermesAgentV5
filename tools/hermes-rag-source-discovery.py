@@ -1,5 +1,32 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 1.7.0
+#
+# 1.7.0 (2026-12-03) — direct operator request, extending 1.6.0's trust mechanism after reviewing
+# the wider citation-source landscape (per-corpus chunk/show/feed volume) together:
+#   - TRUSTED_PODCAST_SHOWS gains "This Week in Tech" (same TWiT/Leo Laporte family as the two
+#     shows 1.6.0 already trusted; a 96-item pending sample was clean, no self-referential or
+#     noise pattern).
+#   - A whole corpus can now be trusted outright (TRUSTED_CORPORA) rather than needing a per-show
+#     prefix list -- `feeds`, since every citation there already carries an explicit
+#     `confidence=high` tag at ingestion (hermes-feed-reader.py's build_citation()) and feeds.yaml's
+#     own policy only ever lists first-party/official outlets to begin with, and `personal-kb` on
+#     direct operator instruction. is_trusted_citation() checks TRUSTED_CORPORA first, then
+#     TRUSTED_PODCAST_SHOWS/TRUSTED_SOURCES.
+#   - Flagged before applying, both knowingly accepted by direct operator decision rather than
+#     silently assumed clean: the feeds pending backlog measured 37% (1128/3014) pre-1.5.0
+#     self-referential noise (an arXiv paper's own title, a news item's own headline, re-extracted
+#     as "a resource it mentions") mixed with genuine distinct in-article mentions -- 1.5.0's
+#     extractor fix stops new noise of this shape, but doesn't retroactively clean rows recorded
+#     before it shipped. personal-kb's entire 41-item pending backlog at the time was a second,
+#     unrelated noise pattern: a Firearms buyer's-guide PDF whose own GLOCK model numbers and
+#     retailer names were re-extracted as "mentioned" by its own catalog, same shape as the
+#     self-referential pattern 1.5.0 targets, just in a corpus the operator-requested
+#     AIInside-only trust (Jason Howell's AI show, the one real podcast-shaped target in this
+#     corpus) wouldn't have caught. Operator chose whole-corpus trust and a full retroactive
+#     backlog approval for both anyway, so the resulting archived-indexed rows include some of
+#     this already-known noise -- recorded here so a future reviewer isn't surprised finding it.
+#     TRUSTED_SOURCES (the (corpus, prefix) mechanism this would otherwise have used) is kept,
+#     currently empty, for a future source that needs trust scoped narrower than its whole corpus.
 #
 # 1.6.0 (2026-12-03) — direct operator request, same backlog-review session as 1.5.0: candidates
 # extracted from a chunk whose podcasts-corpus citation names a show the Boss has indicated as a
@@ -175,14 +202,36 @@ VALID_TYPES = {"book", "paper", "podcast", "article", "site", "other"}
 # rather than either flooding one run or processing oldest-first.
 THROTTLE_CHUNKS_PER_RUN = 10
 
-# Shows the Boss has indicated as trusted targets (1.6.0, 2026-12-03): a
-# candidate extracted from a podcasts-corpus chunk whose citation names one
-# of these is auto-recorded as archived-indexed rather than left pending --
-# matched against source_citation's own leading show name (see
-# citation_base() in hermes-rag-ingest-podcasts.py), not source_corpus alone,
-# since TBRH/This Week in Tech/TheVoid share the same corpus but are not
-# trusted. Add a show here only on a direct operator instruction to trust it.
-TRUSTED_PODCAST_SHOWS = ("Security Now!", "Intelligent Machines")
+# Shows the Boss has indicated as trusted targets (1.6.0/1.7.0): a candidate
+# extracted from a podcasts-corpus chunk whose citation names one of these is
+# auto-recorded as archived-indexed rather than left pending -- matched
+# against source_citation's own leading show name (see citation_base() in
+# hermes-rag-ingest-podcasts.py), not source_corpus alone, since Tech Brew
+# Ride Home/TheVoid share the same corpus but are not trusted (TBRH in
+# particular is pure citation-list content -- see 1.2.0/1.3.0 -- trusting it
+# would auto-schedule hundreds of mainstream-outlet citations per episode).
+# Add a show here only on a direct operator instruction to trust it.
+TRUSTED_PODCAST_SHOWS = ("Security Now!", "Intelligent Machines", "This Week in Tech")
+
+# Corpora trusted in their entirety (1.7.0). `feeds`: every citation already
+# carries its own trust signal at ingestion -- hermes-feed-reader.py's
+# build_citation() tags every citation "confidence=high", and feeds.yaml's
+# own policy only ever lists first-party/official outlets (see that file's
+# header). `personal-kb`: direct operator instruction, made with the known
+# tradeoff that this corpus also holds a Firearms buyer's-guide PDF whose
+# own catalog entries are self-referential noise (same shape 1.5.0's
+# extractor fix targets) alongside the genuinely podcast-shaped AIInside
+# content -- trusted anyway rather than scoped to AIInside only. See this
+# version's own changelog entry for the full tradeoff as presented.
+TRUSTED_CORPORA = {"feeds", "personal-kb"}
+
+# (corpus, leading-citation-prefix) pairs trusted individually (1.7.0) --
+# generalizes TRUSTED_PODCAST_SHOWS to non-podcasts corpora, for a source
+# that needs trust scoped narrower than its whole corpus. Currently empty:
+# personal-kb/AIInside would have been the first entry here, but the
+# operator chose whole-corpus trust (TRUSTED_CORPORA) for personal-kb
+# instead, which supersedes it.
+TRUSTED_SOURCES = ()
 
 
 def extract_candidates(batch):
@@ -262,11 +311,17 @@ def extract_candidates(batch):
 
 def is_trusted_citation(corpus, citation):
     """True if a candidate extracted from this corpus/citation should skip
-    manual review and be auto-recorded as archived-indexed (1.6.0) -- a
-    podcasts-corpus citation whose leading show name is in
-    TRUSTED_PODCAST_SHOWS. Split out from cmd_scan()'s flush() so this
-    decision has its own test coverage independent of a live DB."""
-    return corpus == "podcasts" and citation.startswith(TRUSTED_PODCAST_SHOWS)
+    manual review and be auto-recorded as archived-indexed (1.6.0/1.7.0):
+    the whole corpus is trusted (TRUSTED_CORPORA), it's a podcasts-corpus
+    citation naming a show in TRUSTED_PODCAST_SHOWS, or it matches a
+    (corpus, prefix) pair in TRUSTED_SOURCES. Split out from cmd_scan()'s
+    flush() so this decision has its own test coverage independent of a
+    live DB."""
+    if corpus in TRUSTED_CORPORA:
+        return True
+    if corpus == "podcasts" and citation.startswith(TRUSTED_PODCAST_SHOWS):
+        return True
+    return any(corpus == c and citation.startswith(prefix) for c, prefix in TRUSTED_SOURCES)
 
 
 def cmd_scan(args):
@@ -344,16 +399,17 @@ def cmd_scan(args):
                 print(f"[dry-run] would record candidate: {c['title']} ({c['type']}) — {citation}")
                 seen_titles.add(key)
                 continue
-            # 1.6.0: a trusted-show citation skips manual review entirely --
-            # recorded already-decided (decided_at + notes set here, same
-            # columns decide_candidate() sets on a real Boss decision) rather
-            # than left pending, so maybe_send_digest()'s pending-only query
-            # never surfaces it and `list`/the portal show it as resolved.
+            # 1.6.0/1.7.0: a trusted corpus/show/source citation skips manual
+            # review entirely -- recorded already-decided (decided_at +
+            # notes set here, same columns decide_candidate() sets on a real
+            # Boss decision) rather than left pending, so
+            # maybe_send_digest()'s pending-only query never surfaces it and
+            # `list`/the portal show it as resolved.
             trusted = is_trusted_citation(corpus, citation)
             status = "archived-indexed" if trusted else "pending"
             decided_at = now if trusted else None
             notes = (
-                f"Auto-trusted 1.6.0: cited on target podcast ({citation.split('#')[0].strip()})."
+                f"Auto-trusted ({corpus}): {re.split(r' \(| — |#', citation, 1)[0].strip()}."
                 if trusted else None
             )
             conn.execute(
@@ -385,8 +441,9 @@ def cmd_scan(args):
     flush(batch)
 
     print(f"Scanned {len(rows)} chunk(s) (throttled to {THROTTLE_CHUNKS_PER_RUN}/run, newest first), "
-          f"{new_candidates} new candidate(s) recorded ({auto_trusted} auto-trusted from "
-          f"{', '.join(TRUSTED_PODCAST_SHOWS)}), {skipped_dupes} duplicate title(s) skipped.")
+          f"{new_candidates} new candidate(s) recorded ({auto_trusted} auto-trusted via "
+          f"TRUSTED_CORPORA/TRUSTED_PODCAST_SHOWS/TRUSTED_SOURCES), {skipped_dupes} duplicate "
+          f"title(s) skipped.")
     if failed_batches:
         print(f"WARNING: {failed_batches} batch(es) failed to reach the router this run — "
               f"those chunks were not marked scanned and remain eligible next run.",
