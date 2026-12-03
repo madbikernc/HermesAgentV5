@@ -1,5 +1,24 @@
 #!/usr/bin/env python3
-# Version: 1.5.0
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-03) — direct operator request, same backlog-review session as 1.5.0: candidates
+# extracted from a chunk whose podcasts-corpus citation names a show the Boss has indicated as a
+# trusted target (currently Security Now! and Intelligent Machines — TRUSTED_PODCAST_SHOWS) are now
+# recorded straight to `archived-indexed` instead of `pending`, skipping the manual decide step
+# entirely. Rationale: these are shows the Boss already listens to and already trusts every citation
+# from, unlike TBRH/This Week in Tech/TheVoid (still untouched, still manual) or any other corpus —
+# the two-gate review this tool exists for is for judging whether a reference is worth tracking at
+# all, and that judgment is already made the moment a trusted show is the one doing the citing.
+# Matched on source_citation's own leading show name, since citation_base() in
+# hermes-rag-ingest-podcasts.py always starts every podcasts-corpus citation with exactly one literal
+# show string ("Security Now!", "Intelligent Machines", "Tech Brew Ride Home", "This Week in Tech",
+# "TheVoid") — corpus alone can't distinguish shows. decided_at and a notes string are set at insert
+# time, same columns decide_candidate() sets on a manual decision, so these rows are indistinguishable
+# from a Boss "yes" in `list`/the portal. maybe_send_digest() only ever queries status='pending', so
+# auto-trusted candidates are correctly never emailed — there's nothing to decide on them. Per
+# decide_candidate()'s own standing note, `archived-indexed` only records the decision; no acquisition/
+# indexing tool exists yet for any resource type, auto-trusted or not — that remains separate, scoped
+# work, built once needed, not sped up or bypassed by this change.
 #
 # 1.5.0 (2026-12-03) — direct operator request, found reviewing the 9877-item pending backlog
 # (none decided since 2026-08-16): two noise patterns the extraction prompt never excluded, same
@@ -156,6 +175,15 @@ VALID_TYPES = {"book", "paper", "podcast", "article", "site", "other"}
 # rather than either flooding one run or processing oldest-first.
 THROTTLE_CHUNKS_PER_RUN = 10
 
+# Shows the Boss has indicated as trusted targets (1.6.0, 2026-12-03): a
+# candidate extracted from a podcasts-corpus chunk whose citation names one
+# of these is auto-recorded as archived-indexed rather than left pending --
+# matched against source_citation's own leading show name (see
+# citation_base() in hermes-rag-ingest-podcasts.py), not source_corpus alone,
+# since TBRH/This Week in Tech/TheVoid share the same corpus but are not
+# trusted. Add a show here only on a direct operator instruction to trust it.
+TRUSTED_PODCAST_SHOWS = ("Security Now!", "Intelligent Machines")
+
 
 def extract_candidates(batch):
     """batch: list of (chunk_id, corpus, citation, text). Returns a list of
@@ -232,6 +260,15 @@ def extract_candidates(batch):
     return out
 
 
+def is_trusted_citation(corpus, citation):
+    """True if a candidate extracted from this corpus/citation should skip
+    manual review and be auto-recorded as archived-indexed (1.6.0) -- a
+    podcasts-corpus citation whose leading show name is in
+    TRUSTED_PODCAST_SHOWS. Split out from cmd_scan()'s flush() so this
+    decision has its own test coverage independent of a live DB."""
+    return corpus == "podcasts" and citation.startswith(TRUSTED_PODCAST_SHOWS)
+
+
 def cmd_scan(args):
     conn = rag.connect_discovery()
     # This key now means "backlog floor" only -- the oldest chunk id this
@@ -278,13 +315,14 @@ def cmd_scan(args):
     }
 
     new_candidates = 0
+    auto_trusted = 0
     skipped_dupes = 0
     failed_batches = 0
     batch = []
     batch_chars = 0
 
     def flush(batch):
-        nonlocal new_candidates, skipped_dupes, failed_batches
+        nonlocal new_candidates, auto_trusted, skipped_dupes, failed_batches
         if not batch:
             return
         found = extract_candidates(batch)
@@ -306,11 +344,27 @@ def cmd_scan(args):
                 print(f"[dry-run] would record candidate: {c['title']} ({c['type']}) — {citation}")
                 seen_titles.add(key)
                 continue
+            # 1.6.0: a trusted-show citation skips manual review entirely --
+            # recorded already-decided (decided_at + notes set here, same
+            # columns decide_candidate() sets on a real Boss decision) rather
+            # than left pending, so maybe_send_digest()'s pending-only query
+            # never surfaces it and `list`/the portal show it as resolved.
+            trusted = is_trusted_citation(corpus, citation)
+            status = "archived-indexed" if trusted else "pending"
+            decided_at = now if trusted else None
+            notes = (
+                f"Auto-trusted 1.6.0: cited on target podcast ({citation.split('#')[0].strip()})."
+                if trusted else None
+            )
             conn.execute(
                 "INSERT INTO discovery_candidates (title, type, mention_text, source_corpus, "
-                "source_citation, chunk_id, status, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                (c["title"], c["type"], c["mention_text"], corpus, citation, chunk_id, "pending", now),
+                "source_citation, chunk_id, status, created_at, decided_at, notes) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (c["title"], c["type"], c["mention_text"], corpus, citation, chunk_id,
+                 status, now, decided_at, notes),
             )
+            if trusted:
+                auto_trusted += 1
             seen_titles.add(key)
             new_candidates += 1
         if not args.dry_run:
@@ -331,7 +385,8 @@ def cmd_scan(args):
     flush(batch)
 
     print(f"Scanned {len(rows)} chunk(s) (throttled to {THROTTLE_CHUNKS_PER_RUN}/run, newest first), "
-          f"{new_candidates} new candidate(s) recorded, {skipped_dupes} duplicate title(s) skipped.")
+          f"{new_candidates} new candidate(s) recorded ({auto_trusted} auto-trusted from "
+          f"{', '.join(TRUSTED_PODCAST_SHOWS)}), {skipped_dupes} duplicate title(s) skipped.")
     if failed_batches:
         print(f"WARNING: {failed_batches} batch(es) failed to reach the router this run — "
               f"those chunks were not marked scanned and remain eligible next run.",

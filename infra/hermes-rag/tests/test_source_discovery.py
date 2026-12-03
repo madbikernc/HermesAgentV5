@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
 #
-# Offline checks for hermes-rag-source-discovery.py 1.5.0. No network, no model, no service --
+# 1.1.0 (2026-12-03) — coverage for 1.6.0's is_trusted_citation(): the trusted-podcast auto-decide
+# logic is exercised directly (no DB/network needed, same reason it was split out of cmd_scan() in
+# the first place) rather than only through a doc comment, so a future edit can't silently narrow or
+# widen TRUSTED_PODCAST_SHOWS matching without a test noticing.
+#
+# 1.0.0 — Offline checks for hermes-rag-source-discovery.py 1.5.0. No network, no model, no service --
 # rag.router_chat is stubbed throughout, same "stub everything" rule hermes-guard's own test file
 # already follows. First coverage this file has ever had.
 #
@@ -93,6 +98,19 @@ def main():
     disc.rag.router_chat = boom
     check("an unreachable router returns None (distinct from [] -- chunks stay unscanned, not "
           "silently marked empty)", disc.extract_candidates(batch) is None)
+
+    print("\n[1.6.0: trusted-podcast citations are recognized for auto-decide]")
+    check("Security Now! citation in the podcasts corpus is trusted",
+          disc.is_trusted_citation("podcasts", "Security Now! #900 — Some Episode (2026-12-01)"))
+    check("Intelligent Machines citation in the podcasts corpus is trusted",
+          disc.is_trusted_citation("podcasts", "Intelligent Machines #42 — Some Episode"))
+    check("an untrusted show (TBRH) in the podcasts corpus is not trusted",
+          not disc.is_trusted_citation("podcasts", "Tech Brew Ride Home (2026-12-01)"))
+    check("a trusted show's name is not enough outside the podcasts corpus",
+          not disc.is_trusted_citation("feeds", "Security Now! #900 — Some Episode"))
+    check("a citation merely mentioning a trusted show's name mid-string does not match "
+          "(startswith, not a substring search)",
+          not disc.is_trusted_citation("podcasts", "A recap of Security Now! #900"))
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")
     if FAILURES:
