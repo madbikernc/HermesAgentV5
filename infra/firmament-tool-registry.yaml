@@ -12,12 +12,11 @@
 # Format:   name | kind | allowed_callers (comma-separated) | destination
 #
 #   name             Human-readable identity of the tool/action.
-#   kind             external-endpoint is the only kind Tier A (check_destination()) consults
-#                    today. topic | game-verb | future-function-call are reserved for Tier B
-#                    (design doc §7, not built yet — see hermes_egress_guard.py's own module
-#                    docstring) and are not populated here; VALID_TARGETS (hermes-dispatch.py)
-#                    and SKILL_ACTION_VERBS (Minecraft skills.js) remain their own source of
-#                    truth for those until Tier B actually needs a mirrored copy here.
+#   kind             external-endpoint is the kind Tier A (check_destination()) consults.
+#                    future-function-call is Tier B's (check_tool_call()/is_registered_function())
+#                    own kind — see the dedicated section below. topic | game-verb remain reserved
+#                    and unpopulated; VALID_TARGETS (hermes-dispatch.py) and SKILL_ACTION_VERBS
+#                    (Minecraft skills.js) stay their own source of truth for those.
 #   allowed_callers  Script basename(s) permitted to reach this destination. An entry does not
 #                    grant access to a sibling script that happens to share the same destination
 #                    (design doc §5's own point: web-search-fallback grants hermes-websearch.py
@@ -46,3 +45,21 @@ llamacpp-upstream-arch-diff | external-endpoint | hermes-model-watch.py | raw.gi
 llamacpp-pr-search | external-endpoint | hermes-model-watch.py | api.github.com
 linodemercury-remote | external-endpoint | hermes-linodemercury-watch.py | linodemercury
 email-alert-relay | external-endpoint | hermes_alert_common.py,hermes-model-scan.py,hermes-model-watch.py,hermes-linodemercury-watch.py | mail.hover.com
+
+# ── Tier B: published function/tool calls (check_tool_call()/is_registered_function()) ─────────
+# A row here only answers "is this tool name even published" — is_registered_function() checks
+# `name` alone, regardless of this row's own allowed_callers/destination. Direct operator
+# decision, 2026-12-02: register `terminal` so pmoney's own independent Hermes-Agent session
+# (separate from Sintra/Amy, its own gateway instance/profile — see
+# LESSONS_LEARNED.md's gateway/service-account-mismatch history) can use its built-in terminal
+# tool through the shared hermes-router.py instead of being denied outright. Known, accepted
+# limitation, stated plainly rather than assumed covered: this does not scope by caller/session
+# identity — any traffic through hermes-router.py that invokes a tool literally named `terminal`
+# passes this name check, not just this one session's. What still protects against exfiltration
+# via this tool: check_tool_call() separately runs check_destination() on any host/URL-shaped
+# string found inside the command's own arguments, which still denies unless that exact host has
+# its own Tier A row with `terminal` in its allowed_callers — this row grants no destination of
+# its own, only the tool-name check. `destination` below is a sentinel, not a real host (no dot,
+# so _looks_like_host_or_url() never extracts it from a real argument and it can't collide with a
+# real Tier A row's key).
+terminal | future-function-call | terminal | no-fixed-destination
