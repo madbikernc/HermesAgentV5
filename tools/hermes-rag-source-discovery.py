@@ -1,5 +1,30 @@
 #!/usr/bin/env python3
-# Version: 1.4.1
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-03) — direct operator request, found reviewing the 9877-item pending backlog
+# (none decided since 2026-08-16): two noise patterns the extraction prompt never excluded, same
+# class of problem 1.2.0's title-dedup and 1.3.0's throttle already fixed for TBRH's citation-list
+# volume, but structurally different and not caught by either.
+#   (1) Self-referential extraction: a feed/podcast chunk that IS itself an announcement for some
+#       paper/article/release got that same paper/article/release re-extracted as "a resource this
+#       chunk mentions" -- e.g. an arXiv announcement chunk for "Improved Wire Lower Bounds for..."
+#       produces a candidate titled exactly that, or quoting its own arXiv id. Confirmed live:
+#       nearly every `feeds`-corpus `paper`/`book` sample pulled during this review was the chunk's
+#       own subject, not something distinct embedded inside it.
+#   (2) Fleet-internal names: an `ops`-corpus node-health report narrates this fleet's own
+#       hostnames, hardware models, systemd unit/timer names, file paths, IPs, and NIC/port names
+#       ("HomeD13", "DGX Spark GB10", "hermes-canary-health.timer", "1.1.1.1", "enp1s0f1np1") --
+#       all "explicit, identifiable" per the prompt's own criterion, so the extractor was right to
+#       catch them by the letter of its instructions; the instructions just never excluded the
+#       system being monitored from counting as an external resource to learn more about. Measured
+#       live: 120 of 134 pending `ops`-corpus candidates were exactly this, the other 14 genuine
+#       external news mentions embedded in the same reports (e.g. "Dario Amodei's blog").
+# Both are now excluded explicitly in extract_candidates()'s own system prompt rather than patched
+# per-corpus after the fact -- general fixes, not a feeds-only or ops-only hack, since nothing rules
+# out the same two patterns recurring in fleet-docs/personal-kb/minecraft content later. Existing
+# behavior (JSON parsing/validation, title dedup, passage_index bounds) is unchanged; this is a
+# prompt-only change plus the new infra/hermes-rag/tests/test_source_discovery.py this version
+# ships with (no prior test coverage existed for this file at all).
 #
 # 1.4.1 (2026-08-30) — HermesAgentV5 consolidation: REPO_DIR default and the
 # systemd-install usage example repointed from HermesAgentV4 to HermesAgentV5.
@@ -150,7 +175,17 @@ def extract_candidates(batch):
         '{"title": "...", "type": "book|paper|podcast|article|site|other", '
         '"mention_text": "<=200 char quote of the actual mention", "passage_index": <int>}. '
         "Only include things explicitly named as a real, identifiable title or work — "
-        "never a vague topic reference. Return [] if nothing qualifies."
+        "never a vague topic reference."
+        " Never include a passage's OWN subject: if the passage itself IS an announcement, "
+        "review, or report about some paper/article/book/release, that paper/article/book/release "
+        "is not something the passage 'mentions' — only list something ELSE distinct, named inside "
+        "it. A passage whose entire content is about one thing has nothing to extract."
+        " Never include this fleet's own infrastructure: hostnames, hardware models, systemd "
+        "service/timer names, internal file paths, IP addresses, network interface names, or this "
+        "project's own personas/services (Hermes, Sintra, Amy, Spark, HomeD13, and the like) when "
+        "a passage is reporting on this fleet's own status or inventory — that is the system being "
+        "described, not an external resource to learn more about."
+        " Return [] if nothing qualifies."
     )
     user = (
         "Below, between <DATA> tags, are numbered passages from indexed fleet content "
