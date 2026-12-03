@@ -49,17 +49,28 @@ email-alert-relay | external-endpoint | hermes_alert_common.py,hermes-model-scan
 # ── Tier B: published function/tool calls (check_tool_call()/is_registered_function()) ─────────
 # A row here only answers "is this tool name even published" — is_registered_function() checks
 # `name` alone, regardless of this row's own allowed_callers/destination. Direct operator
-# decision, 2026-12-02: register `terminal` so pmoney's own independent Hermes-Agent session
-# (separate from Sintra/Amy, its own gateway instance/profile — see
-# LESSONS_LEARNED.md's gateway/service-account-mismatch history) can use its built-in terminal
-# tool through the shared hermes-router.py instead of being denied outright. Known, accepted
-# limitation, stated plainly rather than assumed covered: this does not scope by caller/session
-# identity — any traffic through hermes-router.py that invokes a tool literally named `terminal`
-# passes this name check, not just this one session's. What still protects against exfiltration
-# via this tool: check_tool_call() separately runs check_destination() on any host/URL-shaped
-# string found inside the command's own arguments, which still denies unless that exact host has
-# its own Tier A row with `terminal` in its allowed_callers — this row grants no destination of
-# its own, only the tool-name check. `destination` below is a sentinel, not a real host (no dot,
-# so _looks_like_host_or_url() never extracts it from a real argument and it can't collide with a
-# real Tier A row's key).
+# decision, 2026-12-02: register pmoney's own independent Hermes-Agent session's full currently-
+# enabled tool surface (separate from Sintra/Amy, its own gateway instance/profile — see
+# LESSONS_LEARNED.md's gateway/service-account-mismatch history), rather than deny each one as it
+# turns up in real use. `terminal` was registered first, individually; `tool_search` (the
+# client's own core tool-discovery bridge, not a disableable toolset) and the rest of this
+# session's enabled toolsets (`terminal`, `file`, `connections`, `web`) were added together in
+# the same follow-up decision once denying them one at a time became its own friction. Known,
+# accepted limitation, stated plainly rather than assumed covered: none of this scopes by
+# caller/session identity — any traffic through hermes-router.py that invokes a tool literally
+# named one of these passes this name check, not just this one session's. What still protects
+# against exfiltration via any of them: check_tool_call() separately runs check_destination() on
+# any host/URL-shaped string found inside the call's own arguments, which still denies unless
+# that exact host has its own Tier A row naming the tool in its allowed_callers — these rows grant
+# no destination of their own, only the tool-name check. Each `destination` below is a sentinel,
+# not a real host (no dot, so _looks_like_host_or_url() never extracts it from a real argument),
+# and each is unique so no two rows collide on their dict key.
 terminal | future-function-call | terminal | no-fixed-destination
+tool_search | future-function-call | tool_search | no-fixed-destination-tool-search
+process_manage | future-function-call | process_manage | no-fixed-destination-process-manage
+read_file | future-function-call | read_file | no-fixed-destination-read-file
+write_file | future-function-call | write_file | no-fixed-destination-write-file
+patch | future-function-call | patch | no-fixed-destination-patch
+search_files | future-function-call | search_files | no-fixed-destination-search-files
+manage_connections | future-function-call | manage_connections | no-fixed-destination-manage-connections
+web_extract | future-function-call | web_extract | no-fixed-destination-web-extract
