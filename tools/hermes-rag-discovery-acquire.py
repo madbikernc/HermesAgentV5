@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.0.1
+#
+# 1.0.1 (2026-12-03) — direct operator request, found live on this version's own first real run:
+# _TextExtractor now also skips <nav>/<aside> (see its own docstring for why and for the
+# deliberate class/id-heuristic scope limit) -- a real acquired Wikipedia page's first two
+# chunks were its sidebar menu and interlanguage-link panel, not article text.
 #
 # 1.0.0 (2026-12-03) — S48: the first real acquisition tool for discovery_candidates.
 # hermes-rag-source-discovery.py only ever recorded a decision (archived/archived-indexed/
@@ -148,13 +153,25 @@ def extract_url_from_citation(source_citation):
 
 
 class _TextExtractor(HTMLParser):
-    """Visible-text extraction, skipping script/style/head/noscript -- modeled on (not imported
-    from) hermes-podcast-retriever.py's own _TextExtractor; one prior caller in a hyphenated
-    file doesn't justify forcing a cross-file import. Deliberately joined on blank lines, not
-    single newlines, as a `html_to_text()` -- chunk_for_insert() below needs real paragraph
-    boundaries to split on (rag.group_blocks() expects `text.split("\\n\\n")`)."""
+    """Visible-text extraction, skipping script/style/head/noscript/nav/aside -- modeled on (not
+    imported from) hermes-podcast-retriever.py's own _TextExtractor; one prior caller in a
+    hyphenated file doesn't justify forcing a cross-file import. Deliberately joined on blank
+    lines, not single newlines, as a `html_to_text()` -- chunk_for_insert() below needs real
+    paragraph boundaries to split on (rag.group_blocks() expects `text.split("\\n\\n")`).
 
-    _SKIP = {"script", "style", "head", "noscript"}
+    nav/aside added live (found acquiring a real Wikipedia page, S48's first real run):
+    MediaWiki's current skin wraps its sidebar/main-menu and interlanguage-link panels in
+    `<nav>`, and without this, those became the article's own first two chunks -- a page full of
+    language names ("ភាសាខ្មែរ\\n\\n한국어\\n\\n...") ranked and retrieved exactly like real
+    article text. Deliberately just these two semantic HTML5 landmark tags, not a broader class/
+    id-name heuristic (e.g. a div matching "sidebar"/"menu") -- that would need a skip *stack*,
+    not this flat counter, since a class/id match can start on an arbitrary tag that nests
+    arbitrary unrelated children, and a stack is meaningfully more fragile against the
+    malformed-but-common real-world HTML this extractor has no DOM to validate against. Known,
+    stated limitation: a site that puts chrome in a plain `<div class="sidebar">` rather than a
+    semantic `<nav>`/`<aside>` still leaks through this -- not assumed covered."""
+
+    _SKIP = {"script", "style", "head", "noscript", "nav", "aside"}
 
     def __init__(self):
         super().__init__()

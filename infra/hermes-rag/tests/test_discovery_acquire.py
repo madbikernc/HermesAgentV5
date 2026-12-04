@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
 #
-# 1.0.0 (2026-12-03) — S48: first offline coverage for hermes-rag-discovery-acquire.py (1.0.0).
+# 1.1.0 (2026-12-03) — coverage for 1.0.1's nav/aside skip: a real page shape (sidebar nav +
+# aside + real article text) extracts only the article text.
+#
+# 1.0.0 — S48: first offline coverage for hermes-rag-discovery-acquire.py (1.0.0).
 # No network, no model, no service, no sqlite-vec extension -- every DB fixture is a plain
 # in-memory sqlite3 connection built from hermes_rag_common's own schema text, with vec_chunks
 # substituted as a plain BLOB-column table instead of a real vec0 virtual table (a deliberate
@@ -134,6 +137,21 @@ def main():
         _, _, note = acq.fetch_and_extract("https://example.com/page", ctype)
         check(f"type={ctype}: about-page note is {'set' if expect_note else 'absent'}",
               (note is not None) == expect_note, note)
+
+    print("\n[1.0.1: html_to_text() skips nav/aside chrome]")
+    page = (
+        "<html><body>"
+        "<nav id='mw-panel'>Main menu\n\nContents\n\nCurrent events</nav>"
+        "<aside class='vector-menu'>ភាសាខ្មែរ\n\n한국어\n\nKurdî</aside>"
+        "<p>Reuters is one of the largest news agencies in the world.</p>"
+        "<p>It employs around 2,500 journalists.</p>"
+        "</body></html>"
+    )
+    text = acq.html_to_text(page)
+    check("nav content is excluded", "Main menu" not in text, text)
+    check("aside content is excluded", "한국어" not in text, text)
+    check("real article paragraphs are kept",
+          "largest news agencies" in text and "2,500 journalists" in text, text)
 
     print("\n[Tavily-budget throttling -- never counted as a failed attempt]")
     acq.tavily_resolve = lambda title, ctype, key: "https://example.com/found"
