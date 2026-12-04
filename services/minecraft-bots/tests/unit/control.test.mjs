@@ -1,4 +1,11 @@
-// Version: 1.4.2
+// Version: 1.4.3
+// 1.4.3 (2026-12-04, fleet health check): two new checks for index.js's 4.17.0/4.18.0 fixes --
+// the new "health" listener that diffs bot.health to populate lastDamageTaken/lastDamageTime
+// (mineflayer never sets these itself, confirmed from 93/93 real deaths logging the death
+// handler's own "?" fallback), and truncateResult() capping any command result before it's
+// logged or replayed into history (one !searchWiki result had dumped several thousand characters
+// of unbounded text into both).
+//
 // 1.4.2 (2026-12-02, fleet health check): new check for index.js's NON_PLAYER_SPEAKERS fix --
 // handleChatMessage() had no filter for "Rcon"/"Server" chat echoes (every RCON-issued command
 // reflects into chat from these speakers) or the live-test bots, confirmed live from dozens of
@@ -513,6 +520,30 @@ await check('Direct finding 2026-12-02 (dozens of real "chat-issued command resu
   const callRoleAt = body.indexOf('callRole(');
   assert(nonPlayerAt >= 0, 'handleChatMessage must check NON_PLAYER_SPEAKERS');
   assert(nonPlayerAt < callRoleAt, 'the check must happen before the model is ever called -- an Rcon echo must cost nothing, not just be ignored after the fact');
+});
+
+await check('Direct finding 2026-12-04 (93/93 real deaths on the freshly reinitialized world logged "last damage ? taken ?ms before death"): a "health" listener now diffs bot.health to populate lastDamageTaken/lastDamageTime, since mineflayer never sets them itself', () => {
+  const bot = makeBot();
+  bot.health = 20;
+  const c = vm.createContext({ bot, Date });
+  vm.runInContext(between(index, '// --- Damage tracking', '// --- Death / respawn / disconnect'), c);
+  bot.health = 14;
+  bot.emit('health');
+  assert.equal(bot.lastDamageTaken, 6, 'should record the exact health drop');
+  assert(Date.now() - bot.lastDamageTime < 1000, 'should timestamp the hit');
+  const firstHitAt = bot.lastDamageTime;
+  bot.health = 20; // healed back up -- not damage
+  bot.emit('health');
+  assert.equal(bot.lastDamageTaken, 6, 'healing must not overwrite the last real damage amount');
+  assert.equal(bot.lastDamageTime, firstHitAt, 'healing must not refresh the last-damage timestamp either');
+});
+
+await check('Direct finding 2026-12-04 (one !searchWiki result logged and replayed into history as several thousand characters of unbounded text): truncateResult() caps any command result before either use', () => {
+  const c = vm.createContext({});
+  vm.runInContext(between(index, 'export const MAX_COMMAND_RESULT_LEN', '// "The Boss" is a role'), c);
+  assert.equal(c.truncateResult('short'), 'short', 'well under the cap is untouched');
+  const truncated = c.truncateResult('x'.repeat(1500));
+  assert.equal(truncated, 'x'.repeat(1000) + '...[truncated]', 'cut at the cap with a visible marker, not silently');
 });
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) console.log(`${passedCount()} unit checks passed.`);

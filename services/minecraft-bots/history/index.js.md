@@ -1,6 +1,6 @@
 # index.js change history
 
-**Version:** 1.10.0
+**Version:** 1.12.0
 
 The change history of `services/minecraft-bots/index.js`, newest first. Until 2026-11-13 it was the
 comment block at the top of `index.js` itself (149k characters, more than the self-repair pipeline's
@@ -9,6 +9,57 @@ into subject modules (`index.js` 3.0.0, direct operator request). `index.js` kee
 line; each new version's entry goes at the top of the list below.
 
 ## Versions
+
+### 4.18.0 (2026-12-04)
+
+Direct operator instruction to dig into findings from a behavioral check of Babs/Amy on the
+freshly reinitialized world (MINECRAFT_BOTS_RESTART_PLAN.md Phase 54): one `!searchWiki` result
+(a Furnace lookup) was logged and replayed into `conversationHistory` as several thousand
+characters of near-boilerplate text, verbatim and unbounded. The only existing length guard
+anywhere in this file, `MAX_CHAT_LEN`, only ever bounded the copy spoken/sent in-game
+(`result.slice(0, MAX_CHAT_LEN)`) -- the raw, full `result` was always logged and pushed into
+history unbounded, at both command-result call sites (`decisionTick()`'s goal-step command, and
+`handleChatMessage()`'s chat-issued command). Not specific to `!searchWiki` -- any command whose
+legitimate output happens to be large would hit the same gap, bloating the journal and the next
+decision tick's own prompt.
+
+Fixed with a single chokepoint rather than two separate guards: new `MAX_COMMAND_RESULT_LEN`
+(1000) and `truncateResult(text)` (appends `"...[truncated]"` when cut), applied once to `result`
+immediately after each `executeCommand()` call returns, before either the `console.log` or the
+`pushHistory()` that follows it. `commands.js`'s own `!searchWiki` 4000-char cap is left as-is --
+lower-priority, not the root cause.
+
+New `tests/unit/control.test.mjs` check (executes `truncateResult()` directly via a `vm` slice,
+confirming both the untouched-under-cap case and the exact truncated-with-marker shape).
+
+### 4.17.0 (2026-12-04)
+
+Same operator instruction as 4.18.0 above, a separate finding from the same behavioral check:
+93 real deaths across Babs/Amy in 4.5h on the freshly reinitialized world, every single one
+logging the death handler's own `"last damage ? taken ?ms before death"` fallback -- the literal
+`?` placeholders, 93/93, no exceptions. Root-caused to a wrong assumption baked into the 4.5.0
+diagnosability fix (2026-11-28): `bot.lastDamageTaken`/`bot.lastDamageTime` were believed to be
+mineflayer's own fields, but mineflayer's health plugin only ever tracks
+`bot.health`/`food`/`foodSaturation` and emits `"health"`/`"death"` (confirmed directly from
+mineflayer's own `lib/plugins/health.js`) -- and this project's own code never wrote either field
+anywhere either. Both reads of them -- the death log here, and `modes.js`'s `self_preservation`
+critical-damage branch -- always saw `undefined`, so that branch's
+`Date.now() - bot.lastDamageTime < 3000` always evaluated `NaN < 3000` == `false`: the "flee when
+critically hurt" safeguard could never fire, structurally, since the day it was written. Not a
+Nov-27-rewrite regression -- grepped `services/minecraft-bots-archive-11-2026/` too, zero matches
+either; this never existed anywhere in the project.
+
+Fixed with a new `bot.on("health", ...)` listener, registered right before the death/respawn
+section: mineflayer emits `"health"` on every `update_health` packet, including the one that
+precedes `"death"`, so diffing the new value against the previous one and recording the drop (not
+the rise -- healing must never overwrite the last real hit) keeps both fields populated for real
+by the time the death handler reads them. The death handler's own inline comment (previously
+asserting these were mineflayer's own fields) is corrected in place; the 4.5.0 changelog entry
+below is left as historical record, not rewritten.
+
+New `tests/unit/control.test.mjs` check: runs the real listener via a `vm` slice against a
+`makeBot()`-style `EventEmitter`, confirms a health drop records the exact amount and a fresh
+timestamp, and confirms a subsequent heal does NOT overwrite either.
 
 ### 4.16.0 (2026-12-02)
 
@@ -2036,3 +2087,5 @@ efficiency principle (§5): don't spend a model call faster than the previous on
 | 1.2.0 | 2026-11-27 | Added index.js's 3.2.0 entry (MC_DEBUG_PHYSICS diagnostic). |
 | 1.3.0 | 2026-11-27 | Added index.js's 4.0.0 entry: full rewrite onto the Mindcraft-ported skill/command/mode layer, MINECRAFT_BOTS_RESTART_PLAN.md Phase 5. |
 | 1.4.0 | 2026-11-27 | Added index.js's 4.1.0 entry: command-result feedback loop fix, found during live verification. |
+| 1.11.0 | 2026-12-04 | Added index.js's 4.17.0 entry: the "health" listener fix for the dead lastDamageTaken/lastDamageTime fields and the self_preservation flee check they gate. |
+| 1.12.0 | 2026-12-04 | Added index.js's 4.18.0 entry: MAX_COMMAND_RESULT_LEN/truncateResult() fix for unbounded command results in logs/history. |

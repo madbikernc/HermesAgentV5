@@ -1,4 +1,17 @@
-// Version: 1.12.3
+// Version: 1.12.4
+//
+// 1.12.4 (2026-12-04, fleet health check): craftRecipe/smeltItem/viewChest each discarded the
+// result of their own pre-interact navigation call (goToNearestBlock/goToPosition) and fell
+// through to bot.craft()/bot.openFurnace()/bot.openContainer() regardless -- confirmed live, 31
+// "Event windowOpen did not fire within timeout of 20000ms" failures in 4.5h on the freshly
+// reinitialized world's harder, unexplored terrain (25 craftRecipe, 2 smeltItem, 2 upgradeToIron
+// (downstream of smeltItem), 1 viewChest), each one a 20s mineflayer library timeout instead of
+// goToPosition's own fast, clear "Unable to reach X" failure. goToNearestBlock itself had the
+// same bug one layer down -- always `return true` regardless of its own goToPosition call's real
+// result, so even a caller that DID check it would never have seen the failure. All four now
+// check and bail with a clear log on a failed approach, before ever attempting the interact
+// (smeltItem bails before bot.modes.pause("unstuck") specifically, so a failed approach never
+// leaves that mode paused with nothing left to resume it).
 //
 // 1.12.3 (2026-12-02, fleet health check): placeBed's own "nearest free space happens to be
 // right where she's standing, so step 3 blocks away and retry once" workaround only fixed a
@@ -417,7 +430,13 @@ export async function craftRecipe(bot, itemName, num = 1, _chainDepth = 0) {
   }
 
   if (craftingTable && bot.entity.position.distanceTo(craftingTable.position) > 4) {
-    await goToNearestBlock(bot, "crafting_table", 4, craftingTableRange);
+    // Direct finding, 2026-12-04: this call's result was discarded -- a failed approach (common
+    // on the freshly reinitialized world's unexplored terrain) fell straight through to bot.craft(),
+    // which hangs the full 20s mineflayer windowOpen timeout instead of failing fast.
+    if (!(await goToNearestBlock(bot, "crafting_table", 4, craftingTableRange))) {
+      log(bot, `Could not reach the crafting table.`);
+      return false;
+    }
   }
 
   const recipe = recipes[0];
@@ -483,7 +502,14 @@ export async function smeltItem(bot, itemName, num = 1) {
     return false;
   }
   if (bot.entity.position.distanceTo(furnaceBlock.position) > 4) {
-    await goToNearestBlock(bot, "furnace", 4, furnaceRange);
+    // Direct finding, 2026-12-04: same discarded-result gap as craftRecipe's crafting-table
+    // approach -- a failed approach fell through to bot.openFurnace(), hanging the full 20s
+    // mineflayer windowOpen timeout instead of failing fast. Bail out before pausing "unstuck",
+    // so a failed approach never leaves that mode paused with nothing to resume it.
+    if (!(await goToNearestBlock(bot, "furnace", 4, furnaceRange))) {
+      log(bot, `Could not reach the furnace.`);
+      return false;
+    }
   }
   bot.modes.pause("unstuck");
   await bot.lookAt(furnaceBlock.position);
@@ -1195,7 +1221,13 @@ export async function viewChest(bot) {
     log(bot, `Could not find a chest nearby.`);
     return false;
   }
-  await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2);
+  // Direct finding, 2026-12-04: this call's result was discarded -- a failed approach fell
+  // straight through to bot.openContainer(), hanging the full 20s mineflayer windowOpen timeout
+  // instead of failing fast.
+  if (!(await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2))) {
+    log(bot, `Could not reach the chest at ${chest.position}.`);
+    return false;
+  }
   const chestContainer = await bot.openContainer(chest);
   const items = chestContainer.containerItems();
   if (items.length === 0) {
@@ -1521,8 +1553,12 @@ export async function goToNearestBlock(bot, blockType, min_distance = 2, range =
     return false;
   }
   log(bot, `Found ${blockType} at ${block.position}. Navigating...`);
-  await goToPosition(bot, block.position.x, block.position.y, block.position.z, min_distance);
-  return true;
+  // Direct finding, 2026-12-04: this always returned true regardless of whether goToPosition
+  // actually got there -- confirmed live, a container/table/furnace caller that interacts right
+  // after this call with no reachability check of its own (craftRecipe/smeltItem/viewChest) would
+  // then hang the full 20s mineflayer windowOpen timeout on fresh, harder terrain instead of
+  // failing fast with a clear reason. Propagate the real result.
+  return await goToPosition(bot, block.position.x, block.position.y, block.position.z, min_distance);
 }
 
 export async function goToNearestEntity(bot, entityType, min_distance = 2, range = 64) {

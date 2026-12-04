@@ -1,4 +1,11 @@
-// Version: 1.0.0
+// Version: 1.0.1
+//
+// 1.0.1 (2026-12-04, fleet health check): both executeCommand call-site regexes required an exact
+// trailing "});" -- index.js 4.18.0 now wraps both calls in truncateResult(...), changing the
+// trailing parens to "}));". Widened to "\}\)+;" (one closing brace, one or more closing parens,
+// then the semicolon) so the check still targets the real call sites instead of breaking on an
+// unrelated, legitimate wrapping change; the preemptEqual presence/absence assertions themselves
+// are unchanged.
 //
 // New (2026-11-28, direct request -- "they still claim things that are not possible, as they are
 // not moving in world"): regression for commands.js 1.2.0's new cancelOnly flag and index.js
@@ -74,13 +81,13 @@ test('an ordinary action command (not cancelOnly) is still refused while somethi
 test('index.js: the chat-issued DIRECT_COMMAND call passes preemptEqual, decisionTick\'s own GOAL_STEP call does not', async () => {
   const src = (await readFile(new URL('../../index.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
 
-  const chatSite = src.match(/executeCommand\(bot, reply, \{[^}]*OWNERS\.DIRECT_COMMAND[^}]*\}\);/);
+  const chatSite = src.match(/executeCommand\(bot, reply, \{[^}]*OWNERS\.DIRECT_COMMAND[^}]*\}\)+;/);
   assert(chatSite, 'expected to find handleChatMessage\'s own DIRECT_COMMAND-tier executeCommand call');
   assert.match(chatSite[0], /preemptEqual:\s*true/,
     'a live player\'s new command must be able to replace an older one at the same tier -- otherwise ' +
     'a bot wedged on an endless skill (e.g. !followPlayer) can only ever be freed by the literal word "!stop"');
 
-  const goalStepSite = src.match(/executeCommand\(bot, reply, \{[^}]*OWNERS\.GOAL_STEP[^}]*\}\);/);
+  const goalStepSite = src.match(/executeCommand\(bot, reply, \{[^}]*OWNERS\.GOAL_STEP[^}]*\}\)+;/);
   assert(goalStepSite, 'expected to find decisionTick\'s own GOAL_STEP-tier executeCommand call');
   assert.doesNotMatch(goalStepSite[0], /preemptEqual/,
     'GOAL_STEP must never self-preempt -- a live player command waiting out a GOAL_STEP action must ' +

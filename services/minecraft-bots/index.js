@@ -1,4 +1,17 @@
-// Version: 4.16.0
+// Version: 4.18.0
+//
+// 4.18.0 (2026-12-04, fleet health check): command results fed into chat/history/logs were never
+// length-bounded -- one !searchWiki result logged and replayed several thousand characters of raw
+// text verbatim. New MAX_COMMAND_RESULT_LEN/truncateResult() caps every command result at both
+// call sites before it's logged or pushed into conversationHistory. Full changelog continues in
+// history/index.js.md; see that file for 4.18.0's own entry.
+//
+// 4.17.0 (2026-12-04, fleet health check): bot.lastDamageTaken/lastDamageTime were wrongly assumed
+// to be mineflayer's own fields (see the 4.5.0 entry below) -- they were never set anywhere, by
+// mineflayer or this project, so the death log's "?" placeholders and modes.js's self_preservation
+// critical-damage flee check were both structurally dead on every one of 93 real deaths in 4.5h on
+// the freshly reinitialized world. New "health" listener diffs bot.health to populate both fields
+// for real. Full changelog continues in history/index.js.md; see that file for 4.17.0's own entry.
 //
 // 4.16.0 (2026-12-02, fleet health check): handleChatMessage() now ignores "Rcon"/"Server" chat
 // echoes and the live-test bots (new NON_PLAYER_SPEAKERS) before any model call -- a real,
@@ -248,6 +261,16 @@ export const USERNAME = process.env.MC_BOT_USERNAME || "Babs_Miner";
 installFatalHandlers(USERNAME); // faults.js: log an uncaught error with where it came from, then exit
 export const PERSONA_NAME = process.env.MC_BOT_PERSONA || USERNAME.toLowerCase();
 export const MAX_CHAT_LEN = 200;
+// Direct finding, 2026-12-04: no command result was ever length-bounded before being logged or
+// replayed into conversationHistory -- only the spoken/sent copy was capped (MAX_CHAT_LEN above).
+// A !searchWiki result (commands.js's own 4000-char cap) logged and fed back several thousand
+// characters of near-boilerplate text verbatim, bloating the journal and the next decision tick's
+// own prompt. truncateResult() is the one chokepoint both command-result call sites funnel
+// through below, same pattern world.js's getNearestBlocksWhere() already uses for chest/ore scans.
+export const MAX_COMMAND_RESULT_LEN = 1000;
+export function truncateResult(text) {
+  return text.length > MAX_COMMAND_RESULT_LEN ? text.slice(0, MAX_COMMAND_RESULT_LEN) + "...[truncated]" : text;
+}
 
 // "The Boss" is a role a persona file can reference without the persona file itself needing to
 // know a real username -- identity resolution belongs to the orchestrator, not the persona.
@@ -602,7 +625,7 @@ async function decisionTick() {
     }
     const beforeInventory = describeInventory();
     bot.output = "";
-    const result = await executeCommand(bot, reply, { tier: OWNERS.GOAL_STEP });
+    const result = truncateResult(await executeCommand(bot, reply, { tier: OWNERS.GOAL_STEP }));
     console.log(`[${USERNAME}] goal-step command result: ${result}`);
     // 4.11.0: the narration above was spoken BEFORE this ran -- it's a claim of intent, not a
     // report. Speak the real outcome too, so chat never shows only the claim when the two disagree.
@@ -693,7 +716,7 @@ async function handleChatMessage(speaker, message, { send }) {
     // but no real caller ever actually passed it, confirmed live on spark/Babs (2026-11-28): stuck
     // behind her own earlier !followPlayer, every later chat command (including !stop, fixed
     // separately in commands.js 1.2.0) waited out the full timeout and was refused.
-    const result = await executeCommand(bot, reply, { tier: OWNERS.DIRECT_COMMAND, preemptEqual: true });
+    const result = truncateResult(await executeCommand(bot, reply, { tier: OWNERS.DIRECT_COMMAND, preemptEqual: true }));
     // Direct finding, 2026-11-27 (diagnosability audit): this line never named who issued the
     // command -- couldn't tell from the journal alone whether it came from the Mayor, a random
     // player, or a verified bot.
@@ -736,16 +759,40 @@ if (MATRIX_ACCESS_TOKEN) {
   console.log(`[${USERNAME}] MATRIX_ACCESS_TOKEN not set -- Matrix room disabled`);
 }
 
+// --- Damage tracking (feeds self_preservation's critical-damage check in modes.js, and the death
+// log below) -----------------------------------------------------------------------------------
+// Direct finding, 2026-12-04: bot.lastDamageTaken/lastDamageTime were assumed to be mineflayer's
+// own fields (see the 4.5.0 changelog entry above) -- they are not. mineflayer's health plugin only
+// tracks bot.health/food/foodSaturation and emits "health"/"death" (confirmed from mineflayer's own
+// lib/plugins/health.js); nothing in this project ever wrote these two fields either (zero
+// assignments anywhere in services/minecraft-bots/ before this fix), so every read of them --
+// here and modes.js's self_preservation critical-damage branch -- always saw undefined, and that
+// branch's `Date.now() - bot.lastDamageTime < 3000` was always `NaN < 3000` == false: the "flee
+// when critically hurt" safeguard could never fire. Confirmed from 93 real deaths in 4.5h on the
+// freshly reinitialized world, every single one logging the death handler's own "?" fallback below.
+// mineflayer emits "health" on every update_health packet, including the one that precedes
+// "death", so diffing bot.health here keeps both fields populated by the time the death handler
+// reads them.
+let _lastHealth = bot.health;
+bot.on("health", () => {
+  if (typeof bot.health === "number" && typeof _lastHealth === "number" && bot.health < _lastHealth) {
+    bot.lastDamageTaken = _lastHealth - bot.health;
+    bot.lastDamageTime = Date.now();
+  }
+  _lastHealth = bot.health;
+});
+
 // --- Death / respawn / disconnect ---------------------------------------------------------------
 let hasSpawnedOnce = false;
 
 bot.on("death", () => {
   // Direct finding, 2026-11-28 (diagnosability follow-up): "died" alone carried no context --
   // not even the one thing an operator reading the journal would want first, what actually
-  // killed it. bot.lastDamageTaken/lastDamageTime are mineflayer's own fields (modes.js's
-  // self_preservation check already reads them); logged here even though they don't name an
-  // attacker -- the amount and how recently it landed is usually enough to tell a fall/lava/mob
-  // hit apart from, say, drowning (lastDamageTaken near 0, health just ran out).
+  // killed it. bot.lastDamageTaken/lastDamageTime are set by the "health" listener just above
+  // (not mineflayer's own fields -- that assumption was wrong, fixed 2026-12-04, see that
+  // listener's own comment); logged here even though they don't name an attacker -- the amount
+  // and how recently it landed is usually enough to tell a fall/lava/mob hit apart from, say,
+  // drowning (lastDamageTaken near 0, health just ran out).
   const pos = bot.entity?.position;
   console.log(`[${USERNAME}] died at ${pos ? `${pos.x.toFixed(0)}, ${pos.y.toFixed(0)}, ${pos.z.toFixed(0)}` : "unknown position"} -- ` +
     `last damage ${bot.lastDamageTaken ?? "?"} taken ${bot.lastDamageTime ? Date.now() - bot.lastDamageTime : "?"}ms before death`);
