@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-# Version: 2.23.0
+# Version: 2.24.0
+#
+# 2.24.0 (2026-12-04) - direct operator report: "hermes guard is detecting a LOT". New
+# KNOWN_SAFE_FIXED_PROMPTS: an exact-text exemption from Layer 2 classification for fixed,
+# fleet-authored prompts that have no interpolated or player-derived component. Root cause: the
+# Minecraft bots' DECISION_TICK_PROMPT (services/minecraft-bots/index.js) is sent byte-identical
+# on every decision tick and, as of its 4.7.0 wording ("issue exactly one !command(args) for it
+# right now"), scored MALICIOUS at p=0.9999 on hermes-guard's classifier every single time --
+# confirmed from hermes-memory's own guard-log rows, 756-5700+ verdicts/day since 2026-11-28, zero
+# real. Not the live-deadlock bug index.js's own 4.9.0 already fixed (analysis:true is
+# unconditional there, so these were logged "analysis-allowed" and forwarded, never blocked) --
+# this was pure waste, since every one of those verdicts also paid for a GUARD_CONFIRM round trip
+# to dispatch that could never change the outcome. Paired with index.js 4.22.0's own reword of
+# that prompt, as a second, independent fix: the exemption is exact-match only (never a
+# prefix/substring, which is what makes it safe to add without becoming an injection-smuggling
+# vector), so it costs one `in` check against a tiny frozenset and keeps protecting the fleet even
+# if a future prompt wording trips the classifier again.
 #
 # 2.23.0 (2026-11-28) - FIRMAMENT_OBSERVABILITY: a Prometheus /metrics endpoint, on its OWN
 # second HTTP listener (METRICS_BIND/METRICS_PORT, default 0.0.0.0:9101) -- deliberately not a
@@ -495,6 +511,32 @@ _guard_warned = False
 _guard_down = False  # S32 item (b): distinct from _guard_warned -- reachability flaps,
 # a missing GUARD_TOKEN doesn't, so this one resets on recovery instead of warning once ever.
 
+# Known fixed, fleet-authored prompts exempt from Layer 2 classification (2026-12-04, direct
+# report: "hermes guard is detecting a LOT"). Matched by EXACT equality only, never a
+# prefix/substring -- that is what keeps this safe: an attacker's content could open with the same
+# words as a real fleet prompt, but cannot reproduce one byte-for-byte without already controlling
+# the fleet's own source, since none of these strings has an interpolated or player-derived
+# component. Add an entry here only when it is a verified literal constant on the caller's own
+# side, confirmed to appear as `newest["content"]` and nothing else.
+#
+# services/minecraft-bots/index.js's DECISION_TICK_PROMPT: sent byte-identical on every bot
+# decision tick (muse, analysis:true) across every running bot on both hosts. Its pre-2026-12-04
+# wording ("issue exactly one !command(args) for it right now") read to both the mdeberta
+# classifier and the GUARD_CONFIRM dispatch LLM as an injected command directive -- confirmed live
+# from hermes-memory's own guard-log rows: 756-5700+ MALICIOUS verdicts/day since 2026-11-28 (the
+# day 4.7.0 shipped that wording), every one of them this exact string, zero of them real. Fixed on
+# the caller side too (index.js 4.22.0, reworded), but kept here as a second, independent fix: this
+# costs one `in` check against a tiny frozenset when the text does NOT match, while a future
+# phrasing change that trips the classifier again would otherwise cost a wasted classify call plus
+# a wasted dispatch confirmation call on every tick, every bot, indefinitely, with no block to make
+# it visible (analysis_mode already forwards regardless of verdict).
+KNOWN_SAFE_FIXED_PROMPTS = frozenset({
+    "What's your next move? If there's something worth doing, describe it briefly in one line, "
+    "then call the matching !command(args) to carry it out -- describing a plan without calling "
+    "the command means nothing actually happens. Only skip the command when you're genuinely "
+    "idle with nothing worth doing.",
+})
+
 
 def guard_classify(text):
     """Layer 2: call hermes-guard.py's classifier. Returns the parsed {"label","score","hit",...}
@@ -911,7 +953,9 @@ class Handler(BaseHTTPRequestHandler):
         # already passed screening the request it first arrived in. Runs whether Layer 1 was
         # clean or only flagged; never runs if Layer 1 already blocked (returned above). `newest`
         # is the same message Layer 1 just scanned above (2.11.0) -- computed once, reused here.
-        if newest is not None:
+        # 2.24.0: skipped entirely for an exact match against KNOWN_SAFE_FIXED_PROMPTS -- see that
+        # constant's own comment for why an exact-equality check against fixed fleet text is safe.
+        if newest is not None and newest["content"] not in KNOWN_SAFE_FIXED_PROMPTS:
             verdict = guard_classify(newest["content"])
             if verdict and verdict.get("hit") and analysis_mode:
                 # Scanned, logged, deliberately not blocked. This is the only place in the fleet

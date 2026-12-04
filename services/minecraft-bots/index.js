@@ -1,4 +1,15 @@
-// Version: 4.21.0
+// Version: 4.22.0
+//
+// 4.22.0 (2026-12-04, direct operator report: "hermes guard is detecting a LOT"): reworded
+// DECISION_TICK_PROMPT. The exact string 4.7.0 shipped ("issue exactly one !command(args) for it
+// right now") has been scoring MALICIOUS at p=0.9999 on hermes-guard's Layer 2 classifier on
+// EVERY decision tick since 2026-11-28 -- confirmed from hermes-memory's own guard-log rows,
+// 756-5700+ verdicts/day fleet-wide, zero of them real. Not the live-deadlock bug 4.9.0 already
+// fixed (analysis:true is unconditional, so these are logged "analysis-allowed" and forwarded,
+// never blocked) -- this is pure waste: every one of those verdicts also pays for a GUARD_CONFIRM
+// round trip to dispatch that can never change the outcome. Meaning unchanged, phrasing no longer
+// reads as an injected command directive. Paired with hermes-router.py 2.24.0's own exact-text
+// Layer 2 exemption for this literal string, as a second, independent fix.
 //
 // 4.21.0 (2026-12-04, MINECRAFT_BOTS_RESTART_PLAN.md Phase 57, direct operator instruction "do
 // both" on the shelter-building investigation's two options): new $BASE_GOALS substitution in
@@ -594,9 +605,18 @@ function describeInventory() {
 // narration-vs-command bullet and EXAMPLES block (belt and suspenders, not redundant -- this is
 // the one turn actually asking for an autonomous next step, as opposed to a reply to something a
 // player said).
-const DECISION_TICK_PROMPT = "What will you do next? If there's anything useful to do, say a " +
-  "brief line then issue exactly one !command(args) for it right now -- a plan you only describe " +
-  "never happens. Skip the command only if you are genuinely idle with nothing worth doing.";
+// Reworded 2026-12-04 (direct report: "hermes guard is detecting a LOT") -- the wording above
+// ("issue exactly one !command(args) for it right now") reads, to both hermes-guard's mdeberta
+// classifier and its GUARD_CONFIRM dispatch LLM, like an injected command directive: this exact
+// fixed string scored MALICIOUS at p=0.9999 on every single decision tick since 4.7.0 shipped it
+// (2026-11-28), 756-5700+ verdicts/day fleet-wide, zero of them real -- see hermes-router.py's own
+// 2.24.0 entry, which also adds a belt-and-suspenders exact-text exemption keyed to this literal
+// string. Meaning is unchanged: a narrated plan without a real command call still doesn't count,
+// and the command is still skippable only when genuinely idle.
+const DECISION_TICK_PROMPT = "What's your next move? If there's something worth doing, describe " +
+  "it briefly in one line, then call the matching !command(args) to carry it out -- describing a " +
+  "plan without calling the command means nothing actually happens. Only skip the command when " +
+  "you're genuinely idle with nothing worth doing.";
 
 // 4.10.0: see this file's own header. A pure signature (command name + parsed args), never the
 // narration wrapped around it, so two different sentences that both issue the same command still
