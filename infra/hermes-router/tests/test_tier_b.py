@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.0.1
 #
 # Offline checks for S40 Phase D (Tier B, EGRESS_GUARD_DESIGN.md §7) -- the two new functions in
 # hermes-router.py (extract_tool_calls(), check_tool_calls()) and their use of
@@ -8,6 +8,18 @@
 # before import, and every alert-related env var is forced unset so a denial check never sends a
 # real email/Matrix notice as a side effect of running this test (same discipline
 # infra/hermes-egress-guard/tests/test_egress_guard.py already established for the same reason).
+#
+# 1.0.1 (2026-12-04, real incident found running this test live on spark): clearing the env vars
+# above does NOT stop the alert. hermes_alert_common.py's EMAIL_PASSWORD/FLEETOPS_TOKEN/
+# FLEETOPS_ROOM are read from os.environ at IMPORT time, so clearing them first does blank those
+# module constants -- but _resolve_email_password()/_resolve_fleetops() both fall through to a
+# REAL vault-get-secret.sh call when the constant is empty, exactly the one-shot-script fallback
+# 1.1.0 added it for, and that call succeeds on a real fleet node. Confirmed live: the
+# "an unregistered function name denies" check below (name="nonexistent-tool") sent a real
+# [CRITICAL] email and FleetOps Matrix notice from spark. _vault_get() is now also monkeypatched
+# to "" for this run's duration -- the same soft-failure path the module already takes on a real
+# Vaultwarden outage, so send_email()/matrix_notice() no-op exactly as this file's own comment
+# above always claimed they would.
 #
 # What it covers is specifically the logic that would otherwise only fail in production, since no
 # backend has ever actually emitted a tool_calls/function_call field (confirmed, design doc §3):
@@ -58,6 +70,15 @@ spec = importlib.util.spec_from_file_location("hermes_router", TOOLS / "hermes-r
 router = importlib.util.module_from_spec(spec)
 sys.modules["hermes_router"] = router
 spec.loader.exec_module(router)
+
+# 1.0.1: block the live vault fallback too -- see this file's own header entry for the real
+# alert this run otherwise sends. hermes_alert_common is already imported (hermes-router.py
+# imports it at module level), so patching the attribute on the live module object also changes
+# what hermes_egress_guard.py's lazily-imported `hermes_alert_common.send_email`/`matrix_notice`
+# calls resolve to -- same module object either way.
+import hermes_alert_common
+_REAL_VAULT_GET = hermes_alert_common._vault_get
+hermes_alert_common._vault_get = lambda item, field, timeout=60: ""
 
 try:
     print("-- extract_tool_calls(): non-streaming --")
@@ -143,6 +164,7 @@ try:
               {"choices": [{"message": {"content": "hello"}}]}).encode()) is None)
 
 finally:
+    hermes_alert_common._vault_get = _REAL_VAULT_GET
     for k, v in _SAVED_ENV.items():
         if v is None:
             os.environ.pop(k, None)
