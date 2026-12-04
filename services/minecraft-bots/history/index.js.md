@@ -1,6 +1,6 @@
 # index.js change history
 
-**Version:** 1.14.0
+**Version:** 1.15.0
 
 The change history of `services/minecraft-bots/index.js`, newest first. Until 2026-11-13 it was the
 comment block at the top of `index.js` itself (149k characters, more than the self-repair pipeline's
@@ -9,6 +9,40 @@ into subject modules (`index.js` 3.0.0, direct operator request). `index.js` kee
 line; each new version's entry goes at the top of the list below.
 
 ## Versions
+
+### 4.21.0 (2026-12-04)
+
+Direct operator instruction "do both" on the two options raised at the end of the shelter-building
+investigation (a background check into why Amy and Babs, on the freshly reinitialized world, had
+made zero `!buildShelter` calls despite the command being fully built and documented since Phase
+38). That investigation found the capability was never missing -- the root cause was a
+prompt-priority gap. Amy's own `core_directive` names a crafting table, a furnace, a chest, a bed
+for every bot, then real shelter, all in one unranked free-text sentence with no tracking of
+whether the first four items were even done, so the buried fifth item never competed against
+`curriculum.js`'s own concrete, structured pickaxe-tier nudge ($PROGRESSION) -- which won her
+attention every single tick. Compounding it: Amy's inventory at the time had neither a door nor a
+building block, so even a decision to build right then would have failed `!buildShelter`'s own
+precondition.
+
+Both of the two options offered are really one fix, built together: `agents/minecraft-amy/
+profile.json` 1.1.0 adds a new structured `base_goals` array (the same five items, now each with a
+stable `id`/`label`/`check`) alongside the existing prose `core_directive` (kept for voice/identity
+framing, not removed). New `base-goals.js` 1.0.0 exports `describeBaseGoals(bot, goals)`, which
+checks each goal against real world state -- `crafting_table`/`furnace`/`chest` via a direct
+`bot.findBlocks` match anchored on `bot.spawnPoint` (the same "home" `refreshLivingSpace()` already
+uses) at `shelter.js`'s own `BED_SEARCH_DISTANCE`; `beds` via a head-deduped bed count against the
+real fleet size (`Object.keys(BOT_ROLES).length`); `shelter` via `shelter.js`'s own
+`shelterRoomsNear()`, so "real shelter" means the same thing here that `!repairShelter` already
+checks, not a second, looser definition -- and renders an ordered `[x]`/`[ ]` checklist with an
+explicit `Next:` line, so the next unmet goal can never stay invisible the way the old single
+sentence let it. Deliberately role-gated, not universal: it renders nothing for any persona whose
+`profile.json` doesn't define `base_goals` (everyone but Amy today), so this is not a revival of
+the archived priority engine's fleet-wide ladder that `curriculum.js`'s own header already
+disclaims reviving -- it's Amy's own already-stated directive, now tracked instead of trusted.
+Wired into the prompt as a new `$BASE_GOALS` token (`agents/minecraft-common.json` 1.3.0), inserted
+right after `$PROGRESSION` with a matching "default, not an override" framing bullet, substituted
+in `buildSystemPrompt()` at both call sites (`decisionTick()`, `handleChatMessage()`) from
+`describeBaseGoals(bot, persona.base_goals)`.
 
 ### 4.20.0 (2026-12-04)
 
@@ -2141,3 +2175,4 @@ efficiency principle (§5): don't spend a model call faster than the previous on
 | 1.12.0 | 2026-12-04 | Added index.js's 4.18.0 entry: MAX_COMMAND_RESULT_LEN/truncateResult() fix for unbounded command results in logs/history. |
 | 1.13.0 | 2026-12-04 | Added index.js's 4.19.0 entry: invalidCommandAttempts fix for a hallucinated, never-registered command name retried non-consecutively for hours without ever tripping the existing consecutive-only stall tracker. |
 | 1.14.0 | 2026-12-04 | Added index.js's 4.20.0 entry: commandSignature() fallback fix (commands.js's new matchedCommandText() instead of raw reply) so consecutive parse failures of any kind are visible to the existing stall tracker. |
+| 1.15.0 | 2026-12-04 | Added index.js's 4.21.0 entry: new $BASE_GOALS substitution (base-goals.js's describeBaseGoals()), closing the shelter-building investigation's root cause with a role-gated, real-world-state-tracked checklist for Amy's own core_directive. |

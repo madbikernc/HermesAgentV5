@@ -1,4 +1,11 @@
-// Version: 4.20.0
+// Version: 4.21.0
+//
+// 4.21.0 (2026-12-04, MINECRAFT_BOTS_RESTART_PLAN.md Phase 57, direct operator instruction "do
+// both" on the shelter-building investigation's two options): new $BASE_GOALS substitution in
+// buildSystemPrompt, sourced from the new base-goals.js's describeBaseGoals(bot,
+// persona.base_goals) -- a real-world-state-verified, ordered checklist, role-gated via
+// profile.json (currently Amy only). Full changelog continues in history/index.js.md; see that
+// file for 4.21.0's own entry.
 //
 // 4.20.0 (2026-12-04, direct operator report: "a lot of claims of command argument mismatches"):
 // commandSignature() fell back to the full raw reply (narration and all) on any parse failure, so
@@ -269,6 +276,7 @@ import { MODES, runModes } from "./modes.js";
 import { OWNERS, isBusy } from "./arbiter.js";
 import { findClosest } from "./world-memory.js";
 import { describeProgression, diagnoseStall } from "./curriculum.js";
+import { describeBaseGoals } from "./base-goals.js";
 import { instrumentDig, addDistanceTraveled, startMetricsServer } from "./metrics.js";
 import { Vec3 } from "vec3";
 
@@ -382,7 +390,7 @@ export function renderExamples(examples) {
 // found live 2026-11-28 that every persona's own array was empty and nothing ever read either one
 // anyway, so the model never saw a single example of narration actually paired with a !command;
 // both bots ran for roughly an hour issuing zero real commands as a result.
-function buildSystemPrompt({ memory = "(none yet)", stats = "", inventory = "", progression = "" } = {}) {
+function buildSystemPrompt({ memory = "(none yet)", stats = "", inventory = "", progression = "", baseGoals = "" } = {}) {
   const coreDirective = persona.guardrail
     ? `${persona.core_directive}\n\n**Guardrail:** ${persona.guardrail}`
     : persona.core_directive;
@@ -401,6 +409,7 @@ function buildSystemPrompt({ memory = "(none yet)", stats = "", inventory = "", 
     .replace("$STATS", stats)
     .replace("$INVENTORY", inventory)
     .replace("$PROGRESSION", progression)
+    .replace("$BASE_GOALS", baseGoals)
     .replace("$COMMAND_DOCS", getCommandDocs())
     .replace("$EXAMPLES", renderExamples(examples));
 }
@@ -646,6 +655,7 @@ async function decisionTick() {
   try {
     const prompt = buildSystemPrompt({
       stats: describeStats(), inventory: describeInventory(), progression: describeProgression(bot),
+      baseGoals: describeBaseGoals(bot, persona.base_goals),
     });
     const messages = [{ role: "system", content: prompt },
       ...conversationHistory.map(({ role, content }) => ({ role, content })),
@@ -744,6 +754,7 @@ async function handleChatMessage(speaker, message, { send }) {
   try {
     const prompt = buildSystemPrompt({
       stats: describeStats(), inventory: describeInventory(), progression: describeProgression(bot),
+      baseGoals: describeBaseGoals(bot, persona.base_goals),
     });
     const messages = [{ role: "system", content: prompt },
       ...conversationHistory.map(({ role, content }) => ({ role, content }))];

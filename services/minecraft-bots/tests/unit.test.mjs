@@ -1,4 +1,8 @@
-// Version: 2.26.0
+// Version: 2.27.0
+// 2.27.0 (2026-12-04, MINECRAFT_BOTS_RESTART_PLAN.md Phase 57): runs the new
+// unit/base-goals.test.mjs (base-goals.js 1.0.0's describeBaseGoals(), the shelter-building
+// investigation's role-gated, tracked base-infrastructure checklist).
+//
 // 2.26.0 (2026-12-04, direct operator report "a lot of claims of command argument mismatches"):
 // runs the new unit/command-arg-parsing.test.mjs (commands.js 1.9.0's optional-trailing-param-
 // with-default and named-argument-syntax-tolerance fixes).
@@ -290,5 +294,6 @@ await import('./unit/craft-chain.test.mjs');
 await import('./unit/baseline-metrics.test.mjs');
 await import('./unit/window-open-reachability.test.mjs');
 await import('./unit/command-arg-parsing.test.mjs');
+await import('./unit/base-goals.test.mjs');
 
 console.log(`${passedCount()} unit checks passed.`);
