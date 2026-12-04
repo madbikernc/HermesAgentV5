@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-# Version: 1.0.1
+# Version: 1.0.2
+#
+# 1.0.2 (2026-12-03) — direct operator follow-up request ("try to get rid of language switcher
+# too"): re-acquiring the same real Wikipedia page under 1.0.1 showed the nav/aside skip fixed
+# the sidebar-menu chunk but left the interlanguage switcher in place as the new first chunk.
+# Fetched and read the real markup directly before guessing why: it's a plain
+# `<div id="p-lang-btn" class="vector-dropdown mw-portlet mw-portlet-lang">`, not `<nav>`/
+# `<aside>` at all -- exactly the gap 1.0.1's own docstring had already named as a known
+# limitation. _TextExtractor now also skips any element whose class/id matches
+# _CHROME_CLASS_RE (nav/menu/dropdown/sidebar/portlet/interlanguage/etc. -- see its own
+# docstring for the real markup evidence behind each term), via a proper skip stack rather than
+# 1.0.1's flat tag-only counter, since a class/id trigger can start on an arbitrary tag.
 #
 # 1.0.1 (2026-12-03) — direct operator request, found live on this version's own first real run:
 # _TextExtractor now also skips <nav>/<aside> (see its own docstring for why and for the
@@ -153,37 +164,69 @@ def extract_url_from_citation(source_citation):
 
 
 class _TextExtractor(HTMLParser):
-    """Visible-text extraction, skipping script/style/head/noscript/nav/aside -- modeled on (not
+    """Visible-text extraction, skipping script/style/head/noscript/nav/aside plus any element
+    whose own class/id names it as UI chrome (nav/menu/dropdown/etc.) -- modeled on (not
     imported from) hermes-podcast-retriever.py's own _TextExtractor; one prior caller in a
     hyphenated file doesn't justify forcing a cross-file import. Deliberately joined on blank
     lines, not single newlines, as a `html_to_text()` -- chunk_for_insert() below needs real
     paragraph boundaries to split on (rag.group_blocks() expects `text.split("\\n\\n")`).
 
-    nav/aside added live (found acquiring a real Wikipedia page, S48's first real run):
-    MediaWiki's current skin wraps its sidebar/main-menu and interlanguage-link panels in
-    `<nav>`, and without this, those became the article's own first two chunks -- a page full of
-    language names ("ភាសាខ្មែរ\\n\\n한국어\\n\\n...") ranked and retrieved exactly like real
-    article text. Deliberately just these two semantic HTML5 landmark tags, not a broader class/
-    id-name heuristic (e.g. a div matching "sidebar"/"menu") -- that would need a skip *stack*,
-    not this flat counter, since a class/id match can start on an arbitrary tag that nests
-    arbitrary unrelated children, and a stack is meaningfully more fragile against the
-    malformed-but-common real-world HTML this extractor has no DOM to validate against. Known,
-    stated limitation: a site that puts chrome in a plain `<div class="sidebar">` rather than a
-    semantic `<nav>`/`<aside>` still leaks through this -- not assumed covered."""
+    1.0.1 added `<nav>`/`<aside>` (found acquiring a real Wikipedia page, S48's first real run:
+    the sidebar/main-menu panel). That alone didn't catch the interlanguage switcher on the
+    same page -- fetched and inspected the real markup directly to confirm, not guessed:
+    `<div id="p-lang-btn" class="vector-dropdown mw-portlet mw-portlet-lang">` wrapping
+    `<ul class="vector-menu-content-list"><li class="interlanguage-link interwiki-af ...">`.
+    None of that is `<nav>`/`<aside>` at all -- a plain `<div>`, just like this docstring's own
+    prior "known, stated limitation" predicted. _CHROME_CLASS_RE (1.0.2) closes that case and
+    the general shape it represents: any element whose class/id names it as navigation/menu/
+    dropdown/sidebar/etc, regardless of tag.
 
-    _SKIP = {"script", "style", "head", "noscript", "nav", "aside"}
+    This needs a skip *stack* (`_skip_stack`), not the flat `_skip_depth` counter 1.0.1 still
+    used for tag-name-only matching: a class/id trigger can start on an arbitrary tag (a `<div>`,
+    here) that nests arbitrary unrelated children, so entering and leaving a skip region must be
+    tracked per-element, not just counted. Void elements (`<br>`, `<img>`, ...) are never pushed/
+    popped at all -- real-world HTML rarely closes them, and pushing on <img>'s start but never
+    popping on a (non-existent) </img> end would silently desync the stack for the rest of the
+    page. Known, stated limitation, same discipline as 1.0.1's own: a skip-worthy element using
+    none of _CHROME_CLASS_RE's terms in its class/id still leaks through -- this is a heuristic
+    over class/id naming conventions, not a layout/visibility analysis."""
+
+    _SKIP_TAGS = {"script", "style", "head", "noscript", "nav", "aside"}
+    _VOID_ELEMENTS = {"area", "base", "br", "col", "embed", "hr", "img", "input",
+                       "link", "meta", "param", "source", "track", "wbr"}
+    # Real evidence, not speculation, for "dropdown"/"menu"/"interlanguage"/"portlet": all four
+    # appear verbatim in the live Wikipedia markup quoted above. nav/navigation/sidebar/toc/
+    # breadcrumb/footer/header are the same standard chrome-naming convention extended to the
+    # rest of the open web generally, not Wikipedia-specific -- all are terms a real article's
+    # own prose essentially never carries in a class/id attribute.
+    _CHROME_CLASS_RE = re.compile(
+        r"\b(nav|navigation|menu|sidebar|dropdown|portlet|interlanguage|interwiki|"
+        r"toc|breadcrumb|footer|header)\b",
+        re.I,
+    )
 
     def __init__(self):
         super().__init__()
+        self._skip_stack = []  # one bool per currently-open non-void element: did IT trigger?
         self._skip_depth = 0
         self.parts = []
 
+    def _is_chrome(self, attrs):
+        return any(name in ("class", "id") and value and self._CHROME_CLASS_RE.search(value)
+                   for name, value in attrs)
+
     def handle_starttag(self, tag, attrs):
-        if tag in self._SKIP:
+        if tag in self._VOID_ELEMENTS:
+            return
+        trigger = tag in self._SKIP_TAGS or self._is_chrome(attrs)
+        self._skip_stack.append(trigger)
+        if trigger:
             self._skip_depth += 1
 
     def handle_endtag(self, tag):
-        if tag in self._SKIP and self._skip_depth:
+        if tag in self._VOID_ELEMENTS:
+            return
+        if self._skip_stack and self._skip_stack.pop():
             self._skip_depth -= 1
 
     def handle_data(self, data):

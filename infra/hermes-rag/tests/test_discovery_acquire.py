@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
 #
-# 1.1.0 (2026-12-03) — coverage for 1.0.1's nav/aside skip: a real page shape (sidebar nav +
-# aside + real article text) extracts only the article text.
+# 1.2.0 (2026-12-03) — coverage for 1.0.2's class/id chrome heuristic: the exact real Wikipedia
+# interlanguage-switcher markup shape (a plain <div id="p-lang-btn" class="...mw-portlet-lang">,
+# not <nav>/<aside>) is excluded; a void element (<img>/<br>) inside real content never
+# desyncs the skip stack for what follows; a legitimate paragraph that happens to contain the
+# word "menu" in its own text (not its class/id) is NOT excluded -- the heuristic matches
+# attribute values, never text content.
+#
+# 1.1.0 — coverage for 1.0.1's nav/aside skip: a real page shape (sidebar nav + aside + real
+# article text) extracts only the article text.
 #
 # 1.0.0 — S48: first offline coverage for hermes-rag-discovery-acquire.py (1.0.0).
 # No network, no model, no service, no sqlite-vec extension -- every DB fixture is a plain
@@ -152,6 +159,36 @@ def main():
     check("aside content is excluded", "한국어" not in text, text)
     check("real article paragraphs are kept",
           "largest news agencies" in text and "2,500 journalists" in text, text)
+
+    print("\n[1.0.2: html_to_text() skips chrome identified by class/id, not just tag name]")
+    lang_switcher_page = (
+        "<html><body>"
+        '<div id="p-lang-btn" class="vector-dropdown mw-portlet mw-portlet-lang">'
+        "<label>84 languages</label>"
+        '<div class="vector-dropdown-content"><div class="vector-menu-content">'
+        '<ul class="vector-menu-content-list">'
+        '<li class="interlanguage-link interwiki-af mw-list-item"><a href="x">Afrikaans</a></li>'
+        '<li class="interlanguage-link interwiki-ar mw-list-item"><a href="x">العربية</a></li>'
+        "</ul></div></div></div>"
+        "<p>Reuters is one of the largest news agencies in the world.</p>"
+        '<img src="x.png">'
+        "<br>"
+        "<p>It employs around 2,500 journalists.</p>"
+        "</body></html>"
+    )
+    text = acq.html_to_text(lang_switcher_page)
+    check("the real p-lang-btn div (a plain <div>, never <nav>/<aside>) is excluded",
+          "84 languages" not in text and "Afrikaans" not in text, text)
+    check("void elements (<img>/<br>) inside real content never desync the skip stack -- "
+          "both real paragraphs around them still extract",
+          "largest news agencies" in text and "2,500 journalists" in text, text)
+
+    menu_word_page = (
+        "<html><body><p>The restaurant's dinner menu changes every season.</p></body></html>"
+    )
+    check("a real paragraph merely containing the word 'menu' in its TEXT (not an attribute) "
+          "is not excluded -- the heuristic matches class/id values, never text content",
+          "dinner menu changes" in acq.html_to_text(menu_word_page))
 
     print("\n[Tavily-budget throttling -- never counted as a failed attempt]")
     acq.tavily_resolve = lambda title, ctype, key: "https://example.com/found"
