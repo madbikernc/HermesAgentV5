@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
 #
-# 1.2.0 (2026-12-03) — coverage for 1.7.0's generalized is_trusted_citation(): whole-corpus trust
+# 1.3.0 (2026-12-03) — S48: coverage for 1.8.0's optional "url" extraction field -- a well-formed
+# item now always carries a "url" key (None when absent), and a non-URL-shaped "url" value from
+# a malformed LLM response is discarded to None rather than trusted verbatim.
+#
+# 1.2.0 — coverage for 1.7.0's generalized is_trusted_citation(): whole-corpus trust
 # (TRUSTED_CORPORA, feeds and, by direct operator decision, personal-kb despite the Firearms noise
 # it also contains), the TRUSTED_SOURCES (corpus, prefix) mechanism exercised generically since it's
 # currently empty in real config, and the 1.6.0 podcasts checks extended to cover the newly-added
@@ -78,9 +82,25 @@ def main():
         {"title": "A Real Paper", "type": "paper", "mention_text": "cites A Real Paper", "passage_index": 0},
     ]))
     out = disc.extract_candidates(batch)
-    check("a well-formed item is kept", out == [
-        {"title": "A Real Paper", "type": "paper", "mention_text": "cites A Real Paper", "passage_index": 0},
+    check("a well-formed item is kept (url absent -> None)", out == [
+        {"title": "A Real Paper", "type": "paper", "mention_text": "cites A Real Paper",
+         "passage_index": 0, "url": None},
     ], out)
+
+    print("\n[1.8.0: the optional url field]")
+    reply(json.dumps([
+        {"title": "A Real Paper", "type": "paper", "mention_text": "x", "passage_index": 0,
+         "url": "https://arxiv.org/abs/2501.01234"},
+    ]))
+    check("an explicit http(s) url is kept verbatim",
+          disc.extract_candidates(batch)[0]["url"] == "https://arxiv.org/abs/2501.01234")
+
+    reply(json.dumps([
+        {"title": "A Real Paper", "type": "paper", "mention_text": "x", "passage_index": 0,
+         "url": "not a url at all"},
+    ]))
+    check("a non-URL-shaped url value is discarded to None, never trusted verbatim",
+          disc.extract_candidates(batch)[0]["url"] is None)
 
     reply(json.dumps([
         {"title": "Bad Type", "type": "not-a-real-type", "mention_text": "x", "passage_index": 0},

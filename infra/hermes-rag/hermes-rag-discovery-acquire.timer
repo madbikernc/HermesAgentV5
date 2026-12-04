@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly run of hermes-rag-discovery-acquire (S48) — offset 15min past the hour, after hermes-rag-source-discovery's own hourly scan
+
+[Timer]
+OnCalendar=*-*-* *:15:00
+Persistent=true
+RandomizedDelaySec=90
+
+[Install]
+WantedBy=timers.target

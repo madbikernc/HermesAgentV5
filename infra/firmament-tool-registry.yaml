@@ -38,8 +38,16 @@
 # etc.) exists and is NOT covered by this file yet — see EGRESS_GUARD_DESIGN.md §3's revision
 # note. Extending Phase A's scope to any of those is an explicit follow-up decision, not assumed
 # here.
+#
+# S48 (2026-12-03): hermes-rag-discovery-acquire.py added to web-search-fallback's own
+# allowed_callers below -- it resolves a discovery-candidate title to a URL via the same Tavily
+# endpoint hermes-websearch.py already uses. This row only covers THAT search call; the actual
+# webpage/PDF fetch of whatever URL comes back goes through hermes_egress_guard.py's new
+# fetch_public_url()/assert_public_fetch_target() (1.3.0) instead, which deliberately never
+# consults this registry at all -- there's no way to pre-register a destination that isn't known
+# until a search result resolves it.
 
-web-search-fallback | external-endpoint | hermes-websearch.py | api.tavily.com
+web-search-fallback | external-endpoint | hermes-websearch.py,hermes-rag-discovery-acquire.py | api.tavily.com
 model-discovery-lookup | external-endpoint | hermes-model-scout.py,hermes-model-scan.py,hermes-model-watch.py | huggingface.co
 llamacpp-upstream-arch-diff | external-endpoint | hermes-model-watch.py | raw.githubusercontent.com
 llamacpp-pr-search | external-endpoint | hermes-model-watch.py | api.github.com

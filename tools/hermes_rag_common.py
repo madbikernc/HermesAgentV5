@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-# Version: 1.9.1
+# Version: 1.10.0
+#
+# 1.10.0 (2026-12-03) — S48, direct operator request: discovery_candidates gains four columns
+# (resolved_url, acquired_at, acquire_attempts, acquire_error) for the new
+# hermes-rag-discovery-acquire.py tool, which actually fetches/chunks/embeds an archived-indexed
+# candidate rather than only recording the decision. New _migrate_discovery_acquisition_columns()
+# ALTERs them into the live 6,890-row table (PRAGMA table_info() + ALTER TABLE ADD COLUMN,
+# idempotent), called from connect_discovery() the same way _migrate_vec_chunks_dims() is called
+# from connect() -- additive/nullable only, no rename, no rebuild, so this is safe on a live
+# table with no downtime. DISCOVERY_LIST_COLUMNS gains the same four names after notes; every
+# real reader (cmd_list, the portal) reads list_candidates()'s dicts by key, never position, so
+# this is a non-breaking addition for both.
 #
 # 1.9.1 (2026-11-04) — docstring-only: the module docstring still named the query-time embedder
 # Qwen3-Embedding-0.6B-Q8_0. It has been Qwen3-Embedding-8B-Q8_0 since 1.7.0 (2026-09-04), which
@@ -593,7 +604,11 @@ CREATE TABLE IF NOT EXISTS discovery_candidates (
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL,
     decided_at TEXT,
-    notes TEXT
+    notes TEXT,
+    resolved_url TEXT,
+    acquired_at TEXT,
+    acquire_attempts INTEGER NOT NULL DEFAULT 0,
+    acquire_error TEXT
 );
 CREATE TABLE IF NOT EXISTS discovery_scanned_chunks (
     chunk_id INTEGER PRIMARY KEY
@@ -605,16 +620,43 @@ VALID_DISCOVERY_DECISIONS = {"archived", "archived-indexed", "declined"}
 DISCOVERY_LIST_COLUMNS = [
     "id", "title", "type", "mention_text", "source_corpus", "source_citation",
     "status", "created_at", "decided_at", "notes",
+    "resolved_url", "acquired_at", "acquire_attempts", "acquire_error",
 ]
+
+# The four acquisition columns above (1.10.0, S48) -- added after real rows already existed in
+# discovery_candidates, so a fresh CREATE TABLE's own column list isn't enough: an already-live
+# table needs each one ALTER'd in. Mirrors _migrate_vec_chunks_dims()'s own "check the live
+# schema before acting, migrate only what's actually missing" principle, not its shape (that
+# function rebuilds a vec0 table and re-embeds every row for a dimension change; a plain
+# additive column needs none of that -- PRAGMA table_info() + ALTER TABLE ADD COLUMN is the
+# correct, simpler SQLite idiom for this case).
+_DISCOVERY_ACQUISITION_COLUMNS = [
+    ("resolved_url", "TEXT"),
+    ("acquired_at", "TEXT"),
+    ("acquire_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("acquire_error", "TEXT"),
+]
+
+
+def _migrate_discovery_acquisition_columns(conn):
+    """Idempotent: a table that already has all four columns (a fresh DB, created straight from
+    DISCOVERY_SCHEMA above, or a table this has already run against) is a no-op. Safe to call on
+    every connect_discovery(), same as _migrate_vec_chunks_dims() is called on every connect()."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(discovery_candidates)")}
+    for name, coltype in _DISCOVERY_ACQUISITION_COLUMNS:
+        if name not in existing:
+            conn.execute(f"ALTER TABLE discovery_candidates ADD COLUMN {name} {coltype}")
+    conn.commit()
 
 
 def connect_discovery():
     """Open the vector store with the discovery_candidates/discovery_scanned_chunks
     tables also guaranteed present -- the one connect path every discovery
-    caller (the CLI's scan/list/decide and the portal) uses, so schema setup
-    never drifts between them."""
+    caller (the CLI's scan/list/decide, the portal, and hermes-rag-discovery-acquire.py)
+    uses, so schema setup never drifts between them."""
     conn = connect(readonly=False)
     conn.executescript(DISCOVERY_SCHEMA)
+    _migrate_discovery_acquisition_columns(conn)
     conn.commit()
     return conn
 

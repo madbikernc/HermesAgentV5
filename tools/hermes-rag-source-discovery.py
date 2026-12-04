@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-03) — S48: extract_candidates()'s JSON contract gains an OPTIONAL "url" field,
+# kept only when it's a string literally starting with http(s):// (never guessed/constructed --
+# the system prompt says so explicitly), written to the new discovery_candidates.resolved_url
+# column (hermes_rag_common.py 1.10.0) in cmd_scan()'s flush(). This is the free, no-search half
+# of S48's URL-resolution story: hermes-rag-discovery-acquire.py's own URL resolution tries this
+# column first, before ever spending its small Tavily search budget. cmd_decide()'s own
+# archived-indexed note updated -- it used to correctly say no acquisition tool existed yet;
+# now one does, so the note names it instead of the old disclaimer.
 #
 # 1.7.0 (2026-12-03) — direct operator request, extending 1.6.0's trust mechanism after reviewing
 # the wider citation-source landscape (per-corpus chunk/show/feed volume) together:
@@ -250,8 +259,12 @@ def extract_candidates(batch):
         "articles, websites) from numbered text passages. Return ONLY a JSON array, "
         "no prose, no markdown fences. Each element: "
         '{"title": "...", "type": "book|paper|podcast|article|site|other", '
-        '"mention_text": "<=200 char quote of the actual mention", "passage_index": <int>}. '
-        "Only include things explicitly named as a real, identifiable title or work — "
+        '"mention_text": "<=200 char quote of the actual mention", "passage_index": <int>, '
+        '"url": "..."}. The "url" field is OPTIONAL: include it only when the passage itself '
+        "explicitly states a URL for the resource, copied verbatim; omit the field entirely "
+        "otherwise. Never guess, construct, or search for a URL that is not literally present "
+        "in the passage."
+        " Only include things explicitly named as a real, identifiable title or work — "
         "never a vague topic reference."
         " Never include a passage's OWN subject: if the passage itself IS an announcement, "
         "review, or report about some paper/article/book/release, that paper/article/book/release "
@@ -300,11 +313,14 @@ def extract_candidates(batch):
         idx = it.get("passage_index")
         if not title or itype not in VALID_TYPES or not isinstance(idx, int) or not (0 <= idx < len(batch)):
             continue
+        url = it.get("url")
+        url = url.strip()[:500] if isinstance(url, str) and url.strip().lower().startswith(("http://", "https://")) else None
         out.append({
             "title": title,
             "type": itype,
             "mention_text": str(it.get("mention_text", "")).strip()[:300],
             "passage_index": idx,
+            "url": url,
         })
     return out
 
@@ -414,10 +430,10 @@ def cmd_scan(args):
             )
             conn.execute(
                 "INSERT INTO discovery_candidates (title, type, mention_text, source_corpus, "
-                "source_citation, chunk_id, status, created_at, decided_at, notes) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "source_citation, chunk_id, status, created_at, decided_at, notes, resolved_url) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (c["title"], c["type"], c["mention_text"], corpus, citation, chunk_id,
-                 status, now, decided_at, notes),
+                 status, now, decided_at, notes, c.get("url")),
             )
             if trusted:
                 auto_trusted += 1
@@ -475,9 +491,9 @@ def cmd_decide(args):
         return 1
     print(f"Candidate {args.id}: {old_status} -> {args.decision}")
     if args.decision == "archived-indexed":
-        print("NOTE: this only records the decision — no acquisition/indexing tool exists yet "
-              "for this resource type. Building one is separate, scoped work (constraint 2), "
-              "not automatic from this decision.")
+        print("NOTE: this only records the decision — hermes-rag-discovery-acquire.py (S48) "
+              "will pick this candidate up and fetch/chunk/index it on its next scheduled run, "
+              "not immediately from this command.")
     return 0
 
 

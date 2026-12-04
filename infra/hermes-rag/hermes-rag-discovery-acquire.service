@@ -1,0 +1,8 @@
+[Unit]
+Description=hermes-rag-discovery-acquire - fetches/chunks/indexes archived-indexed discovery_candidates rows (S48)
+After=network.target hermes-embed.service hermes-router.service
+
+[Service]
+Type=oneshot
+User=pmoney
+ExecStart=/opt/hermes/venvs/rag/bin/python3 /home/pmoney/HermesAgentV5/tools/hermes-rag-discovery-acquire.py acquire

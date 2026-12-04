@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-03) — S48 coverage for 1.3.0's new SSRF-safe-fetch primitive
+# (assert_public_fetch_target()/fetch_public_url()): literal private/loopback/link-local/
+# cloud-metadata/fleet-internal addresses all raise UnsafeFetchTarget; a non-http(s) scheme
+# raises; a monkeypatched getaddrinfo() proves both a public-resolving hostname passes and a
+# private-resolving one is still caught post-DNS. The most important case: a redirect-bypass
+# test proves a validated public URL's 302 to a cloud-metadata address is re-validated and
+# rejected BEFORE the malicious hop is ever actually connected to (a fake opener records every
+# URL it was asked to open, and the test asserts the metadata URL never appears in that list) --
+# this is the exact vulnerability fetch_public_url()'s own redirect loop exists to close. Also
+# max_redirects and max_bytes caps. No real network or DNS anywhere in this file.
 #
 # 1.1.0 (2026-10-18) — Phase B coverage: the §8 deny-report pipeline (_report_denial(),
 # _record_denial(), the recursion guard) and hermes_alert_common.send_email()'s new
@@ -32,6 +43,7 @@ import os
 import smtplib
 import sys
 import tempfile
+import urllib.error
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -231,6 +243,129 @@ try:
               and _FakeSMTP.sent[0]["X-Priority"] is None)
     finally:
         smtplib.SMTP = real_smtp
+
+    print("-- assert_public_fetch_target() (S48, 1.3.0) --")
+    for bad_url in (
+        "http://169.254.169.254/latest/meta-data/",  # cloud metadata, link-local
+        "http://127.0.0.1:8080/",                     # loopback
+        "http://192.168.1.50/",                        # plain RFC1918, not in _INTERNAL_NETWORKS
+        "http://10.129.1.15:8102/turns",               # this fleet's own control plane
+        "http://224.0.0.1/",                           # multicast
+    ):
+        try:
+            guard.assert_public_fetch_target(bad_url, "test-caller")
+            check(f"assert_public_fetch_target rejects {bad_url!r}", False, "-- nothing raised")
+        except guard.UnsafeFetchTarget:
+            check(f"assert_public_fetch_target rejects {bad_url!r}", True)
+
+    check("a real public literal IP passes",
+          guard.assert_public_fetch_target("http://8.8.8.8/", "test-caller") == "8.8.8.8")
+
+    try:
+        guard.assert_public_fetch_target("ftp://example.com/file", "test-caller")
+        check("a non-http(s) scheme is rejected", False, "-- nothing raised")
+    except guard.UnsafeFetchTarget:
+        check("a non-http(s) scheme is rejected", True)
+
+    real_getaddrinfo = guard.socket.getaddrinfo
+    try:
+        guard.socket.getaddrinfo = lambda host, port: [(2, 1, 0, "", ("93.184.216.34", 0))]
+        check("a hostname resolving to a public address passes",
+              guard.assert_public_fetch_target("http://example.invalid/", "test-caller")
+              == "example.invalid")
+
+        guard.socket.getaddrinfo = lambda host, port: [(2, 1, 0, "", ("169.254.169.254", 0))]
+        try:
+            guard.assert_public_fetch_target("http://example.invalid/", "test-caller")
+            check("a hostname resolving to a private address is still caught post-DNS", False,
+                  "-- nothing raised")
+        except guard.UnsafeFetchTarget:
+            check("a hostname resolving to a private address is still caught post-DNS", True)
+    finally:
+        guard.socket.getaddrinfo = real_getaddrinfo
+
+    print("-- fetch_public_url() (S48, 1.3.0) --")
+
+    class _FakeHeaders(dict):
+        def get(self, key, default=None):
+            return dict.get(self, key, default)
+
+    class _FakeResponse:
+        def __init__(self, status, body, content_type="text/html"):
+            self.status = status
+            self._body = body
+            self.headers = _FakeHeaders({"Content-Type": content_type})
+
+        def read(self, n=-1):
+            return self._body if n < 0 else self._body[:n]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class _FakeOpener:
+        """Each entry in `script` is either a _FakeResponse or an Exception to raise. Records
+        every URL .open() was actually asked to connect to -- the test's own proof that a
+        rejected redirect hop never reaches here."""
+
+        def __init__(self, script):
+            self.script = list(script)
+            self.opened_urls = []
+
+        def open(self, req, timeout=None):
+            self.opened_urls.append(req.full_url)
+            item = self.script.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    real_build_opener = guard.urllib.request.build_opener
+
+    def redirect_response(location):
+        return urllib.error.HTTPError(
+            "http://ignored/", 302, "Found", _FakeHeaders({"Location": location}), None)
+
+    try:
+        fake = _FakeOpener([redirect_response("http://169.254.169.254/secret")])
+        guard.urllib.request.build_opener = lambda *a, **kw: fake
+        try:
+            guard.fetch_public_url("http://8.8.8.8/start", "test-caller")
+            check("a redirect to a cloud-metadata address is rejected", False, "-- nothing raised")
+        except guard.UnsafeFetchTarget:
+            check("a redirect to a cloud-metadata address is rejected", True)
+        check("the malicious redirect target was never actually opened",
+              "http://169.254.169.254/secret" not in fake.opened_urls, fake.opened_urls)
+        check("only the original, validated URL was ever opened",
+              fake.opened_urls == ["http://8.8.8.8/start"], fake.opened_urls)
+
+        fake = _FakeOpener([redirect_response("http://1.0.0.1/hop2"),
+                             redirect_response("http://1.0.0.2/hop3")])
+        guard.urllib.request.build_opener = lambda *a, **kw: fake
+        try:
+            guard.fetch_public_url("http://8.8.8.8/start", "test-caller", max_redirects=1)
+            check("exceeding max_redirects raises TooManyRedirects", False, "-- nothing raised")
+        except guard.TooManyRedirects:
+            check("exceeding max_redirects raises TooManyRedirects", True)
+        check("exactly max_redirects+1 open() calls were made before giving up",
+              len(fake.opened_urls) == 2, fake.opened_urls)
+
+        fake = _FakeOpener([_FakeResponse(200, b"0123456789ABCDEF")])
+        guard.urllib.request.build_opener = lambda *a, **kw: fake
+        try:
+            guard.fetch_public_url("http://8.8.8.8/big", "test-caller", max_bytes=10)
+            check("a response exceeding max_bytes is rejected", False, "-- nothing raised")
+        except guard.UnsafeFetchTarget:
+            check("a response exceeding max_bytes is rejected", True)
+
+        fake = _FakeOpener([_FakeResponse(200, b"hello world", content_type="text/plain")])
+        guard.urllib.request.build_opener = lambda *a, **kw: fake
+        result = guard.fetch_public_url("http://8.8.8.8/ok", "test-caller")
+        check("a normal public 200 response returns its body and content-type",
+              result.body == b"hello world" and result.content_type == "text/plain", result)
+    finally:
+        guard.urllib.request.build_opener = real_build_opener
 
 finally:
     for k, v in _SAVED_ENV.items():

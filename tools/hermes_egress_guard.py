@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
+#
+# 1.3.0 (2026-12-03) — S48, found while designing hermes-rag-discovery-acquire.py (a new tool
+# that fetches an arbitrary, previously-unknown public URL resolved from untrusted LLM-extracted
+# content): no SSRF protection existed anywhere in this codebase for that case, and
+# check_destination() is structurally the wrong tool for it -- a (caller, pre-registered-
+# destination) allowlist that unconditionally ALLOWS this fleet's own internal subnets
+# regardless of caller, and has no way to pre-register a destination that isn't known until a
+# search/extraction result resolves it. New assert_public_fetch_target()/fetch_public_url()
+# (new UnsafeFetchTarget/TooManyRedirects exceptions) close this: reject non-http(s) schemes,
+# check every resolved address against both generic `ipaddress` private/loopback/link-local/
+# cloud-metadata ranges AND this module's own _is_internal() (neither alone is sufficient --
+# this fleet's 100.64.0.0/10 tailnet isn't IANA-private, and plain RFC1918 isn't in
+# _INTERNAL_NETWORKS), and re-validate every redirect hop before following it (a plain
+# urlopen() would otherwise let a validated URL's 302 silently reach an internal target with no
+# second check -- the classic redirect-based SSRF bypass). check_destination()/check_tool_call()
+# themselves are unchanged; this is purely additive.
 #
 # 1.2.0 (2026-10-18) — S40 Phase D (Tier B, design doc §7): check_tool_call(name, arguments_json)
 # is the structural tripwire for hermes-router.py's response-handling path. Two checks: `name`
@@ -88,10 +104,13 @@ import ipaddress
 import json
 import os
 import re
+import socket
+import urllib.error
 import urllib.request
+from collections import namedtuple
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 
 REGISTRY_PATH = Path(os.environ.get(
     "HERMES_TOOL_REGISTRY",
@@ -245,6 +264,120 @@ def check_destination(url_or_host, caller):
         reason = f"{host!r} is not on this caller's egress whitelist"
         _report_denial(caller, host, reason)
         raise EgressDenied(f"{caller}: {reason}")
+
+
+# ── SSRF-safe fetch of an arbitrary, previously-unknown public URL (1.3.0, S48) ────────────────
+#
+# check_destination() above is the wrong tool for this: it's a (caller, pre-registered-
+# destination) allowlist, and it unconditionally ALLOWS this fleet's own internal subnets
+# (_is_internal(), regardless of caller or registry) -- exactly backwards for "fetch an
+# arbitrary public URL, block private/internal targets," which has no destination to
+# pre-register in the first place. This is a second, narrower sub-question under this module's
+# same ownership (Layer 3: what an outbound call is allowed to target): not "is this a known
+# destination" but "is this resolved network location a legitimate public target at all."
+
+FetchResult = namedtuple("FetchResult", ["final_url", "status", "content_type", "body"])
+
+
+class UnsafeFetchTarget(Exception):
+    """Raised by assert_public_fetch_target()/fetch_public_url() when a resolved destination is
+    not a legitimate public internet target. Deliberately distinct from EgressDenied: that one
+    is an allowlist mismatch against a KNOWN destination; this one means there was never a
+    registry row to check -- the destination is arbitrary, resolved from untrusted content
+    (an LLM-extracted candidate title, a search result), and turned out to resolve to a
+    private/loopback/link-local/fleet-internal address instead of a real public one."""
+
+
+class TooManyRedirects(Exception):
+    """Raised by fetch_public_url() when a redirect chain exceeds max_redirects -- a loop-safety
+    limit, kept distinct from UnsafeFetchTarget (which is a verdict about one target, not a
+    limit on how many hops were followed to find it)."""
+
+
+def assert_public_fetch_target(url, caller):
+    """Raises UnsafeFetchTarget unless `url` is a real, globally-routable http(s) target.
+    Checks the union of two independent conditions -- neither is sufficient alone:
+
+      - Python's own `ipaddress` per-address properties (is_private/is_loopback/is_link_local/
+        is_multicast/is_reserved/is_unspecified) -- covers RFC1918 (10/8, 172.16/12, 192.168/16)
+        and link-local/cloud-metadata (169.254.0.0/16, e.g. the AWS/GCP/Azure metadata endpoint
+        at 169.254.169.254), none of which _is_internal() below treats as internal (by design --
+        see its own module-level docstring: 10.0.0.0/8 is NOT blanket-internal here).
+      - This module's own _is_internal()/_INTERNAL_NETWORKS (line 105) -- catches this fleet's
+        own specific control/data/RDMA/tailnet subnets, including 100.64.0.0/10 (tailscale's
+        CGNAT range), which the generic `ipaddress` properties do NOT classify as private.
+
+    Every resolved address is checked, not just the first -- a resolver can legitimately return
+    a public address alongside a private one for the same hostname. Returns the validated host
+    on success.
+
+    Named, deliberately accepted residual risk: a DNS-rebinding TOCTOU between this check and
+    the real connection a moment later (fetch_public_url(), below) is NOT closed -- both
+    independently re-resolve the hostname rather than pinning one address for the actual
+    socket. Accepted for this fleet's real threat model here (the untrusted input is an
+    extracted title or search query, not an attacker with live DNS control timed to this one
+    fetch), stated plainly rather than silently assumed covered."""
+    scheme = urlparse(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        raise UnsafeFetchTarget(f"{caller}: unsupported scheme {scheme!r} in {url!r}")
+    host = _extract_host(url)
+    if not host:
+        raise UnsafeFetchTarget(f"{caller}: could not parse a destination host out of {url!r}")
+    try:
+        candidates = [ipaddress.ip_address(host)]
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError as exc:
+            raise UnsafeFetchTarget(f"{caller}: could not resolve host {host!r}: {exc}") from exc
+        candidates = {ipaddress.ip_address(info[4][0]) for info in infos}
+    for ip in candidates:
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
+                or ip.is_reserved or ip.is_unspecified or _is_internal(str(ip))):
+            raise UnsafeFetchTarget(f"{caller}: {host!r} resolves to non-public address {ip}")
+    return host
+
+
+class _NoFollowRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Turns every 3xx into a raised HTTPError instead of urllib's own default silent
+    auto-follow. fetch_public_url()'s own redirect loop (below) re-validates each hop's
+    Location via assert_public_fetch_target() BEFORE ever connecting to it -- without this
+    override, urlopen() would follow a validated URL's malicious redirect straight to an
+    internal target with no second check at all, the classic redirect-based SSRF bypass."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def fetch_public_url(url, caller, timeout=30, max_bytes=5_000_000, max_redirects=5, headers=None):
+    """The actual outbound fetch for an arbitrary, previously-unknown public URL. Re-validates
+    every redirect hop via assert_public_fetch_target() before following it, so validation and
+    connection are never separated by an exploitable gap at a redirect boundary (see
+    _NoFollowRedirectHandler's own docstring for why that gap matters). Raises UnsafeFetchTarget
+    on an unsafe target (initial or any redirect hop) or an oversized response, TooManyRedirects
+    past `max_redirects`, or lets a non-redirect HTTPError/URLError propagate as-is."""
+    opener = urllib.request.build_opener(_NoFollowRedirectHandler)
+    current = url
+    for _ in range(max_redirects + 1):
+        assert_public_fetch_target(current, caller)
+        req = urllib.request.Request(current, headers=headers or {})
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                body = resp.read(max_bytes + 1)
+                if len(body) > max_bytes:
+                    raise UnsafeFetchTarget(
+                        f"{caller}: response from {current!r} exceeded {max_bytes} bytes")
+                return FetchResult(current, resp.status, resp.headers.get("Content-Type", ""), body)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (301, 302, 303, 307, 308):
+                location = exc.headers.get("Location")
+                if not location:
+                    raise UnsafeFetchTarget(
+                        f"{caller}: redirect from {current!r} with no Location header") from exc
+                current = urljoin(current, location)
+                continue
+            raise
+    raise TooManyRedirects(f"{caller}: exceeded {max_redirects} redirects starting from {url!r}")
 
 
 def report_denial(caller, attempted, reason):

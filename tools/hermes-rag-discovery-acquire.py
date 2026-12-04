@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+# Version: 1.0.0
+#
+# 1.0.0 (2026-12-03) — S48: the first real acquisition tool for discovery_candidates.
+# hermes-rag-source-discovery.py only ever recorded a decision (archived/archived-indexed/
+# declined); nothing fetched, chunked, or embedded anything until now. This tool picks up every
+# archived-indexed candidate and actually retrieves it:
+#   1. Resolve a URL -- the extractor's own optional capture (hermes-rag-source-discovery.py
+#      1.8.0's resolved_url column) first, then a free regex over source_citation (most
+#      feeds-corpus citations already carry the real article URL, hermes-feed-reader.py's own
+#      build_citation()), and only then a small, conservative Tavily search budget per run
+#      (TAVILY_RESOLVE_PER_RUN) -- hermes-websearch.py's own header documents a "never
+#      automatic, never first-resort" search philosophy this background use is in real tension
+#      with, hence the deliberately small default rather than clearing the backlog fast.
+#   2. Fetch it through hermes_egress_guard.fetch_public_url() (1.3.0) -- never a raw urllib
+#      call. The candidate's title/URL ultimately originates from untrusted, LLM-extracted
+#      third-party content (podcast transcripts, news articles), so this goes through the new
+#      SSRF-safe primitive built specifically for this, not the registry-based
+#      check_destination() (wrong tool for an arbitrary, previously-unknown destination).
+#   3. Extract real text: a PDF (an arXiv paper, or anything else that resolves to one) via
+#      hermes_doc_to_markdown.py (already a dependency, pymupdf4llm); everything else via a
+#      small stdlib-only HTML extractor (no bs4 — matches hermes-market-sync.py's own stated
+#      "stdlib over bs4" policy).
+#   4. Screen it through the same L1+L2 content guard hermes-retrieve.py/hermes-websearch.py
+#      already apply to untrusted retrieved/searched content, once over the whole document
+#      before chunking.
+#   5. Chunk (header-aware for the PDF/markdown path, paragraph-grouped for HTML — the exact
+#      dispatch-by-shape pattern hermes-rag-ingest-kb.py already uses), embed, and insert under
+#      a new "discovered" corpus.
+#
+# Realistic scope, stated plainly rather than overpromised: `book`/`podcast` candidates can
+# only resolve to a page ABOUT the work (a review, a show-notes page) -- there is no general
+# mechanism here to acquire a book's full text or an arbitrary podcast's actual transcript
+# (that needs per-show fetchers like hermes-podcast-retriever.py already builds for exactly two
+# named shows). Every chunk from such a candidate carries an explicit "about-page, not the full
+# work" note in its own citation, so a query-time result is never presented as the real thing.
+"""
+hermes-rag-discovery-acquire.py — S48 (IMPLEMENTATION_PLAN.md). Fetches, chunks, and indexes
+discovery_candidates rows already decided `archived-indexed` by hermes-rag-source-discovery.py
+(or hermes-rag-discovery-portal.py) -- the "a real yes gets its own narrow, scoped acquisition
+tool" step both of those have always deferred, until a real approved backlog existed.
+
+Usage:
+    /opt/hermes/venvs/rag/bin/python3 hermes-rag-discovery-acquire.py acquire \\
+        [--dry-run] [--limit N] [--type {book,paper,podcast,article,site,other}] [--no-tavily]
+
+--dry-run still performs real URL resolution (including a real Tavily search, within the same
+budget) and a real fetch/screen/chunk-count, so the printed preview is honest -- it only skips
+every database write (resolved_url, acquired_at/acquire_attempts/acquire_error, chunks/
+vec_chunks).
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from html.parser import HTMLParser
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hermes_doc_to_markdown as doc2md  # noqa: E402
+import hermes_egress_guard  # noqa: E402
+import hermes_injection_guard  # noqa: E402
+import hermes_rag_common as rag  # noqa: E402
+
+CALLER = "hermes-rag-discovery-acquire.py"
+
+REPO_DIR = str(Path.home() / "HermesAgentV5")
+VAULT_SCRIPT = f"{REPO_DIR}/tools/vault-get-secret.sh"
+
+SPARK_IP = os.environ.get("SPARK_LAN_IP", "10.129.1.15")
+GUARD_URL = os.environ.get("GUARD_URL", f"http://{SPARK_IP}:8096").rstrip("/")
+GUARD_TOKEN = os.environ.get("GUARD_TOKEN", "")  # empty by default -- no wrapper injects this
+# for a oneshot tool with no wrapper script; L1 (always runs) is the real protection here, L2
+# is the same best-effort/fail-open extra every specialist already treats it as when unset.
+
+TAVILY_URL = os.environ.get("TAVILY_URL", "https://api.tavily.com/search")
+TAVILY_MAX_RESULTS = int(os.environ.get("TAVILY_MAX_RESULTS", "5"))
+
+CORPUS = "discovered"
+MAX_CHUNK_CHARS = 1800
+ACQUIRE_LIMIT_PER_RUN = 50
+# Small and conservative, direct operator decision (2026-12-03): background Tavily resolution
+# is in real tension with hermes-websearch.py's own "never automatic, never first-resort"
+# search philosophy, plus genuine API cost/quota at full-backlog scale (~6,860 candidates with
+# no stored URL at the time this shipped). This throttles it to a bounded exception, not
+# unlimited background search -- the backlog drains slowly across many runs, on purpose.
+TAVILY_RESOLVE_PER_RUN = 12
+MAX_ACQUIRE_ATTEMPTS = 3
+FETCH_TIMEOUT = 30
+MAX_FETCH_BYTES = 5_000_000
+MAX_REDIRECTS = 5
+# Same Mozilla-compatible shape hermes-feed-reader.py already found necessary (some hosts 403 a
+# bare urllib/curl UA on Akamai-fingerprinted edges, but accept one that looks like a real
+# browser-compatible client) -- named for this tool specifically, not copied verbatim, since
+# claiming to be a different tool would be dishonest.
+USER_AGENT = ("Mozilla/5.0 (compatible; HermesRAGAcquire/1.0; "
+              "+https://github.com/madbikernc/HermesAgentV5)")
+
+VALID_TYPES = {"book", "paper", "podcast", "article", "site", "other"}
+ABOUT_PAGE_TYPES = {"book", "podcast"}
+
+ARXIV_ABS_RE = re.compile(r"^https?://arxiv\.org/abs/([^/?#]+)", re.I)
+CITATION_URL_RE = re.compile(r"https?://\S+")
+
+
+def log(msg):
+    print(f"[hermes-rag-discovery-acquire] {msg}", flush=True)
+
+
+def _post(url, payload, token=None, timeout=15):
+    req = urllib.request.Request(
+        url, data=json.dumps(payload).encode(), method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
+
+
+def vault_get_tavily_api_key():
+    try:
+        result = subprocess.run([VAULT_SCRIPT, "TAVILY_API_KEY", "password"],
+                                 capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def arxiv_pdf_url_if_match(url):
+    m = ARXIV_ABS_RE.match(url)
+    return f"https://arxiv.org/pdf/{m.group(1)}" if m else None
+
+
+def extract_url_from_citation(source_citation):
+    """A plain regex over source_citation -- free, no search needed. hermes-feed-reader.py's
+    own build_citation() already appends the real article URL to every feeds-corpus mention, so
+    this alone resolves a large share of the backlog before Tavily is ever considered."""
+    m = CITATION_URL_RE.search(source_citation or "")
+    if not m:
+        return None
+    return m.group(0).rstrip(").,;]>\"'")
+
+
+class _TextExtractor(HTMLParser):
+    """Visible-text extraction, skipping script/style/head/noscript -- modeled on (not imported
+    from) hermes-podcast-retriever.py's own _TextExtractor; one prior caller in a hyphenated
+    file doesn't justify forcing a cross-file import. Deliberately joined on blank lines, not
+    single newlines, as a `html_to_text()` -- chunk_for_insert() below needs real paragraph
+    boundaries to split on (rag.group_blocks() expects `text.split("\\n\\n")`)."""
+
+    _SKIP = {"script", "style", "head", "noscript"}
+
+    def __init__(self):
+        super().__init__()
+        self._skip_depth = 0
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self._SKIP:
+            self._skip_depth += 1
+
+    def handle_endtag(self, tag):
+        if tag in self._SKIP and self._skip_depth:
+            self._skip_depth -= 1
+
+    def handle_data(self, data):
+        if not self._skip_depth:
+            text = data.strip()
+            if text:
+                self.parts.append(text)
+
+
+def html_to_text(html):
+    parser = _TextExtractor()
+    parser.feed(html)
+    return "\n\n".join(parser.parts)
+
+
+def tavily_resolve(title, candidate_type, api_key):
+    """Local duplicate of hermes-websearch.py's own tavily_search() shape -- duplicated rather
+    than imported, same hyphenated-filename convention every other cross-tool reuse in this
+    project already follows. check_destination() covers only this fixed, known Tavily
+    destination; the actual webpage/PDF this resolves to goes through fetch_public_url()
+    instead (see that function's own docstring for why)."""
+    hermes_egress_guard.check_destination(TAVILY_URL, CALLER)
+    hint = {"book": "book", "podcast": "podcast episode", "paper": "research paper"}.get(candidate_type, "")
+    query = f"{title} {hint}".strip()
+    body = {
+        "api_key": api_key,
+        "query": query,
+        "search_depth": "basic",
+        "max_results": TAVILY_MAX_RESULTS,
+        "include_answer": False,
+    }
+    result = _post(TAVILY_URL, body, timeout=30)
+    results = result.get("results", [])
+    return results[0]["url"] if results else None
+
+
+def _persist_resolved_url(conn, cid, url):
+    conn.execute("UPDATE discovery_candidates SET resolved_url=? WHERE id=?", (url, cid))
+    conn.commit()
+
+
+def resolve_url(conn, candidate, tavily_api_key, tavily_budget, no_tavily, dry_run):
+    """Returns (url_or_None, throttled: bool). `throttled` is True only when no real resolution
+    attempt could be made at all this run (no Tavily key, --no-tavily, or budget exhausted) --
+    distinct from a real Tavily call that ran and found nothing, which IS a real attempt. The
+    caller (acquire_one()) must never bump acquire_attempts for a throttled skip: the candidate
+    stays eligible next run with fresh budget, forever, until either resolved or a real attempt
+    actually fails MAX_ACQUIRE_ATTEMPTS times.
+
+    Persists a newly-resolved URL immediately (unless dry_run), independent of whether fetching/
+    screening/chunking it later succeeds -- so it's never re-searched on a later run."""
+    if candidate["resolved_url"]:
+        return candidate["resolved_url"], False
+    url = extract_url_from_citation(candidate["source_citation"])
+    if url:
+        if not dry_run:
+            _persist_resolved_url(conn, candidate["id"], url)
+        return url, False
+    if no_tavily or not tavily_api_key:
+        return None, True
+    if tavily_budget[0] <= 0:
+        return None, True
+    tavily_budget[0] -= 1  # consumed even on --dry-run, so its preview reflects real throttling
+    try:
+        url = tavily_resolve(candidate["title"], candidate["type"], tavily_api_key)
+    except Exception as exc:
+        log(f"candidate {candidate['id']}: Tavily resolution failed: {exc}")
+        return None, False
+    if url and not dry_run:
+        _persist_resolved_url(conn, candidate["id"], url)
+    return url, False
+
+
+def fetch_and_extract(url, candidate_type):
+    """Returns (text, is_markdown, extraction_note). Raises on any failure -- caught by
+    acquire_one(), which records the reason as acquire_error. Dispatches by sniffed
+    content-type/URL shape, not the candidate's own `type` (a `book` can resolve to a PDF same
+    as a `paper` can resolve to an HTML page)."""
+    arxiv_pdf = arxiv_pdf_url_if_match(url)
+    fetch_url = arxiv_pdf or url
+    result = hermes_egress_guard.fetch_public_url(
+        fetch_url, CALLER, timeout=FETCH_TIMEOUT, max_bytes=MAX_FETCH_BYTES,
+        max_redirects=MAX_REDIRECTS,
+        headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/pdf,*/*"},
+    )
+    is_pdf = "pdf" in result.content_type.lower() or result.final_url.lower().endswith(".pdf")
+    if is_pdf:
+        # Written to its own fresh throwaway directory -- the download is untrusted content,
+        # same discipline this project applies to any fetched/extracted archive.
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / "document.pdf"
+            pdf_path.write_bytes(result.body)
+            try:
+                text = doc2md.to_markdown(pdf_path)
+            except Exception as exc:
+                raise RuntimeError(f"could not convert PDF to markdown: {exc}") from exc
+        is_markdown = True
+    else:
+        html = result.body.decode("utf-8", errors="replace")
+        text = html_to_text(html)
+        is_markdown = False
+    if not text.strip():
+        raise RuntimeError("no extractable text")
+    extraction_note = "about-page, not the full work" if candidate_type in ABOUT_PAGE_TYPES else None
+    return text, is_markdown, extraction_note
+
+
+def screen(text, tag):
+    """Same L1+L2 pattern hermes-retrieve.py/hermes-websearch.py already apply to untrusted
+    retrieved/searched content -- run once over the whole extracted document before chunking
+    (an injection pattern anywhere in the page is already caught by a whole-text L1 scan, and
+    re-running L2 per chunk would just multiply classify calls for no extra safety). Fails open
+    on L2-unreachable, same as the precedent."""
+    hits = hermes_injection_guard.scan_messages([{"role": "tool", "content": text}])
+    severity = hermes_injection_guard.overall_severity(hits)
+    if severity == "block":
+        categories = sorted({cat for r in hits for cat in r["hits"]})
+        log(f"Layer 1 BLOCKED {tag}: categories={categories}")
+        return False
+    if GUARD_TOKEN:
+        try:
+            verdict = _post(f"{GUARD_URL}/classify", {"text": text[:8000]}, GUARD_TOKEN, timeout=10)
+            if verdict.get("hit"):
+                log(f"Layer 2 BLOCKED {tag}: score={verdict.get('score')}")
+                return False
+        except Exception as exc:
+            log(f"Layer 2 unreachable for {tag}, proceeding on Layer 1 alone: {exc}")
+    return True
+
+
+def chunk_for_insert(text, is_markdown):
+    """The exact dispatch-by-shape pattern hermes-rag-ingest-kb.py already uses: header-aware
+    chunking for markdown-shaped text (the PDF/arXiv path), paragraph-grouped otherwise (the
+    HTML path, which has no real heading structure to key on)."""
+    if is_markdown:
+        return list(rag.chunk_file(text, MAX_CHUNK_CHARS))  # [(header, body), ...]
+    return [(None, t) for t in rag.group_blocks(text.split("\n\n"), MAX_CHUNK_CHARS)]
+
+
+def select_for_acquisition(conn, limit, type_filter=None):
+    """Oldest-id-first, a deliberate backlog-drain choice -- unlike
+    hermes-rag-source-discovery.py's own newest-first scan, which exists for a different reason
+    (that backlog is never meant to fully drain); this one is."""
+    cols = ["id", "title", "type", "source_corpus", "source_citation", "resolved_url", "acquire_attempts"]
+    q = (f"SELECT {', '.join(cols)} FROM discovery_candidates "
+         "WHERE status='archived-indexed' AND acquired_at IS NULL AND acquire_attempts < ?")
+    params = [MAX_ACQUIRE_ATTEMPTS]
+    if type_filter:
+        q += " AND type=?"
+        params.append(type_filter)
+    q += " ORDER BY id LIMIT ?"
+    params.append(limit)
+    return [dict(zip(cols, row)) for row in conn.execute(q, params).fetchall()]
+
+
+def _write_chunks(conn, candidate, url, chunks, extraction_note):
+    cid = candidate["id"]
+    source_path = f"candidate-{cid}"
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    n = len(chunks)
+    # DELETE-before-INSERT, same idiom hermes-rag-ingest-kb.py already uses when a source can
+    # change -- makes a re-run after a mid-run crash idempotent by construction, no special-case
+    # recovery logic needed.
+    conn.execute("DELETE FROM chunks WHERE corpus=? AND source_path=?", (CORPUS, source_path))
+    conn.execute(
+        "DELETE FROM vec_chunks WHERE chunk_id IN "
+        "(SELECT id FROM chunks WHERE corpus=? AND source_path=?)",
+        (CORPUS, source_path),
+    )
+    base_citation = f"{candidate['title']} ({candidate['type']}) — {url}"
+    if extraction_note:
+        base_citation += f" [{extraction_note}]"
+    for idx, (header, chunk_text) in enumerate(chunks):
+        if header and header not in ("(preamble)", "(no heading)"):
+            citation = f"{base_citation} — {header}"
+        elif n > 1:
+            citation = f"{base_citation} (part {idx + 1}/{n})"
+        else:
+            citation = base_citation
+        vec = rag.embed(chunk_text)
+        cur = conn.execute(
+            "INSERT INTO chunks (corpus, source_path, section, chunk_index, chunk_text, "
+            "citation, content_hash, ingested_at) VALUES (?,?,?,?,?,?,?,?)",
+            (CORPUS, source_path, header, idx, chunk_text, citation, rag.content_hash(chunk_text), now),
+        )
+        conn.execute(
+            "INSERT INTO vec_chunks (chunk_id, embedding) VALUES (?, ?)",
+            (cur.lastrowid, rag.pack_vec(vec)),
+        )
+    conn.execute(
+        "UPDATE discovery_candidates SET acquired_at=?, resolved_url=?, acquire_error=NULL WHERE id=?",
+        (now, url, cid),
+    )
+    conn.commit()
+
+
+def _record_failure(conn, cid, reason, dry_run):
+    if dry_run:
+        print(f"[dry-run] candidate {cid}: would record failure: {reason}")
+        return
+    conn.execute(
+        "UPDATE discovery_candidates SET acquire_attempts=acquire_attempts+1, acquire_error=? WHERE id=?",
+        (reason, cid),
+    )
+    conn.commit()
+
+
+def acquire_one(conn, candidate, tavily_api_key, tavily_budget, no_tavily, dry_run):
+    """Wrapped in a broad except so one candidate's unexpected failure never aborts the whole
+    run -- same resilience precedent hermes-rag-source-discovery.py's own per-batch guard
+    already follows. Returns one of "acquired"/"failed"/"throttled"/"dry-run"."""
+    cid = candidate["id"]
+    try:
+        url, throttled = resolve_url(conn, candidate, tavily_api_key, tavily_budget, no_tavily, dry_run)
+        if not url:
+            if throttled:
+                return "throttled"
+            _record_failure(conn, cid, "could not resolve a URL", dry_run)
+            return "failed"
+
+        text, is_markdown, extraction_note = fetch_and_extract(url, candidate["type"])
+
+        if not screen(text, tag=f"candidate-{cid}"):
+            _record_failure(conn, cid, "content screen rejected (L1/L2)", dry_run)
+            return "failed"
+
+        chunks = chunk_for_insert(text, is_markdown)
+        if not chunks:
+            _record_failure(conn, cid, "no chunks produced", dry_run)
+            return "failed"
+
+        if dry_run:
+            note = f" [{extraction_note}]" if extraction_note else ""
+            print(f"[dry-run] candidate {cid} ({candidate['type']}) {candidate['title']!r} "
+                  f"-> {url}: {len(chunks)} chunk(s) would be (re)embedded{note}")
+            return "dry-run"
+
+        _write_chunks(conn, candidate, url, chunks, extraction_note)
+        log(f"candidate {cid}: acquired, {len(chunks)} chunk(s) from {url}")
+        return "acquired"
+    except Exception as exc:
+        _record_failure(conn, cid, str(exc)[:500], dry_run)
+        log(f"candidate {cid}: failed: {exc}")
+        return "failed"
+
+
+def cmd_acquire(args):
+    conn = rag.connect_discovery()
+    tavily_api_key = "" if args.no_tavily else vault_get_tavily_api_key()
+    if not args.no_tavily and not tavily_api_key:
+        log("WARNING: could not fetch TAVILY_API_KEY from vault -- Tavily resolution disabled "
+            "for this run, only resolved_url/source_citation URLs will be used")
+    tavily_budget = [TAVILY_RESOLVE_PER_RUN]
+
+    candidates = select_for_acquisition(conn, args.limit, args.type)
+    if not candidates:
+        print("No candidates ready for acquisition.")
+        return 0
+
+    counts = {}
+    tavily_used = 0
+    for candidate in candidates:
+        before = tavily_budget[0]
+        outcome = acquire_one(conn, candidate, tavily_api_key, tavily_budget, args.no_tavily, args.dry_run)
+        counts[outcome] = counts.get(outcome, 0) + 1
+        tavily_used += before - tavily_budget[0]
+
+    print(f"{len(candidates)} candidate(s) attempted: {counts.get('acquired', 0)} acquired, "
+          f"{counts.get('failed', 0)} failed, {counts.get('throttled', 0)} throttle-skipped "
+          f"(retry next run), {tavily_used}/{TAVILY_RESOLVE_PER_RUN} Tavily search(es) used.")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_acquire = sub.add_parser("acquire")
+    p_acquire.add_argument("--dry-run", action="store_true")
+    p_acquire.add_argument("--limit", type=int, default=ACQUIRE_LIMIT_PER_RUN)
+    p_acquire.add_argument("--type", choices=sorted(VALID_TYPES), default=None)
+    p_acquire.add_argument("--no-tavily", action="store_true")
+
+    args = ap.parse_args()
+    if args.cmd == "acquire":
+        return cmd_acquire(args)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
