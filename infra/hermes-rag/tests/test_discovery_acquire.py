@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
 #
-# 1.2.0 (2026-12-03) — coverage for 1.0.2's class/id chrome heuristic: the exact real Wikipedia
+# 1.3.0 (2026-12-03) — regression coverage for 1.0.3: the real bug this exact scenario was
+# caught live by redeploying, not by any offline test, since none existed for it until now. A
+# root <html> tag carrying a long hyphenated feature-flag class soup (the exact real Wikipedia
+# shape, containing "...header...", "...menu...", "...toc..." as hyphen-delimited segments) must
+# never blank the whole page; real article content below it must still extract.
+#
+# 1.2.0 — coverage for 1.0.2's class/id chrome heuristic: the exact real Wikipedia
 # interlanguage-switcher markup shape (a plain <div id="p-lang-btn" class="...mw-portlet-lang">,
 # not <nav>/<aside>) is excluded; a void element (<img>/<br>) inside real content never
 # desyncs the skip stack for what follows; a legitimate paragraph that happens to contain the
@@ -189,6 +195,21 @@ def main():
     check("a real paragraph merely containing the word 'menu' in its TEXT (not an attribute) "
           "is not excluded -- the heuristic matches class/id values, never text content",
           "dinner menu changes" in acq.html_to_text(menu_word_page))
+
+    print("\n[1.0.3 regression: a root <html> feature-flag class soup must never blank the page]")
+    root_soup_page = (
+        '<html class="client-nojs vector-feature-language-in-header-enabled '
+        'vector-feature-main-menu-pinned-disabled vector-feature-toc-pinned-clientpref-1" '
+        'lang="en">'
+        '<body class="mediawiki skin-vector-2022 ns-0">'
+        "<p>Reuters is one of the largest news agencies in the world.</p>"
+        "<p>It employs around 2,500 journalists.</p>"
+        "</body></html>"
+    )
+    text = acq.html_to_text(root_soup_page)
+    check("real article content survives a root <html>/<body> feature-flag class soup "
+          "(the exact real bug this version fixes -- 1.0.2 blanked this to 0 chars)",
+          "largest news agencies" in text and "2,500 journalists" in text, text)
 
     print("\n[Tavily-budget throttling -- never counted as a failed attempt]")
     acq.tavily_resolve = lambda title, ctype, key: "https://example.com/found"

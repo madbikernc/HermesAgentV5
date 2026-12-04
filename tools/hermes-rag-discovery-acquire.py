@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 1.0.2
+# Version: 1.0.3
+#
+# 1.0.3 (2026-12-03) — real regression, caught before it could stay live: redeploying 1.0.2 and
+# re-acquiring the same real Reuters page returned "no extractable text" -- 0 chars, the whole
+# page blanked. Root cause confirmed against the real markup, not guessed: MediaWiki's `<html>`
+# tag itself carries a long CSS feature-flag class soup containing hyphen-delimited segments
+# "...header...", "...menu...", "...toc..." (e.g. "vector-feature-language-in-header-enabled"),
+# which 1.0.2's own `\b(...)\b` regex matched as isolated words (hyphens are non-word chars, so
+# `\b` still finds a boundary around a segment buried inside a long compound token) -- tripping
+# the skip at the document ROOT and shadowing every real descendant underneath it. Fix: dropped
+# "menu"/"toc"/"header"/"footer" from _CHROME_CLASS_RE entirely (too generic/overloaded as bare
+# words against arbitrary real-world class soups); moved header/footer's real signal to
+# _SKIP_TAGS instead (exact semantic-tag-name matching, confirmed safe in the same real markup:
+# `<header class="vector-header...">` genuinely does wrap exactly the chrome 1.0.1/1.0.2 already
+# target); and excluded `<html>`/`<body>` from the class/id check outright, independent of which
+# terms remain, since real chrome is never the document root itself -- closing the whole class
+# of root-level-class-soup risk, not just today's three words. Re-verified live against the real
+# page: extracts real article text again, language-switcher and sidebar-menu panels both still
+# correctly excluded. See _TextExtractor's own docstring for the full account.
 #
 # 1.0.2 (2026-12-03) — direct operator follow-up request ("try to get rid of language switcher
 # too"): re-acquiring the same real Wikipedia page under 1.0.1 showed the nav/aside skip fixed
@@ -189,19 +207,41 @@ class _TextExtractor(HTMLParser):
     popping on a (non-existent) </img> end would silently desync the stack for the rest of the
     page. Known, stated limitation, same discipline as 1.0.1's own: a skip-worthy element using
     none of _CHROME_CLASS_RE's terms in its class/id still leaks through -- this is a heuristic
-    over class/id naming conventions, not a layout/visibility analysis."""
+    over class/id naming conventions, not a layout/visibility analysis.
 
-    _SKIP_TAGS = {"script", "style", "head", "noscript", "nav", "aside"}
+    1.0.3, found live redeploying 1.0.2 against this exact Wikipedia page: the fix above blanked
+    the ENTIRE page (0 chars extracted). Root cause, confirmed by inspecting the real markup
+    rather than guessing: MediaWiki puts a long CSS feature-flag class soup on `<html>` itself --
+    "...vector-feature-language-in-**header**-enabled vector-feature-main-**menu**-pinned...
+    vector-**toc**-available..." -- and `\\bheader\\b`/`\\bmenu\\b`/`\\btoc\\b` all match a
+    hyphen-delimited segment of that soup (hyphens are non-word characters, so `\\b` still finds
+    a boundary around a segment buried inside a long compound token), tripping the skip at the
+    document root and shadowing every real descendant. "toc"/"menu"/"header"/"footer" are too
+    generic/overloaded as bare words to safely substring-match against arbitrary real-world class
+    soups -- dropped from _CHROME_CLASS_RE entirely (every case 1.0.2 actually fixed, confirmed
+    live, matched on "dropdown"/"portlet"/"interlanguage"/"interwiki" instead, so nothing is lost
+    by dropping them). `<header>`/`<footer>` moved to _SKIP_TAGS instead -- real, semantic HTML5
+    landmark tags (confirmed in the same real markup: `<header class="vector-header...">` really
+    does wrap exactly the chrome 1.0.1/1.0.2 already target), same safe exact-tag-name mechanism
+    nav/aside already use, carrying none of class-soup substring matching's risk. `<html>`/
+    `<body>` are also now excluded from the class/id check outright, independent of which terms
+    remain -- real navigational chrome is never the document root itself, only ever a nested
+    descendant container, so this closes the whole class of root-level-class-soup risk rather
+    than just today's three words."""
+
+    _SKIP_TAGS = {"script", "style", "head", "noscript", "nav", "aside", "header", "footer"}
     _VOID_ELEMENTS = {"area", "base", "br", "col", "embed", "hr", "img", "input",
                        "link", "meta", "param", "source", "track", "wbr"}
-    # Real evidence, not speculation, for "dropdown"/"menu"/"interlanguage"/"portlet": all four
-    # appear verbatim in the live Wikipedia markup quoted above. nav/navigation/sidebar/toc/
-    # breadcrumb/footer/header are the same standard chrome-naming convention extended to the
-    # rest of the open web generally, not Wikipedia-specific -- all are terms a real article's
-    # own prose essentially never carries in a class/id attribute.
+    _ROOT_TAGS = {"html", "body"}  # never attribute-matched -- see 1.0.3 docstring note
+    # Real evidence, not speculation: "dropdown"/"portlet"/"interlanguage"/"interwiki" all
+    # appear verbatim in the live Wikipedia markup quoted above. nav/navigation/sidebar/
+    # breadcrumb extend the same standard chrome-naming convention to the rest of the open web
+    # generally, not Wikipedia-specific. "menu"/"toc"/"header"/"footer" were tried and REMOVED in
+    # 1.0.3 -- all four are common enough as bare words in unrelated feature-flag/state class
+    # soups (see 1.0.3's own docstring note) that they cost more in false positives than they
+    # were ever worth; header/footer's real signal moved to _SKIP_TAGS above instead.
     _CHROME_CLASS_RE = re.compile(
-        r"\b(nav|navigation|menu|sidebar|dropdown|portlet|interlanguage|interwiki|"
-        r"toc|breadcrumb|footer|header)\b",
+        r"\b(nav|navigation|sidebar|dropdown|portlet|interlanguage|interwiki|breadcrumb)\b",
         re.I,
     )
 
@@ -211,14 +251,16 @@ class _TextExtractor(HTMLParser):
         self._skip_depth = 0
         self.parts = []
 
-    def _is_chrome(self, attrs):
+    def _is_chrome(self, tag, attrs):
+        if tag in self._ROOT_TAGS:
+            return False
         return any(name in ("class", "id") and value and self._CHROME_CLASS_RE.search(value)
                    for name, value in attrs)
 
     def handle_starttag(self, tag, attrs):
         if tag in self._VOID_ELEMENTS:
             return
-        trigger = tag in self._SKIP_TAGS or self._is_chrome(attrs)
+        trigger = tag in self._SKIP_TAGS or self._is_chrome(tag, attrs)
         self._skip_stack.append(trigger)
         if trigger:
             self._skip_depth += 1
