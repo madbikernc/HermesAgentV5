@@ -1,4 +1,10 @@
-// Version: 1.4.3
+// Version: 1.4.4
+// 1.4.4 (2026-12-04, direct operator report "breakBlock is not a command"): new check for
+// index.js's 4.19.0 fix -- invalidCommandNotice() tracks a rejected command name's total attempt
+// count across the bot's whole runtime, confirming it escalates on the 3rd identical rejection
+// even with a different, non-rejection result in between, and that a different rejected name
+// starts its own count from zero.
+//
 // 1.4.3 (2026-12-04, fleet health check): two new checks for index.js's 4.17.0/4.18.0 fixes --
 // the new "health" listener that diffs bot.health to populate lastDamageTaken/lastDamageTime
 // (mineflayer never sets these itself, confirmed from 93/93 real deaths logging the death
@@ -544,6 +550,18 @@ await check('Direct finding 2026-12-04 (one !searchWiki result logged and replay
   assert.equal(c.truncateResult('short'), 'short', 'well under the cap is untouched');
   const truncated = c.truncateResult('x'.repeat(1500));
   assert.equal(truncated, 'x'.repeat(1000) + '...[truncated]', 'cut at the cap with a visible marker, not silently');
+});
+
+await check('Direct finding 2026-12-04 ("breakBlock is not a command," a real log error the operator flagged, retried 8x non-consecutively over ~5h with no escalation): invalidCommandNotice() tracks a rejected command name across the whole runtime, not just consecutive repeats', () => {
+  const c = vm.createContext({});
+  vm.runInContext(between(index, 'const invalidCommandAttempts', '\nasync function decisionTick'), c);
+  assert.equal(c.invalidCommandNotice('!breakBlock is not a command.'), '', 'no notice on the 1st attempt');
+  assert.equal(c.invalidCommandNotice('Command result: digDown failed'), '', 'a real, non-rejection result never triggers a notice');
+  assert.equal(c.invalidCommandNotice('!breakBlock is not a command.'), '', 'no notice yet on the 2nd attempt');
+  assert.match(c.invalidCommandNotice('!breakBlock is not a command.'), /!breakBlock does not exist and never will/,
+    'the 3rd identical rejection must escalate, even though the 2nd check above was a different, non-rejection result in between');
+  assert.equal(c.invalidCommandNotice('!placeFence is not a command.'), '',
+    'a DIFFERENT rejected name must start its own count from zero, not inherit breakBlock\'s total');
 });
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) console.log(`${passedCount()} unit checks passed.`);

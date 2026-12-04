@@ -1,6 +1,6 @@
 # index.js change history
 
-**Version:** 1.12.0
+**Version:** 1.14.0
 
 The change history of `services/minecraft-bots/index.js`, newest first. Until 2026-11-13 it was the
 comment block at the top of `index.js` itself (149k characters, more than the self-repair pipeline's
@@ -9,6 +9,56 @@ into subject modules (`index.js` 3.0.0, direct operator request). `index.js` kee
 line; each new version's entry goes at the top of the list below.
 
 ## Versions
+
+### 4.20.0 (2026-12-04)
+
+Direct operator report: "there seem to be a lot of claims of command argument mismatches, of
+providing too few or too many arguments to various commands." A background investigation found
+real journal evidence of two distinct recurring parsing gaps (fixed together in `commands.js`
+1.9.0 -- see that file's own changelog) and one shared stall-detector blind spot, fixed here.
+
+`commandSignature()` fell back to the full raw `reply` text -- narration included -- whenever
+`parseCommandMessage()` returned an error string (an unregistered name, a wrong arg count, or
+malformed syntax), rather than just the matched command text. Since the model's own narration
+sentence is essentially never byte-identical between retries even when the command itself is,
+`decisionTick()`'s `stalledRepeats` consecutive-repeat tracker could only ever catch a
+parse-failure loop by coincidence -- confirmed live: Amy's 14 consecutive
+`!stripMine(target_y=-59)` failures in ~11 minutes (a named-argument-syntax parse failure, fixed
+in `commands.js`) never tripped it once. `commands.js`'s existing `truncCommandMessage()` wasn't
+the right fit -- it only trims trailing text AFTER the match, keeping everything before it, so it
+can't strip a narration PREFIX at all. New `commands.js` export `matchedCommandText()` returns
+just the matched `!command(...)` text with narration stripped from both sides, regardless of
+whether it's valid -- using that as the fallback instead makes a parse failure's signature exactly
+as stable as a real command's, so the existing `STALL_REPEAT_THRESHOLD`/`STALL_HARD_BLOCK_THRESHOLD`
+machinery now actually sees a consecutive run of identical parse failures as a stall, with no new
+tracking mechanism needed for that case. (The 4.19.0 `invalidCommandAttempts` fix above remains
+separately necessary for the NON-consecutive case this fix doesn't reach.)
+
+### 4.19.0 (2026-12-04)
+
+Direct operator report of a real log error: `"!breakBlock is not a command."` Root-caused via real
+journal evidence (9 occurrences, 8 from Babs across ~5 hours, 1 from Amy): the model repeatedly
+tried to get planks from a held/nearby `oak_log` by narrating intent to "punch"/"break" it, then
+emitting the never-registered `!breakBlock("oak_log")` -- the real command for this (`!craftRecipe`)
+has nothing to do with breaking a block at all, so this reads as a plausible-sounding but wrong verb
+guess, not a typo of a real name (no close textual match exists in the real command list, ruling out
+a "did you mean" fuzzy-match fix). `commands.js`'s dispatcher is working as designed: it correctly
+rejects the name and the rejection is fed back into history every time -- but `decisionTick()`'s own
+`stalledRepeats` tracker only escalates on CONSECUTIVE identical no-progress attempts, and Babs's 8
+retries were scattered across many other successful, different commands in between, so each one
+reset the consecutive counter back to 1 and the tracker never once saw this as a stall.
+
+Fixed with a second, independent tracker: `invalidCommandAttempts` (a `Map<commandName, count>`)
+persists a rejected command name's total attempt count across the bot's whole runtime, never reset
+by an intervening different command. Past `INVALID_COMMAND_NOTICE_THRESHOLD` (3) attempts at the
+exact same never-registered name, the result text gets one extra NOTICE line stating plainly that
+the name does not exist and will never work, pointing back at the `*COMMAND DOCS` block already in
+every prompt, rather than the generic "try something different" wording the existing stall NOTICE
+uses (which assumes the command is real but just not working, a different situation).
+
+New `tests/unit/control.test.mjs` check: runs the real tracking logic via a `vm` slice, confirming
+the NOTICE appears only from the 3rd identical-name rejection onward, and that a DIFFERENT rejected
+name starts its own count from zero rather than sharing the first name's total.
 
 ### 4.18.0 (2026-12-04)
 
@@ -2089,3 +2139,5 @@ efficiency principle (§5): don't spend a model call faster than the previous on
 | 1.4.0 | 2026-11-27 | Added index.js's 4.1.0 entry: command-result feedback loop fix, found during live verification. |
 | 1.11.0 | 2026-12-04 | Added index.js's 4.17.0 entry: the "health" listener fix for the dead lastDamageTaken/lastDamageTime fields and the self_preservation flee check they gate. |
 | 1.12.0 | 2026-12-04 | Added index.js's 4.18.0 entry: MAX_COMMAND_RESULT_LEN/truncateResult() fix for unbounded command results in logs/history. |
+| 1.13.0 | 2026-12-04 | Added index.js's 4.19.0 entry: invalidCommandAttempts fix for a hallucinated, never-registered command name retried non-consecutively for hours without ever tripping the existing consecutive-only stall tracker. |
+| 1.14.0 | 2026-12-04 | Added index.js's 4.20.0 entry: commandSignature() fallback fix (commands.js's new matchedCommandText() instead of raw reply) so consecutive parse failures of any kind are visible to the existing stall tracker. |

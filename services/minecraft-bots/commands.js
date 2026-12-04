@@ -1,4 +1,19 @@
-// Version: 1.8.0
+// Version: 1.9.0
+//
+// 1.9.0 (2026-12-04, direct operator report: "a lot of claims of command argument mismatches"):
+// two real parsing gaps, confirmed from live journal evidence across every bot. (1)
+// !goToCoordinates was rejected outright 25+ times for omitting `closeness`, even though
+// skills.js's own goToPosition() already defaults that value to 2 -- params can now declare a
+// trailing `default`, making them optional (closeness: default 2) without inventing real
+// keyword-argument semantics. (2) !stripMine(target_y=-59)-style named-argument syntax (14
+// occurrences from Amy in ~11 min) matched none of commandRegex/argRegex's bare-literal
+// alternatives, so the whole arg list silently collapsed to "0 args" with no hint the real
+// problem was syntax, not a missing value -- an optional `name=` prefix is now tolerated and
+// discarded per argument (still mapped positionally; the name is never read). Also adds
+// `matchedCommandText()`, a new export index.js 4.20.0 uses to make a PARSE FAILURE's own
+// consecutive-repeat signature just as stable as a real command's -- the existing
+// `truncCommandMessage()` only trims trailing text after a match, keeping any narration prefix,
+// so it wasn't the right fit for that.
 //
 // 1.8.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 40): new `!tillAndSow`/
 // `!harvestRipeCrops`/`!startFarmPlot` commands exposing skills.js 1.9.0's farming additions --
@@ -250,7 +265,7 @@ export const actionsList = [
       x: { type: "float", description: "The x coordinate.", domain: [-Infinity, Infinity] },
       y: { type: "float", description: "The y coordinate.", domain: [-64, 320] },
       z: { type: "float", description: "The z coordinate.", domain: [-Infinity, Infinity] },
-      closeness: { type: "float", description: "How close to get to the location.", domain: [0, Infinity] },
+      closeness: { type: "float", description: "How close to get to the location. Optional, defaults to 2.", domain: [0, Infinity], default: 2 },
     },
     perform: (bot, x, y, z, closeness) => skills.goToPosition(bot, x, y, z, closeness),
   },
@@ -586,8 +601,19 @@ export function isAction(name) {
 
 // --- Parsing (ported near-verbatim from Mindcraft's own regex approach) ------------------------
 
-const commandRegex = /!(\w+)(?:\(((?:-?\d+(?:\.\d+)?|true|false|"[^"]*")(?:\s*,\s*(?:-?\d+(?:\.\d+)?|true|false|"[^"]*"))*)\))?/;
-const argRegex = /-?\d+(?:\.\d+)?|true|false|"[^"]*"/g;
+// Direct finding, 2026-12-04 (operator report: "a lot of claims of command argument mismatches"):
+// confirmed live, 14 occurrences from Amy in ~11 min, !stripMine(target_y=-59) was reported "given
+// 0 args, but requires 2 args" -- the model's named-argument style (`name=value`) matched none of
+// the bare-literal alternatives below, so the WHOLE parenthesized group failed to match and the
+// args list silently collapsed to empty, with no indication the real problem was syntax, not a
+// missing value. An optional `\w+\s*=\s*` prefix is now tolerated and discarded per argument --
+// args are still mapped positionally (the documented, and only, calling convention; the name
+// itself is never read), so this costs nothing for the normal bare-literal case and simply stops
+// penalizing the kwargs-style habit instead of inventing real keyword-argument semantics.
+const ARG_VALUE = String.raw`-?\d+(?:\.\d+)?|true|false|"[^"]*"`;
+const ARG_ITEM = String.raw`(?:\w+\s*=\s*)?(?:${ARG_VALUE})`;
+const commandRegex = new RegExp(String.raw`!(\w+)(?:\((${ARG_ITEM}(?:\s*,\s*${ARG_ITEM})*)\))?`);
+const argRegex = new RegExp(String.raw`(?:\w+\s*=\s*)?(${ARG_VALUE})`, "g");
 
 export function containsCommand(message) {
   const m = message.match(commandRegex);
@@ -597,6 +623,16 @@ export function containsCommand(message) {
 export function commandExists(name) {
   if (!name.startsWith("!")) name = "!" + name;
   return commandMap[name] !== undefined;
+}
+
+// Direct finding, 2026-12-04: truncCommandMessage() below keeps everything BEFORE the match too
+// (it only trims trailing text after the command), so it can't strip a narration PREFIX -- not
+// what a caller wanting just the bare "!command(...)" text, with no narration on either side,
+// needs. Returns the original message unchanged if no command-shaped syntax matched at all
+// (nothing to extract).
+export function matchedCommandText(message) {
+  const m = message.match(commandRegex);
+  return m ? m[0] : message;
 }
 
 export function truncCommandMessage(message) {
@@ -632,14 +668,25 @@ export function parseCommandMessage(message) {
   if (!command) return `${commandName} is not a command.`;
 
   const paramEntries = command.params ? Object.entries(command.params) : [];
-  const rawArgs = m[2] ? m[2].match(argRegex) ?? [] : [];
-  if (rawArgs.length !== paramEntries.length) {
-    return `Command ${commandName} was given ${rawArgs.length} args, but requires ${paramEntries.length} args.`;
+  const rawArgs = m[2] ? [...m[2].matchAll(argRegex)].map((a) => a[1]) : [];
+  // Direct finding, 2026-12-04 (operator report): !goToCoordinates(x,y,z) was rejected outright
+  // ("given 3 args, but requires 4 args") 25+ times across every bot that ever tried it, always
+  // omitting `closeness` -- skills.js's own goToPosition() already defaults that same value to 2,
+  // so the command was rejecting a perfectly reasonable call for a parameter the underlying skill
+  // never actually required. A trailing param (one after the last param with no `default`) can
+  // now declare its own `default`, making it optional; the model can still pass it explicitly to
+  // override, but omitting it no longer fails outright.
+  const requiredCount = paramEntries.filter(([, p]) => p.default === undefined).length;
+  if (rawArgs.length < requiredCount || rawArgs.length > paramEntries.length) {
+    const need = requiredCount === paramEntries.length ? `${paramEntries.length} args` :
+      `between ${requiredCount} and ${paramEntries.length} args`;
+    return `Command ${commandName} was given ${rawArgs.length} args, but requires ${need}.`;
   }
 
   const args = [];
-  for (let i = 0; i < rawArgs.length; i++) {
+  for (let i = 0; i < paramEntries.length; i++) {
     const [paramName, param] = paramEntries[i];
+    if (i >= rawArgs.length) { args.push(param.default); continue; }
     let arg = rawArgs[i].trim();
     if ((arg.startsWith('"') && arg.endsWith('"')) || (arg.startsWith("'") && arg.endsWith("'"))) {
       arg = arg.substring(1, arg.length - 1);

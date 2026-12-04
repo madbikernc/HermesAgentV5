@@ -1,4 +1,15 @@
-// Version: 1.2.0
+// Version: 1.3.0
+//
+// 1.3.0 (2026-12-04, direct operator report: "a lot of claims of command argument mismatches"):
+// index.js 4.20.0 changed commandSignature()'s parse-failure fallback from the raw reply to
+// commands.js's new matchedCommandText() -- updated this file's own hand-mirrored copy to match
+// (see this file's own header on why it mirrors rather than imports), and its "falls back to the
+// raw reply" test, which directly asserted the now-superseded behavior. Added a new test for the
+// real motivating case: two different narrations wrapping the SAME invalid command must now be
+// the same signature, which they weren't before this fix. (truncCommandMessage() was tried first
+// and found wrong for this -- it only trims trailing text after a match, keeping any narration
+// prefix, so it never actually stripped the differing narration either; caught by this exact test
+// failing against that first attempt.)
 //
 // 1.2.0 (2026-11-29, MINECRAFT_BOTS_RESTART_PLAN.md Phase 30): new source-scan check confirming
 // decisionTick()'s NOTICE path now also calls curriculum.js's diagnoseStall() and appends its
@@ -38,13 +49,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { parseCommandMessage } from '../../commands.js';
+import { parseCommandMessage, matchedCommandText } from '../../commands.js';
 
 const indexSrc = await readFile(fileURLToPath(new URL('../../index.js', import.meta.url)), 'utf8');
 
 function commandSignature(reply) {
   const parsed = parseCommandMessage(reply);
-  return typeof parsed === "string" ? reply : `${parsed.commandName}(${JSON.stringify(parsed.args)})`;
+  return typeof parsed === "string" ? matchedCommandText(reply) : `${parsed.commandName}(${JSON.stringify(parsed.args)})`;
 }
 
 const STALL_REPEAT_THRESHOLD = 3;
@@ -79,10 +90,20 @@ test('commandSignature: different args are different signatures', () => {
   assert.notEqual(a, b);
 });
 
-test('commandSignature: an unparseable command falls back to the raw reply, never throws', () => {
+test('commandSignature: an unparseable command falls back to just the matched command text, never throws', () => {
   const reply = '!notARealCommand("x")';
   assert.doesNotThrow(() => commandSignature(reply));
-  assert.equal(commandSignature(reply), reply);
+  assert.equal(commandSignature(reply), reply); // no narration here, so the matched text is the whole string
+});
+
+test('commandSignature: two different narrations wrapping the SAME invalid command are still the same signature (2026-12-04 fix)', () => {
+  // Direct finding, 2026-12-04 (operator report): before this fix, the fallback was the full raw
+  // reply including narration, so Amy's 14 consecutive !stripMine(target_y=-59) failures in ~11
+  // min -- each with slightly different narration -- never once matched the previous tick's
+  // signature, and the stall tracker never saw them as a stall at all.
+  const a = commandSignature('Punching the oak_log to get planks. !breakBlock("oak_log")');
+  const b = commandSignature('I need planks, breaking the log first. !breakBlock("oak_log")');
+  assert.equal(a, b);
 });
 
 test('Decision stall: the same command with zero inventory change, 3 ticks running, crosses the threshold', () => {

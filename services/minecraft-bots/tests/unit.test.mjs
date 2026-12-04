@@ -1,4 +1,8 @@
-// Version: 2.25.0
+// Version: 2.26.0
+// 2.26.0 (2026-12-04, direct operator report "a lot of claims of command argument mismatches"):
+// runs the new unit/command-arg-parsing.test.mjs (commands.js 1.9.0's optional-trailing-param-
+// with-default and named-argument-syntax-tolerance fixes).
+//
 // 2.25.0 (2026-12-04, fleet health check): runs the new unit/window-open-reachability.test.mjs
 // (skills.js 1.12.4's craftRecipe/smeltItem/viewChest/goToNearestBlock reachability-check fix for
 // the live "Event windowOpen did not fire within timeout of 20000ms" failures).
@@ -285,5 +289,6 @@ await import('./unit/collect-block.test.mjs');
 await import('./unit/craft-chain.test.mjs');
 await import('./unit/baseline-metrics.test.mjs');
 await import('./unit/window-open-reachability.test.mjs');
+await import('./unit/command-arg-parsing.test.mjs');
 
 console.log(`${passedCount()} unit checks passed.`);

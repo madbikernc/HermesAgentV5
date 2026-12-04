@@ -1,4 +1,23 @@
-// Version: 4.18.0
+// Version: 4.20.0
+//
+// 4.20.0 (2026-12-04, direct operator report: "a lot of claims of command argument mismatches"):
+// commandSignature() fell back to the full raw reply (narration and all) on any parse failure, so
+// the consecutive-repeat stall tracker could only catch a parse-failure loop if the model's
+// narration text was byte-identical every retry -- confirmed live, Amy's 14 consecutive
+// !stripMine(target_y=-59) failures in ~11 min never tripped it once. Now uses commands.js's new
+// matchedCommandText() for a stable signature regardless of validity. Paired with two real
+// parsing fixes in commands.js 1.9.0 (optional trailing params with defaults; tolerating
+// name=value syntax). Full changelog continues in history/index.js.md; see that file for 4.20.0's
+// own entry.
+//
+// 4.19.0 (2026-12-04, direct operator report: "breakBlock is not a command" -- a clear error):
+// Babs retried the identical, never-registered !breakBlock("oak_log") 8 times over ~5 hours --
+// the existing stalledRepeats tracker only escalates on CONSECUTIVE identical no-progress
+// attempts, so every different, successful command in between reset it to 1. New
+// invalidCommandAttempts tracks a rejected command name's total attempt count across the bot's
+// whole runtime (never reset by an intervening command); past INVALID_COMMAND_NOTICE_THRESHOLD, a
+// NOTICE states plainly that the name does not exist and points back at *COMMAND DOCS. Full
+// changelog continues in history/index.js.md; see that file for 4.19.0's own entry.
 //
 // 4.18.0 (2026-12-04, fleet health check): command results fed into chat/history/logs were never
 // length-bounded -- one !searchWiki result logged and replayed several thousand characters of raw
@@ -245,7 +264,7 @@ import { guardedInterval, installFatalHandlers } from "./faults.js";
 import { refreshLivingSpace } from "./shelter.js";
 import { BOT_ROLES, ROLES } from "./roles.js";
 import { callRole } from "./router.js";
-import { containsCommand, executeCommand, getCommandDocs, parseCommandMessage } from "./commands.js";
+import { containsCommand, executeCommand, getCommandDocs, parseCommandMessage, matchedCommandText } from "./commands.js";
 import { MODES, runModes } from "./modes.js";
 import { OWNERS, isBusy } from "./arbiter.js";
 import { findClosest } from "./world-memory.js";
@@ -573,9 +592,19 @@ const DECISION_TICK_PROMPT = "What will you do next? If there's anything useful 
 // 4.10.0: see this file's own header. A pure signature (command name + parsed args), never the
 // narration wrapped around it, so two different sentences that both issue the same command still
 // count as the same attempt.
+//
+// Direct finding, 2026-12-04 (operator report: "a lot of claims of command argument mismatches"):
+// on any PARSE failure (unregistered name, wrong arg count, malformed syntax), this fell back to
+// the full raw `reply` -- narration and all -- as the "signature," so the consecutive-repeat
+// stall tracker below could only ever catch a parse-failure loop if the model's narration text
+// was byte-identical every single retry, which it never is in practice (confirmed live: Amy's 14
+// consecutive !stripMine(target_y=-59) failures in ~11 min never tripped stalledRepeats once).
+// matchedCommandText() returns just the matched "!command(...)" text, narration stripped from
+// both sides, regardless of validity -- using that instead makes a parse failure's signature just
+// as stable as a real command's.
 function commandSignature(reply) {
   const parsed = parseCommandMessage(reply);
-  return typeof parsed === "string" ? reply : `${parsed.commandName}(${JSON.stringify(parsed.args)})`;
+  return typeof parsed === "string" ? matchedCommandText(reply) : `${parsed.commandName}(${JSON.stringify(parsed.args)})`;
 }
 
 const STALL_REPEAT_THRESHOLD = 3;
@@ -589,6 +618,27 @@ const STALL_REPEAT_THRESHOLD = 3;
 const STALL_HARD_BLOCK_THRESHOLD = 6;
 let lastCommandSignature = null;
 let stalledRepeats = 0;
+
+// Direct finding, 2026-12-04 (real log error flagged by the operator: "breakBlock is not a
+// command"): a hallucinated, never-registered command name doesn't need to repeat CONSECUTIVELY
+// to be a dead end -- it will NEVER succeed, no matter what else runs in between. Confirmed live:
+// Babs retried the identical !breakBlock("oak_log") 8 times over ~5 hours, but stalledRepeats
+// above only escalates on CONSECUTIVE identical no-progress attempts, so every successful,
+// different command in between reset it back to 1 -- it never once reached STALL_REPEAT_THRESHOLD.
+// Tracked separately, by name, across the bot's whole runtime, independent of the consecutive
+// stall logic above (never reset by an intervening command).
+const invalidCommandAttempts = new Map();
+const INVALID_COMMAND_NOTICE_THRESHOLD = 3;
+function invalidCommandNotice(result) {
+  const notCommandMatch = result.match(/^(!\w+) is not a command\.$/);
+  if (!notCommandMatch) return "";
+  const count = (invalidCommandAttempts.get(notCommandMatch[1]) ?? 0) + 1;
+  invalidCommandAttempts.set(notCommandMatch[1], count);
+  if (count < INVALID_COMMAND_NOTICE_THRESHOLD) return "";
+  return `\nNOTICE: ${notCommandMatch[1]} does not exist and never will, no matter how many ` +
+    `times it's tried -- you have tried it ${count} times now. Check *COMMAND DOCS above for ` +
+    "the real command for what you're trying to do.";
+}
 
 async function decisionTick() {
   if (isBusy()) return; // something (a player command, an emergency mode) is already in control
@@ -651,6 +701,7 @@ async function decisionTick() {
       const diagnosis = typeof parsed === "object" ? diagnoseStall(bot, parsed.commandName, parsed.args) : null;
       if (diagnosis) resultText += ` ${diagnosis}`;
     }
+    resultText += invalidCommandNotice(result);
     pushHistory("user", resultText);
   }
 }
