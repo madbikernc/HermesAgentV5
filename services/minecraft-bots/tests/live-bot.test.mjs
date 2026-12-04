@@ -1,4 +1,31 @@
-// Version: 1.6.0
+// Version: 1.6.2
+// 1.6.2 (2026-12-02, fleet health check): FLEET's own bot-name list (default MC_BOT_USERNAMES for
+// every bootProbe() call that doesn't override it) still read the pre-rename plain names
+// ("Babs", "Amy", ...) -- the 2026-11-26 rename to role-suffixed usernames (Babs_Miner,
+// Amy_Builder, ...) was never carried into this file. Confirmed live from a 0/13 full-suite run:
+// MBProbe's own isAnotherBot() couldn't recognize the REAL production bots' current names, so it
+// treated the real fleet's own ambient chat on the shared bot-sandbox server as live player
+// commands and tried to act on them, cascading into every scenario timing out waiting for a
+// response that never came (the probe was busy answering Babs_Miner instead). Same root-cause
+// category this pass already fixed twice elsewhere (tests/monitoring.mjs/tests/baseline.mjs's
+// own stale bot-name regexes) -- not one of the 4 originally reported issues, found verifying
+// the "Stuck rescue" retirement below.
+//
+// 1.6.1 (2026-12-02, fleet health check): retired "Stuck rescue: clean restarts aren't 'wedged';
+// a crash-loop rescue lands safely" -- the cross-restart wedge-detection/teleport-home rescue it
+// tests (persisting the last known position across restarts so a fresh process can recognize
+// "I keep reconnecting into this exact spot") was archived with the rest of the goal engine on
+// 2026-11-27 (8132b43); confirmed nowhere in index.js/faults.js/pathfinding.js now, only in
+// minecraft-bots-archive-11-2026/goals.js. Already the SAME documented, accepted gap tests/
+// legacy-baseline/control.test.mjs's own test.todo() recorded for the companion MB-03 check:
+// "teleportToSpawn()/checkStuck() were dropped entirely from index.js 4.1.0 (no cross-restart
+// wedge/teleport-home rescue)". This scenario's own 4-iteration crash-retry loop never finding
+// its rescue line meant it always ran to exhaustion (minecraft-bots-tests-livebot.service's own
+// "Result: timeout", not a plain failed exit) instead of short-circuiting the moment a real
+// rescue used to fire -- the dead assertion wasn't just failing, it was eating most of the whole
+// run's time budget. Nothing new to port here, just removing a check for capability already
+// known and accepted as gone.
+//
 // 1.6.0 | 2026-11-15 | Hostile mobs around the arena are killed at arena setup and again once the probe is up (a night skeleton's self-defense flee broke two scenarios); the held-bed check accepts a bed already placed.
 // 1.5.2 | 2026-11-15 | The probe's sleep check is pushed out of the way: at night it lay in a scenario's bed for ~140s holding control, and the goal tick never ran.
 // 1.5.1 | 2026-11-15 | The furnace scenario's cobblestone check accepts a furnace already crafted (the goal can run first).
@@ -58,7 +85,7 @@ const HOST = process.env.MC_HOST || "192.168.1.221";
 const PORT = parseInt(process.env.MC_PORT || "25580", 10);
 const TESTER = "MBTester";
 const PROBE = "MBProbe";
-const FLEET = "Babs,Amy,Mark,Luke,Mayor,Bob,Nell,Wade,Dale";
+const FLEET = "Babs_Miner,Amy_Builder,Mark_Soldier,Luke_Soldier,Mayor_Leader,Bob_Farmer,Nell_Artist,Wade_Explorer,Dale_Herder";
 const ARENA = { x: 2000, y: 200, z: 2000, r: 10 };
 const { x, y, z, r } = ARENA;
 const HOME = [x + 5, y + 1, z - 5];
@@ -478,33 +505,9 @@ scenario("MB-20 Mayor keeps curriculum evidence across a restart", async () => {
   assert(after.stageProgress.includes("Babs"));
 });
 
-scenario("Stuck rescue: clean restarts aren't 'wedged'; a crash-loop rescue lands safely", async () => {
-  const root = newRoot();
-  for (let i = 0; i < 3; i++) { await bootProbe(root); await probe.stop(); }
-  const t0 = Date.now();
-  await bootProbe(root);
-  await sleep(5000);
-  assert(!probe.since(t0, /likely wedged across restarts/), "three clean restarts in one spot are not a wedge");
-  await probe.stop({ crash: true });
-  // Crash-restarts in one spot ARE the wedge signal: the rescue fires, and must land safely.
-  // /spreadplayers needs op; the real bots are ops, the probe only for this scenario.
-  await rcon(`op ${PROBE}`);
-  scenarioCleanup.push(() => rcon(`deop ${PROBE}`));
-  let rescuedAt = 0;
-  for (let i = 0; i < 4 && !rescuedAt; i++) {
-    const t = Date.now();
-    await bootProbe(root);
-    await sleep(6000);
-    if (probe.since(t, /TELEPORT: reconnected at the same spot/)) rescuedAt = Date.now();
-    else await probe.stop({ crash: true });
-  }
-  assert(rescuedAt, "crash-restarts in one spot trigger the wedge rescue");
-  await sleep(8000);
-  assert(!probe.since(rescuedAt - 6000, /\] died at /), "the rescue teleport didn't kill it (no suffocation)");
-  const pos = await rcon(`data get entity ${PROBE} Pos`);
-  const [px, , pz] = (pos.match(/\[([^\]]+)\]/)?.[1] ?? "").split(",").map((v) => parseFloat(v));
-  assert(Math.abs(px - HOME[0]) <= 6 && Math.abs(pz - HOME[2]) <= 6, `landed near home (${pos.trim()})`);
-});
+// "Stuck rescue: clean restarts aren't 'wedged'; a crash-loop rescue lands safely" retired
+// 1.6.1 -- the cross-restart wedge rescue it tested was archived with the goal engine; see this
+// file's own header for the full reason.
 
 scenario("Fight-or-flee: at critical health the probe flees two mobs but fights one", async () => {
   // Summoned right beside the probe, wherever it is, in the same RCON call as the damage -- so it

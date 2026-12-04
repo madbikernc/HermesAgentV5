@@ -1,4 +1,17 @@
-// Version: 1.2.0
+// Version: 1.3.0
+//
+// 1.3.0 (2026-12-02, fleet health check): getNearestFreeSpace() takes an optional `minDistance`,
+// skipping any candidate closer to the bot than that instead of always taking the literal
+// nearest. Live finding (minecraft-bots-tests-live.service): placeBed's own "step 3 blocks away
+// and retry once" workaround (skills.js, below) only fixes a CRAMPED room, where stepping aside
+// happens to put a genuinely farther cell in reach. In open ground -- the live-test arena once
+// reset to bare air, or honestly most outdoor terrain -- the nearest free cell to wherever the
+// bot is currently standing is always within a block or two of her, by definition; stepping away
+// just relocates the exact same problem to a new spot, so every one of placeBed's four distance
+// attempts kept failing its own < 2 block proximity check and "Could not find a clear, open spot
+// to place a bed" fired even in a completely open room. Root cause is in the search itself, not
+// in how many times a caller retries it: skipping too-close candidates during the scan finds a
+// real match on the first call, in both open and cramped spaces, with no stepping needed at all.
 //
 // 1.2.0 (2026-11-30, MINECRAFT_BOTS_RESTART_PLAN.md Phase 39, found relying on this for a pen's
 // site search): getNearestFreeSpace()'s own "top is air" check was `!top.name == "air"` -- real
@@ -26,9 +39,12 @@ import pf from "mineflayer-pathfinder";
 import * as mc from "./mcdata.js";
 import { recordSightingIfNotable } from "./world-memory.js";
 
-export function getNearestFreeSpace(bot, size = 1, distance = 8) {
+export function getNearestFreeSpace(bot, size = 1, distance = 8, minDistance = 0) {
   /**
-   * Get the nearest empty space with solid blocks beneath it of the given size.
+   * Get the nearest empty space with solid blocks beneath it of the given size, no closer to
+   * the bot than minDistance (e.g. for a caller about to place a block there, who needs room
+   * for her own hitbox) -- skipped in the scan, rather than taken and left for the caller to
+   * reject and retry, so the result is still the nearest USABLE match, not just the nearest.
    * @returns {Vec3} the south-west corner position of the nearest free space.
    */
   const empty_pos = bot.findBlocks({
@@ -37,6 +53,7 @@ export function getNearestFreeSpace(bot, size = 1, distance = 8) {
     count: 1000,
   });
   for (let i = 0; i < empty_pos.length; i++) {
+    if (minDistance > 0 && bot.entity.position.distanceTo(empty_pos[i]) < minDistance) continue;
     let empty = true;
     for (let x = 0; x < size; x++) {
       for (let z = 0; z < size; z++) {

@@ -1,9 +1,12 @@
-// Version: 4.15.0
+// Version: 4.16.0
 //
-// 4.15.0 (2026-11-29, MINECRAFT_BOTS_RESTART_PLAN.md Phase 30): decisionTick()'s stall NOTICE now
-// also calls curriculum.js's new diagnoseStall() and appends its result when non-null, naming the
-// real missing prerequisite instead of only "try something different." Full changelog continues
-// in history/index.js.md; see that file for 4.15.0's own entry.
+// 4.16.0 (2026-12-02, fleet health check): handleChatMessage() now ignores "Rcon"/"Server" chat
+// echoes and the live-test bots (new NON_PLAYER_SPEAKERS) before any model call -- a real,
+// continuous production regression found while verifying this session's unrelated livebot fix:
+// every RCON-issued command (admin actions, test-suite setup) reflects into chat from "Rcon",
+// and both real bots were treating it as a live player's direct command, confirmed from dozens of
+// nonsense "chat-issued command result (from Rcon): ..." lines within minutes. Full changelog
+// continues in history/index.js.md; see that file for 4.16.0's own entry.
 //
 // 4.14.0 (2026-11-29, MINECRAFT_BOTS_RESTART_PLAN.md Phase 28): new $PROGRESSION substitution in
 // buildSystemPrompt, sourced from the new curriculum.js's describeProgression(bot) -- a
@@ -262,6 +265,20 @@ export const BOT_USERNAMES = new Set(
 export function isAnotherBot(speaker) {
   return BOT_USERNAMES.has(speaker) || speaker.startsWith("@mc-");
 }
+
+// Not players: every bot is an op, so the server echoes each RCON/console command to it as chat
+// from "Rcon"/"Server" -- confirmed live, continuously, on both real bots: dozens of nonsense
+// "chat-issued command result (from Rcon): ..." lines over a few minutes, each one a real LLM
+// call and a real DIRECT_COMMAND-tier action attempt triggered by an admin or test-suite RCON
+// command never meant as a player instruction. The live-test bots (MBTester/MBProbe,
+// tests/live.test.mjs/live-bot.test.mjs) are ignored the same way, overridable per-process via
+// MC_TEST_USERNAMES so live-bot.test.mjs's own spawned probe can still hear MBTester's whispers
+// for its own scenarios (it passes MC_TEST_USERNAMES="" for exactly that) while still silently
+// dropping Rcon/Server unconditionally. This existed in the pre-rewrite architecture
+// (incoming.js's own NON_PLAYER_SPEAKERS) and was never carried forward to the new
+// handleChatMessage() below -- an accidental drop, not a deliberate removal.
+const NON_PLAYER_SPEAKERS = new Set(["Rcon", "Server",
+  ...(process.env.MC_TEST_USERNAMES ?? "MBTester,MBProbe").split(",").map((s) => s.trim()).filter(Boolean)]);
 
 // 2026-11-26 rename: every bot's in-game display username is Name_Role (Mayor -> Mayor_Leader);
 // its persona key (and so its Buzz/Matrix identity) stays the short lowercase name.
@@ -631,6 +648,7 @@ const CLOSEST_COMMAND_RE = /^\/closest\s+(.+)$/i;
 
 async function handleChatMessage(speaker, message, { send }) {
   if (speaker === USERNAME) return;
+  if (NON_PLAYER_SPEAKERS.has(speaker)) return; // Rcon/Server echoes, live-test bots -- see its own comment
   if (isAnotherBot(speaker) && !isMayor(speaker)) return; // see isAnotherBot's own comment
   // Direct request, 2026-11-27: a deterministic world-memory query, not a conversational one --
   // intercepted before any LLM call (no judgment needed, no reason to spend a turn or a token on

@@ -1,4 +1,4 @@
-// Version: 1.0.0
+// Version: 1.0.1
 //
 // Monitoring coverage check (review MB-18): every active minecraft-bot-* unit on THIS host must be
 // (1) mirrored into the raw activity log and (2) visible to triage -- its structured OUTCOME
@@ -9,7 +9,13 @@
 // Exit 1 if any active bot is missing from the activity log, or had real failures that triage
 // never recorded.
 //
-// Revision History: 1.0.0 | 2026-09-25 | Initial coverage check for MB-18.
+// Revision History: 1.0.1 | 2026-12-02 | The bot-name regex only matched plain letters
+//   ([A-Za-z]+), so every real bot's own "[Name_Role] " log prefix (Amy_Builder, Babs_Miner --
+//   the 2026-11-26 rename to role-suffixed usernames) failed to extract a name at all (bot=?),
+//   which short-circuited mirrored=false and failed minecraft-bots-tests-baseline.service daily
+//   even though both bots' activity really was mirrored and triaged correctly. Widened to allow
+//   underscores and digits after the first letter.
+// 1.0.0 | 2026-09-25 | Initial coverage check for MB-18.
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 
@@ -32,7 +38,7 @@ let failed = 0;
 console.log(`monitoring coverage -- ${units.length} active bot unit(s), last ${HOURS}h`);
 for (const unit of units) {
   const journal = sh("journalctl", ["-u", unit, "--since", `-${HOURS}h`, "-o", "cat", "--no-pager"]);
-  const name = journal.match(/^\[([A-Z][A-Za-z]+)\] /m)?.[1];
+  const name = journal.match(/^\[([A-Z][A-Za-z0-9_]+)\] /m)?.[1];
   const failures = (journal.match(/\] OUTCOME \{.*"ok":false,"cancelled":false,"refused":false/g) || []).length;
   const mirrored = !!name && activity.includes(`[${name}] `);
   const triaged = events.filter((e) => e.unit === unit).length;

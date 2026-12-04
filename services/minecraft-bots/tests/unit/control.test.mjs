@@ -1,4 +1,25 @@
-// Version: 1.4.0
+// Version: 1.4.2
+// 1.4.2 (2026-12-02, fleet health check): new check for index.js's NON_PLAYER_SPEAKERS fix --
+// handleChatMessage() had no filter for "Rcon"/"Server" chat echoes (every RCON-issued command
+// reflects into chat from these speakers) or the live-test bots, confirmed live from dozens of
+// real "chat-issued command result (from Rcon): ..." lines on both production bots within
+// minutes -- a real, continuous, previously-undiscovered regression from the 2026-11-27 rewrite
+// (the old incoming.js's own NON_PLAYER_SPEAKERS was never carried forward), found while
+// verifying this session's livebot fix, not one of the 4 originally reported issues.
+//
+// 1.4.1 (2026-12-02, fleet health check): retired the two checks that sliced the live `skills`
+// (skills.js) source for runSkill/recordSkillOutcome/authorSkillFromGoal -- all three were
+// archived with the rest of the goal engine on 2026-11-27 (8132b43) and only exist in
+// minecraft-bots-archive-11-2026/skills.js now, which `skills` (_harness.mjs's readSource, live
+// path only) never reads. between()'s own assert threw at module top level with no try/catch
+// around it, so this wasn't just 2 broken checks -- the uncaught throw killed the whole file,
+// silently skipping every check below it (minecraft-bots-tests-fast.service's daily failure).
+// Both are already fully accounted for in tests/legacy-baseline/control.test.mjs (2026-11-27):
+// "MB-10 a skill function stops cleanly on bot.interrupt_code" is the real-code replacement for
+// "MB-04/MB-10 skill runner stops on a cancelled step", and "MB-10 a 13-step solve is not
+// truncated into a 12-step skill" is test.todo()'d there verbatim ("authorSkillFromGoal() ...
+// was archived; skills.js is now a fixed library, nothing is authored at runtime") -- nothing new
+// to port here, just removing the two checks still aimed at the archived file.
 // 1.4.0 (2026-11-22): new check -- classifyIntent's ACTION BUILD becomes ACTION GOAL (chat.js 1.2.0), never a raw one-off build.
 // 1.3.0 (2026-11-13): the "giving up on goal" line names the goal's kind (goal-runners.js 1.1.0), so self-repair can tell abandons apart.
 // 1.2.1 (2026-11-13): index.js 3.0.0 split into subject modules -- the end marker is the next declaration, not the periodic check that stayed in index.js.
@@ -14,7 +35,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { pathToFileURL } from 'node:url';
-import { actions, index, skills, arbiter, V3, between, actionFn, actionSource, timeoutFn, makeBot, context, shelter, sleep, check, skillsSrc, router, goalTickContext, ragContext, farmGoalSrc, slice, passedCount } from './_harness.mjs';
+import { actions, index, indexOnly, arbiter, V3, between, actionFn, actionSource, timeoutFn, makeBot, context, shelter, sleep, check, router, goalTickContext, ragContext, farmGoalSrc, slice, passedCount } from './_harness.mjs';
 
 
 await check('MB-03 teleport-style cancelAndClear leaves no owner behind', async () => {
@@ -86,14 +107,10 @@ await check('MB-06 a newer player command preempts an older one at the same tier
 });
 
 
-await check('MB-04/MB-10 skill runner stops on a cancelled step', async () => {
-  const c = vm.createContext({});
-  vm.runInContext(between(skills, 'export async function runSkill(', 'export async function recordSkillOutcome('), c);
-  const executed = [];
-  const result = await c.runSkill(async (_, action) => { executed.push(action.type); return { ok: false, cancelled: true, text: 'interrupted' }; }, {},
-    { name: 'example', steps: [{ type: 'mine' }, { type: 'craft' }] }, 'test');
-  assert.deepEqual(executed, ['mine']); assert.equal(result.ok, false); assert.equal(result.cancelled, true);
-});
+// MB-04/MB-10 "skill runner stops on a cancelled step" retired 1.4.1 -- runSkill()/
+// recordSkillOutcome() were archived with the goal engine; see tests/legacy-baseline/
+// control.test.mjs's "MB-10 a skill function stops cleanly on bot.interrupt_code" for the
+// real-code replacement (every skills.js primitive checks interrupt_code itself now).
 
 
 await check('MB-20 curriculum stages need every requirement, tier-aware', async () => {
@@ -256,16 +273,10 @@ await check('MB-05/MB-21 planning holds no control, and a goal replaced mid-plan
 });
 
 
-await check('MB-10 a 13-step solve is not truncated into a 12-step skill', async () => {
-  let asked = 0;
-  const c = vm.createContext({ MIN_STEPS_TO_AUTHOR: 2, MAX_SKILL_STEPS: 12, isValidSkill: () => true,
-    callRole: async () => { asked++; return 'NAME: x\nDESCRIPTION: y'; }, writeSkill: async () => true, console });
-  vm.runInContext(between(skillsSrc, 'export async function authorSkillFromGoal('), c);
-  const steps = Array.from({ length: 13 }, (_, i) => ({ type: i === 12 ? 'place' : 'mine' }));
-  assert.equal(await c.authorSkillFromGoal('build a thing', steps), false);
-  assert.equal(asked, 0, 'no model call for a solve that would be truncated');
-  assert.equal(await c.authorSkillFromGoal('build a thing', steps.slice(0, 12)), true);
-});
+// MB-10 "a 13-step solve is not truncated into a 12-step skill" retired 1.4.1 --
+// authorSkillFromGoal() was archived with the goal engine; skills.js is now a fixed library,
+// nothing is authored at runtime. See tests/legacy-baseline/control.test.mjs's test.todo() of
+// the same name for the recorded reason.
 
 
 await check('MB-20 curriculum progress and evidence survive a Mayor restart', async () => {
@@ -486,6 +497,22 @@ await check('Goal loop: a finished step chains the next tick instead of waiting 
   await c.runGoalTick();
   assert.equal(timers.length, 1, 'nothing ran (no control, night pause): fall back to the interval');
   assert.equal(ran, 2);
+});
+
+await check('Direct finding 2026-12-02 (dozens of real "chat-issued command result (from Rcon): ..." lines on both live bots): handleChatMessage ignores Rcon/Server echoes and live-test bots before any model call', async () => {
+  // index.js creates a real mineflayer bot on import, so it can never be imported and run here
+  // (same constraint tests/legacy-baseline/control.test.mjs's own header already documents) --
+  // checked by real source position instead, the same precedent that file's MB-23/S34 and
+  // /closest checks use.
+  assert.match(indexOnly, /const NON_PLAYER_SPEAKERS = new Set\(\["Rcon", "Server"/,
+    'Rcon/Server echoes (every RCON-issued command reflects into chat from these speakers) must be a named, filtered set');
+  const fnStart = indexOnly.indexOf('async function handleChatMessage(');
+  assert(fnStart >= 0, 'expected to find handleChatMessage');
+  const body = indexOnly.slice(fnStart, indexOnly.indexOf('\n}', fnStart));
+  const nonPlayerAt = body.indexOf('NON_PLAYER_SPEAKERS.has(speaker)');
+  const callRoleAt = body.indexOf('callRole(');
+  assert(nonPlayerAt >= 0, 'handleChatMessage must check NON_PLAYER_SPEAKERS');
+  assert(nonPlayerAt < callRoleAt, 'the check must happen before the model is ever called -- an Rcon echo must cost nothing, not just be ignored after the fact');
 });
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) console.log(`${passedCount()} unit checks passed.`);

@@ -1,4 +1,4 @@
-// Version: 1.18.0
+// Version: 1.18.1
 //
 // Behavior baseline for the Minecraft bots: measures what the bots on THIS host actually did over
 // a recent window (from their systemd journals) and compares it against the committed baseline in
@@ -15,7 +15,16 @@
 // When a behavior fix lands, add the metric that proves it here (see tests/README.md), and after
 // the fix has run live for a day, --update and commit the new baseline deliberately.
 //
-// Revision History: 1.18.0 | 2026-11-15 | craft_no_ingredients_per_bot_day.
+// Revision History: 1.18.1 | 2026-12-02 | measure()'s own bot-name regex only matched plain
+//   lowercase letters ([A-Z][a-z]+), so every real bot's own "[Name_Role] " log prefix
+//   (Amy_Builder, Babs_Miner -- the 2026-11-26 rename) matched zero bots ("(none seen)"),
+//   silently floor-dividing every per-bot-day metric by 1 instead of the real bot count (2x
+//   overstated) via perBotDay()'s Math.max(1, ctx.bots). Widened to allow underscores/digits,
+//   same fix tests/monitoring.mjs 1.0.1 needed for the identical reason. Found investigating
+//   minecraft-bots-tests-baseline.service's "1 metric(s) regressed" -- the committed baseline
+//   itself turned out to be the real problem (recorded 2026-09-24 against a 5-bot fleet and the
+//   pre-rewrite architecture, never updated since; almost every metric reads "n/a" now), but
+//   this bug had to be fixed first or a re-recorded baseline would have been wrong the same way.
 // 1.17.0 | 2026-11-14 | stuck_shelter_builds_per_bot_day.
 // 1.16.0 | 2026-11-11 | gohome_no_path_per_bot_day, climb_legs_per_bot_day.
 // 1.15.0 | 2026-11-11 | noop_shelter_builds_per_bot_day.
@@ -371,7 +380,7 @@ const METRICS = {
 export function measure(lines, hours) {
   const bots = new Set();
   for (const line of lines) {
-    const m = line.match(/^\[([A-Z][a-z]+)\] /);
+    const m = line.match(/^\[([A-Z][A-Za-z0-9_]+)\] /);
     if (m) bots.add(m[1]);
   }
   const ctx = { bots: bots.size, hours };

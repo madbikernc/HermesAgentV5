@@ -1,4 +1,14 @@
-// Version: 1.4.0
+// Version: 1.4.1
+//
+// 1.4.1 (2026-12-02, fleet health check): "pathfinder refuses to dig one" mocks isPenFence (same
+// pattern as the existing isLivingSpaceWall mock) -- swim-movements.js 1.10.0 (Phase 39) added an
+// isPenFence() call inside safeToBreak(), but this test's slice starts at MAX_DIG_LABOR_COST,
+// after isPenFence's own definition earlier in the file, so the sandbox had no binding for it
+// (ReferenceError, uncaught at module top level, killing every check below it in this file --
+// minecraft-bots-tests-fast.service's daily failure). None of this test's blocks are pen fences,
+// so a plain () => false mock is exactly right here. isPenFence() itself still has no dedicated
+// unit test anywhere (ranching-skills.test.mjs only covers buildPen/herdToPen/breedAnimals/
+// penRingCells, not this function) -- a real gap, flagged here, not fixed in this pass.
 //
 // 1.4.0 (2026-11-23): new check for build.js 1.0.1's unreachable-cell instrumentation -- a wall
 // cell the pathfinder can never reach now logs its position and counts toward the result text,
@@ -108,7 +118,7 @@ await check('Shelter walls: pathfinder refuses to dig one, and still digs ordina
   const { w, base } = shelterLivingSpace();
   const c = vm.createContext({ Movements: class { safeToBreak() { return true; } }, Move: class {},
     nbt: { simplify: () => ({}) }, Vec3: V3, isWater: () => false, applyDoorState: (b) => b,
-    isLivingSpaceWall: shelter().isLivingSpaceWall });
+    isLivingSpaceWall: shelter().isLivingSpaceWall, isPenFence: () => false });
   vm.runInContext(between(swim, 'const MAX_DIG_LABOR_COST'), c);
   const movements = new (vm.runInContext('SwimMovements', c))();
   movements.bot = w.bot;

@@ -1,4 +1,10 @@
-// Version: 1.0.0
+// Version: 1.0.1
+// 1.0.1 (2026-12-02, fleet health check): every test that calls into world-memory.js reasserts
+// globalThis.fetch = fakeFetch as its own first line, the same fix world-memory.test.mjs needed
+// -- see the comment beside fakeFetch here for why (a first attempt using beforeEach() was the
+// wrong fix: node:test shares one global hook list across every dynamically-imported file, not
+// one scoped per file, so whichever file's beforeEach was registered last would have kept
+// winning anyway).
 //
 // Unit checks: world-memory.js's chest-content memory (2.2.0) -- itemFamily()/rankStoreChests()/
 // findConsolidation()/recordChestSnapshot()/getKnownChests(). Direct instruction, "look in the
@@ -22,7 +28,7 @@ import assert from 'node:assert/strict';
 
 const store = new Map(); // "agent\u0000key" -> value
 
-globalThis.fetch = async (url, opts = {}) => {
+const fakeFetch = async (url, opts = {}) => {
   const u = new URL(url);
   if ((opts.method || 'GET') === 'POST' && u.pathname === '/state') {
     const { agent, key, value } = JSON.parse(opts.body);
@@ -38,6 +44,12 @@ globalThis.fetch = async (url, opts = {}) => {
   }
   return { ok: false, status: 404, json: async () => ({ error: 'no such route' }) };
 };
+// tests/unit.test.mjs's aggregator imports ~40 files in one process before node:test actually
+// runs any of their deferred test bodies -- whichever file assigns globalThis.fetch LAST during
+// that import pass wins for every test that runs afterward, not just its own. Every test below
+// that touches world-memory.js reassigns globalThis.fetch = fakeFetch as its own first line, so
+// it can never be left pointing at a sibling file's store by the time it runs.
+globalThis.fetch = fakeFetch;
 
 const worldMemory = await import('../../world-memory.js');
 
@@ -101,7 +113,7 @@ test('findConsolidation: a split kind is moved from the smaller pile to the larg
 });
 
 test('recordChestSnapshot + getKnownChests: a snapshot is readable back, under its own namespace', async () => {
-  store.clear();
+  globalThis.fetch = fakeFetch; store.clear();
   await worldMemory.recordChestSnapshot({ x: 1, y: 64, z: 1 },
     [{ name: 'oak_log', count: 3 }, { name: 'oak_log', count: 2 }, { name: 'bread', count: 1 }], 27);
   const known = await worldMemory.getKnownChests();
@@ -116,7 +128,7 @@ test('recordChestSnapshot: an incidental plain sighting of the same chest can ne
   // scan that happens to pass this chest) overwriting a deliberately-taken contents snapshot with
   // a bare position-only value. Kept apart by construction -- "chest_contents:" is never
   // "chest:" -- this proves it, not just asserts the two constants differ.
-  store.clear();
+  globalThis.fetch = fakeFetch; store.clear();
   const pos = { x: 7, y: 64, z: 7 };
   await worldMemory.recordChestSnapshot(pos, [{ name: 'iron_ingot', count: 9 }], 27);
   await worldMemory.recordSightingIfNotable('chest', pos);
@@ -126,7 +138,7 @@ test('recordChestSnapshot: an incidental plain sighting of the same chest can ne
 });
 
 test('chestKey: the same key recordChestSnapshot itself files a chest under', async () => {
-  store.clear();
+  globalThis.fetch = fakeFetch; store.clear();
   const pos = { x: 3, y: 64, z: 9 };
   await worldMemory.recordChestSnapshot(pos, [{ name: 'coal', count: 4 }], 27);
   const plan = worldMemory.findConsolidation(

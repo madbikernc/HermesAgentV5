@@ -1,4 +1,8 @@
-// Version: 1.0.0
+// Version: 1.1.0
+// 1.1.0 (2026-12-02, fleet health check): new source-scan case for the minDistance=2 fix
+// (world.js 1.3.0/skills.js 1.12.3) -- a live "Could not find a clear, open spot" failure in a
+// completely open room was root-caused to getNearestFreeSpace() always returning the literal
+// nearest cell, so placeBed must ask it to skip anything too close rather than take-and-retry.
 //
 // Unit checks: skills.js's placeBed() (1.8.0), new. MINECRAFT_BOTS_RESTART_PLAN.md Phase 37 --
 // goToBed() only ever walked to an EXISTING bed; nothing placed one. skills.js is safely
@@ -43,6 +47,15 @@ test('placeBed: verifies success by finding a real neighbour that became a bed, 
   const placeIdx = body.indexOf('const placed = await placeBlock');
   const otherHalfIdx = body.indexOf('const otherHalf = BED_NEIGHBOUR_OFFSETS');
   assert(placeIdx >= 0 && otherHalfIdx > placeIdx, 'must check for the real second half after placing, not just the placeBlock return value');
+});
+
+test('placeBed: asks getNearestFreeSpace for a spot at least 2 blocks off, not the literal nearest', () => {
+  const body = between(src, 'export async function placeBed', 'export async function tillAndSow');
+  assert.match(body, /world\.getNearestFreeSpace\(bot, 2, distance, 2\)/,
+    'minDistance=2 must be passed through, so a too-close cell is skipped in the search itself');
+  assert.doesNotMatch(body, /steppedAway/,
+    'the old take-nearest-then-step-3-blocks-and-retry workaround is retired -- it only fixed a cramped room, ' +
+    'and failed outright in a wide-open one, where the nearest free cell is always within a block or two of her');
 });
 
 function between(source, start, end) {

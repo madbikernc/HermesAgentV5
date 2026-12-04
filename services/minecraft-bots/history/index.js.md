@@ -1,6 +1,6 @@
 # index.js change history
 
-**Version:** 1.9.0
+**Version:** 1.10.0
 
 The change history of `services/minecraft-bots/index.js`, newest first. Until 2026-11-13 it was the
 comment block at the top of `index.js` itself (149k characters, more than the self-repair pipeline's
@@ -9,6 +9,37 @@ into subject modules (`index.js` 3.0.0, direct operator request). `index.js` kee
 line; each new version's entry goes at the top of the list below.
 
 ## Versions
+
+### 4.16.0 (2026-12-02)
+
+Found while verifying this session's unrelated livebot-stall fix (`MINECRAFT_BOTS_RESTART_PLAN.md`
+Phase 53), not one of the 4 originally reported CI/monitoring failures: re-running
+`tests/live-bot.test.mjs`'s full suite twice in a row produced 0/13 passes, and the journal showed
+both real production bots repeatedly logging `chat-issued command result (from Rcon): ...` --
+dozens of times within a few minutes, each one a real `callRole("muse", ...)` call and a real
+`DIRECT_COMMAND`-tier `executeCommand()` attempt. The Minecraft server echoes every RCON-issued
+command back into chat from the speaker "Rcon" (and "Server") -- every admin action, and every
+test suite's own `/give`/`/summon`/`/fill` setup command, was being treated by both bots as a live
+player's direct instruction, continuously, not just during test runs. `handleChatMessage()`'s only
+speaker filters were `speaker === USERNAME` and `isAnotherBot(speaker) && !isMayor(speaker)` --
+neither catches "Rcon"/"Server", since they're not real bot personas. The pre-rewrite architecture
+had exactly this filter (`incoming.js`'s own `NON_PLAYER_SPEAKERS`, archived 2026-11-27 along with
+the rest of that file and never carried forward into the new `handleChatMessage()`) -- an
+accidental drop during the rewrite, not a deliberate removal; confirmed nowhere documented as a
+known/accepted gap in `MINECRAFT_BOTS_RESTART_PLAN.md`.
+
+Fixed by restoring the same shape: a new module-level `NON_PLAYER_SPEAKERS` Set (`"Rcon"`,
+`"Server"`, plus `MC_TEST_USERNAMES`-overridable live-test bot names, default
+`"MBTester,MBProbe"`), checked in `handleChatMessage()` immediately after the `speaker ===
+USERNAME` guard and before any other check -- so an Rcon echo costs nothing, not even a wasted
+model call. `??` (not `||`) matters here: `tests/live-bot.test.mjs` already passes
+`MC_TEST_USERNAMES: ""` (an explicit empty string, not unset) into its own spawned probe process,
+specifically so the probe keeps hearing `MBTester`'s whispers for its own scenarios while still
+unconditionally dropping Rcon/Server; `??` only falls through to the default on `null`/`undefined`,
+so this distinction is preserved. The real fleet units set no `MC_TEST_USERNAMES` at all, so they
+get the full default (`Rcon`, `Server`, `MBTester`, `MBProbe`) with no config change needed. New
+`tests/unit/control.test.mjs` source-position check (confirms the constant's shape and that the
+check runs before any `callRole(` call in `handleChatMessage`'s own body).
 
 ### 4.15.0 (2026-11-29)
 

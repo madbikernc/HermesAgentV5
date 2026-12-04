@@ -1,4 +1,15 @@
-// Version: 1.4.1
+// Version: 1.4.2
+// 1.4.2 (2026-12-02, fleet health check): retired "MB-11 fallback coordinator accepted once Mayor
+// is unreachable" -- its slice anchor 'const PROCESS_STARTED_AT' no longer exists anywhere in
+// index.js or the archive (isActingCoordinator()/PROCESS_STARTED_AT were torn out, not relocated,
+// at the same 2026-11-27 rewrite (8132b43) that archived incoming.js, which still imports
+// isActingCoordinator from index.js but would ReferenceError on it if actually run). between()'s
+// own assert threw uncaught at module top level, killing every check below it in this file
+// (minecraft-bots-tests-fast.service's daily failure). Already test.todo()'d verbatim in
+// tests/legacy-baseline/gathering.test.mjs: "handleIncoming()'s fallback-coordinator/
+// classifyIntent routing is archived with index.js's old chat-command layer; index.js 4.0.0's
+// handleChatMessage treats every non-bot, non-test speaker as OWNERS.DIRECT_COMMAND, with no
+// Mayor-liveness fallback concept." Nothing new to port here, just removing the dead check.
 // 1.4.1 (2026-11-26): fixed two real gaps found while testing an unrelated fix, both from the
 // 2026-11-26 bot rename never reaching this test: isActingCoordinator() (index.js 3.1.0) now
 // calls personaOf(), which this test's mock context never provided (ReferenceError the moment
@@ -27,29 +38,13 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { pathToFileURL } from 'node:url';
-import { actions, index, prioritiesSrc, arbiter, V3, between, actionFn, timeoutFn, makeBot, context, sleep, check, goalTickContext, slice, passedCount } from './_harness.mjs';
+import { actions, index, prioritiesSrc, arbiter, V3, between, actionFn, timeoutFn, makeBot, context, check, goalTickContext, slice, passedCount } from './_harness.mjs';
 
 
-await check('MB-11 fallback coordinator accepted once Mayor is unreachable; server echoes ignored', async () => {
-  let classified = 0;
-  const c = vm.createContext({ bot: { username: 'Amy' }, MATRIX_USER_ID: '@mc-amy:spark', USERNAME: 'Amy',
-    MAYOR_USERNAME: 'Mayor', MAYOR_LIVENESS_TIMEOUT_MS: 0, lastMayorSeenAt: 0, busy: false,
-    lastActivityAt: 0, setInterval() {}, guardedInterval() {}, Date, process: { env: {} },
-    isAnotherBot: (s) => ['Mark_Soldier', 'Mayor', 'Luke_Soldier'].includes(s), isMayor: (s) => s === 'Mayor',
-    personaOf: (name) => name.toLowerCase(),
-    classifyIntent: async () => { classified++; return { type: 'none' }; }, console: { log() {}, error() {} } });
-  vm.runInContext('var lastMayorSeenAt = 0;' + between(index, 'const PROCESS_STARTED_AT', 'guardedInterval(goalHeartbeatTick') +
-    between(index, 'const NON_PLAYER_SPEAKERS', 'function watchFleetTopics('), c);
-  // 'Mark_Soldier': FALLBACK_COORDINATOR_USERNAME's own real default (index.js 3.1.0, since the
-  // 2026-11-26 rename) -- a literal 'Mark' (its pre-rename name) would no longer match, same gap
-  // this check's own personaOf stub just above exists to close.
-  c.handleIncoming('Mark_Soldier', 'Amy, gather wood', { alreadyAddressed: false, send() {} });
-  c.handleIncoming('Luke_Soldier', 'Amy, gather wood', { alreadyAddressed: false, send() {} });
-  c.handleIncoming('Rcon', 'Teleported MBTester to 2000, 201, 2000', { alreadyAddressed: false, send() {} });
-  c.handleIncoming('MBTester', 'Amy, stop', { alreadyAddressed: false, send() {} });
-  await sleep(0);
-  assert.equal(classified, 1, 'Mark accepted; Luke, the server echo (Rcon) and the live-test bot ignored');
-});
+// "MB-11 fallback coordinator accepted once Mayor is unreachable" retired 1.4.2 -- its slice
+// anchor (PROCESS_STARTED_AT/isActingCoordinator) was torn out, not relocated, at the 2026-11-27
+// rewrite. See tests/legacy-baseline/gathering.test.mjs's test.todo() of the same name for the
+// recorded reason (no Mayor-liveness fallback concept exists in index.js 4.0.0's chat handling).
 
 
 await check('Tier 2: checkLocationSharing runs noteNearbyResources on a standing cadence, not just as a side effect', async () => {

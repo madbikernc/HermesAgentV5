@@ -1,4 +1,8 @@
-// Version: 2.23.0
+// Version: 2.24.0
+// 2.24.0 (2026-12-02, fleet health check): runs the new unit/baseline-metrics.test.mjs
+// (tests/baseline.mjs 1.18.1's measure() bot-name fix -- "[Amy_Builder] "-style role-suffixed
+// names matched zero bots before, silently doubling every per-bot-day metric).
+//
 // 2.23.0 (2026-11-30): runs the new unit/craft-chain.test.mjs (skills.js 1.12.0's craftRecipe()
 // sub-ingredient auto-chaining -- MINECRAFT_BOTS_RESTART_PLAN.md Phase 46).
 // 2.22.0 (2026-11-30): runs the new unit/collect-block.test.mjs (skills.js 1.11.0's collectBlock()
@@ -275,5 +279,6 @@ await import('./unit/ranching-skills.test.mjs');
 await import('./unit/farming-skills.test.mjs');
 await import('./unit/collect-block.test.mjs');
 await import('./unit/craft-chain.test.mjs');
+await import('./unit/baseline-metrics.test.mjs');
 
 console.log(`${passedCount()} unit checks passed.`);

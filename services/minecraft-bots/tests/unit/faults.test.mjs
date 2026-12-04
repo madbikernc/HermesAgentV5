@@ -1,4 +1,14 @@
-// Version: 1.0.0
+// Version: 1.0.1
+// 1.0.1 (2026-12-02, fleet health check): the old >= 30 guardedInterval() threshold was
+// calibrated against the pre-restart ~2500-line index.js with the whole goal/priority engine
+// inline -- the current `index` (live indexOnly + the archived modules _harness.mjs still
+// concatenates for other checks) has only 4 call sites now, so the assertion threw uncaught at
+// module top level, killing the next check in this very file (minecraft-bots-tests-fast.service's
+// daily failure). Lowered to >= 3, the exact number and reasoning tests/legacy-baseline/
+// faults.test.mjs already re-derived against the real current index.js (4.1.0): the new decision
+// loop has far fewer periodic checks (the 15s memory/chunk diagnostic, decisionTick, runModes),
+// but the invariant itself (no bare setInterval, handlers installed right after USERNAME) still
+// must hold.
 //
 // Unit checks: faults.js -- a periodic check's error is contained and located, and any other
 // uncaught error is logged where triage can read it before the process exits (2026-11-10).
@@ -73,7 +83,8 @@ await check('Faults: an uncaught error is written out with where it came from, t
 await check('Faults: index.js runs every periodic check through guardedInterval and installs the handlers first', async () => {
   const code = index.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
   assert.doesNotMatch(code, /(?<!\w)setInterval\(/, 'no bare setInterval left');
-  assert.ok((code.match(/guardedInterval\(/g) ?? []).length >= 30);
+  const guardedCount = (code.match(/guardedInterval\(/g) ?? []).length;
+  assert.ok(guardedCount >= 3, `expected at least 3 guardedInterval call sites, found ${guardedCount}`);
   assert.match(index, /const USERNAME = [^\n]*\ninstallFatalHandlers\(USERNAME\);/, 'right after USERNAME, before any timer starts');
 });
 

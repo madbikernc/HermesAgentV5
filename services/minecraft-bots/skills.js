@@ -1,4 +1,18 @@
-// Version: 1.12.2
+// Version: 1.12.3
+//
+// 1.12.3 (2026-12-02, fleet health check): placeBed's own "nearest free space happens to be
+// right where she's standing, so step 3 blocks away and retry once" workaround only fixed a
+// CRAMPED room -- in open ground (the live-test arena once reset to bare air, or honestly most
+// outdoor terrain), the nearest free cell to wherever she's currently standing is always within
+// a block or two of her by definition, so stepping away just relocates the exact same problem
+// and every one of the four distance attempts failed, even in a wide-open room
+// (minecraft-bots-tests-live.service: "Could not find a clear, open spot to place a bed", live-
+// confirmed via a debug trace showing getNearestFreeSpace() correctly finding an open 2x2 cell
+// every single time -- just always the ONE right next to her). Root-caused to
+// getNearestFreeSpace() itself always returning the literal nearest match with no way to ask for
+// one far enough away to place into -- fixed there instead (world.js 1.3.0's new minDistance
+// parameter), so this now just asks for a spot at least 2 blocks off and uses whatever comes
+// back, no stepping-away dance needed in either an open or a cramped room.
 //
 // 1.12.2 (2026-12-01, MINECRAFT_BOTS_RESTART_PLAN.md Phase 50, direct operator question "why are
 // they not fleeing or fighting?"): root-caused and fixed a real bug -- self_defense and cowardice
@@ -1743,24 +1757,12 @@ export async function placeBed(bot, near = null) {
   // moment it placed, not a fixed offset -- so success is verified by finding whichever cardinal
   // neighbour actually became a bed afterward, never assumed from the direction placed.
   const tried = new Set();
-  let steppedAway = false;
   for (const distance of [16, 24, 32, 40]) {
-    let corner = world.getNearestFreeSpace(bot, 2, distance);
+    // minDistance=2 keeps getNearestFreeSpace() from ever handing back a cell that fights her
+    // own hitbox when placing -- see its own 1.3.0 header for why asking it to skip near
+    // candidates, rather than taking the nearest and stepping away to retry, is the fix.
+    const corner = world.getNearestFreeSpace(bot, 2, distance, 2);
     if (!corner) continue;
-    // Real gap found live: getNearestFreeSpace() always returns the single nearest match
-    // regardless of maxDistance, so varying distance alone never changes the candidate -- and
-    // the nearest "free" cell is often right where she's already standing, which fights her own
-    // hitbox when placing. Step a few blocks clear and search again from there once -- bounded to
-    // a single relocation for the whole function (not once per distance value), found live:
-    // repeating it on every iteration can march her arbitrarily far from a small enclosed room
-    // (e.g. buildShelter's own interior) with nothing to stop the drift.
-    if (bot.entity.position.distanceTo(corner) < 2) {
-      if (steppedAway) continue;
-      steppedAway = true;
-      await goToPosition(bot, bot.entity.position.x + 3, bot.entity.position.y, bot.entity.position.z + 3, 1);
-      corner = world.getNearestFreeSpace(bot, 2, distance);
-      if (!corner || bot.entity.position.distanceTo(corner) < 2) continue;
-    }
     const key = `${corner.x},${corner.y},${corner.z}`;
     if (tried.has(key)) continue;
     tried.add(key);
