@@ -1,6 +1,6 @@
 # hermes-rag — recreate checklist
 
-**Version:** 1.5.0
+**Version:** 1.6.0
 
 Ordered steps to stand up Phase 30's RAG infrastructure (`IMPLEMENTATION_PLAN.md` §7) from scratch: the
 shared vector store, both embedding backends, all four corpus ingesters, the query tool, hourly source
@@ -27,7 +27,7 @@ LUKS container.
 | `hermes-rag-ingest-ops.{service,timer}` | Spark | 30e — ops corpus (`hermes-node-health.py`'s own latest snapshot per identity) |
 | `hermes-rag-ingest-kb.{service,timer}` | Spark | 30f — personal-KB corpus, `RAGDocs` NAS share |
 | `hermes-rag-source-discovery.{service,timer}` | Spark | 30h — hourly scan of newly-indexed chunks for external-resource mentions, via `super` |
-| `hermes-rag-discovery-acquire.{service,timer}` | Spark | S48 — fetches/chunks/indexes `archived-indexed` candidates 30h only ever recorded a decision for; offset 15min past the hour, Tavily-resolution fallback via a new SSRF-safe fetch primitive in `hermes_egress_guard.py` |
+| `hermes-rag-discovery-acquire.{service,timer}` | Spark | S48 — fetches/chunks/indexes `archived-indexed` candidates 30h only ever recorded a decision for; offset 15min past the hour, Tavily (budgeted, 1,000 credits/month)/Brave resolution fallback via a new SSRF-safe fetch primitive in `hermes_egress_guard.py` |
 | `hermes-rag-discovery-portal.service` | Spark | Phase 33 — browser review UI for 30h's candidates, plus (1.4.0) a `topics.yaml` editor for Phase 31 |
 | `hermes-rag-query.py` | either | No service — a CLI, called directly or via `skills/rag-query/SKILL.md` |
 | `hermes-news-digest.py` | Spark | Phase 31 — not part of this directory (`infra/hermes-news-digest/`), but reads the same `vectors.db` via `hermes_rag_common.search()` |
@@ -188,13 +188,19 @@ sudo systemctl enable --now hermes-rag-discovery-acquire.timer
 
 The first real acquisition tool against `discovery_candidates` — §5 only ever recorded a decision.
 Resolves a URL (the extractor's own optional capture, a free regex over `source_citation`, then a
-small Tavily search budget per run — `TAVILY_RESOLVE_PER_RUN`, deliberately conservative), fetches it
-through `hermes_egress_guard.fetch_public_url()` (1.3.0's new SSRF-safe primitive — never a raw
-`urllib` call, since the target originates from untrusted LLM-extracted content), extracts text (PDF
-via `hermes_doc_to_markdown.py`, everything else via a small stdlib HTML extractor), screens it through
-the same L1+L2 guard the retrieval/search paths already apply to untrusted content, then chunks/embeds/
-inserts under a new `discovered` corpus. `book`/`podcast` candidates only ever resolve to a page *about*
-the work — stated in the chunk's own citation, never presented as the real thing.
+search fallback — up to `SEARCH_RESOLVE_PER_RUN` resolutions per run, Tavily first while this
+month's tracked usage stays under the operator's real `TAVILY_MONTHLY_BUDGET` of 1,000
+credits/month, Brave as the second resolver once that's exhausted; usage is tracked persistently
+in `hermes_rag_common.search_api_usage`, keyed by UTC calendar month, so it survives across every
+hourly run and resets itself next month), fetches it through `hermes_egress_guard.fetch_public_url()`
+(1.3.0's SSRF-safe primitive — never a raw `urllib` call, since the target originates from untrusted
+LLM-extracted content), extracts text (PDF via `hermes_doc_to_markdown.py`, everything else via a
+small stdlib HTML extractor), screens it through the same L1+L2 guard the retrieval/search paths
+already apply to untrusted content, then chunks/embeds/inserts under a new `discovered` corpus.
+`book`/`podcast` candidates only ever resolve to a page *about* the work — stated in the chunk's own
+citation, never presented as the real thing. Needs a `BRAVE_API_KEY` Vaultwarden item alongside
+`TAVILY_API_KEY` for the fallback to actually fire; missing it just means no fallback once Tavily's
+monthly budget runs out, logged as a warning rather than failing the run.
 
 ## 6. Review portal (Phase 33)
 
@@ -337,6 +343,7 @@ ssh <host-alias> /opt/hermes/venvs/rag/bin/python3 /home/pmoney/HermesAgentV5/to
 
 | Version | Date | Change |
 |---|---|---|
+| 1.6.0 | 2026-12-04 | Direct operator request: §5a's resolution-budget description updated for the real Tavily monthly credit cap (1,000/month, tracked persistently) plus Brave as a second resolver once it's exhausted — matches `hermes-rag-discovery-acquire.py` 1.1.0. |
 | 1.5.0 | 2026-12-03 | New §5a: `hermes-rag-discovery-acquire.{service,timer}` (S48) — the first real acquisition tool against `discovery_candidates`, closing the gap §5's own text has always named ("never acquires or indexes a resource itself"). Components table and the shared-venv list updated to include it. Also corrects this file's own header, which had drifted to 1.3.0 while the table below already recorded 1.4.0. |
 | 1.4.0 | 2026-09-09 | Direct request: the `fleet-docs` corpus is retired — this repo's own documentation is no longer a RAG target. That corpus had exactly one source (`hermes-rag-ingest-docs.py --repo ~/HermesAgentV5`), so the ingester and its `.service`/`.timer` are deleted rather than disabled, `fleet-docs` is dropped from `hermes-rag-mcp.py`'s `CORPORA` and `hermes-rag-eval.py`'s corpus list, and the 946 already-indexed chunks (79 sources) are purged from `vectors.db` — a corpus removed from `CORPORA` but left in the table would still be reachable by a `corpus=None` search. |
 | 1.3.0 | 2026-09-04 | §3 rewritten for the embed swap (Qwen3-Embedding-0.6B -> 8B, model-review finding: #1 on a Jan 2026 MTEB English snapshot). New §3a: `hermes_rag_common.py` 1.7.0 / `hermes-memory.py` 1.4.0 self-migrate `vec_chunks`/`vec_turns` on dimension mismatch (drop, recreate, re-embed every existing row) — documented as required-but-automatic, plus the two things worth doing by hand (restart both embed backends together first; smoke-test before trusting it, since `ggml-org/llama.cpp#26044`'s Volta NaN-embedding bug is architecturally unlikely but not live-verified against this fleet's GB10/Blackwell hardware). HomeD13's instance moved to CPU-only — the 8B model doesn't fit alongside ComfyUI's resident SDXL checkpoint in 12GB VRAM. |

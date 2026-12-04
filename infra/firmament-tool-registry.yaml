@@ -46,8 +46,15 @@
 # fetch_public_url()/assert_public_fetch_target() (1.3.0) instead, which deliberately never
 # consults this registry at all -- there's no way to pre-register a destination that isn't known
 # until a search result resolves it.
+#
+# 2026-12-04, direct operator request: hermes-rag-discovery-acquire.py 1.1.0 added Brave as a
+# second resolver, used once the operator's real Tavily plan (1,000 credits/month, tracked in
+# hermes_rag_common.search_api_usage) is exhausted for the month. New row below, hermes-rag-
+# discovery-acquire.py only -- same "one row per real destination, not a shared Tavily-style
+# grant to every script that happens to know the URL" scoping as every other row here.
 
 web-search-fallback | external-endpoint | hermes-websearch.py,hermes-rag-discovery-acquire.py | api.tavily.com
+brave-search-fallback | external-endpoint | hermes-rag-discovery-acquire.py | api.search.brave.com
 model-discovery-lookup | external-endpoint | hermes-model-scout.py,hermes-model-scan.py,hermes-model-watch.py | huggingface.co
 llamacpp-upstream-arch-diff | external-endpoint | hermes-model-watch.py | raw.githubusercontent.com
 llamacpp-pr-search | external-endpoint | hermes-model-watch.py | api.github.com

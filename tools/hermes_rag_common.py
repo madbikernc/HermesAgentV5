@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-# Version: 1.10.0
+# Version: 1.11.0
+#
+# 1.11.0 (2026-12-04) — direct operator request: hermes-rag-discovery-acquire.py's Tavily
+# resolution gained a real monthly credit budget (the operator's actual Tavily plan is
+# 1,000 API credits/month) plus Brave as a second resolver once that budget is used up. Neither
+# can be tracked as an in-process counter -- it has to survive across every hourly run and reset
+# itself at the next calendar month with no separate cron/cleanup job. New search_api_usage
+# table (provider, period) -> used, period a UTC "YYYY-MM" string so a plain string compare
+# against the next month's row is enough to get a fresh start; get_search_usage()/
+# increment_search_usage() are the only two operations a caller needs, both committing
+# immediately like every other write helper in this file. executescript()'d from
+# connect_discovery() alongside DISCOVERY_SCHEMA -- this table is currently only read/written by
+# the acquire tool, but it shares that tool's one connect path the same way
+# discovery_candidates does, so it belongs next to it rather than a new connect function.
 #
 # 1.10.0 (2026-12-03) — S48, direct operator request: discovery_candidates gains four columns
 # (resolved_url, acquired_at, acquire_attempts, acquire_error) for the new
@@ -657,8 +670,43 @@ def connect_discovery():
     conn = connect(readonly=False)
     conn.executescript(DISCOVERY_SCHEMA)
     _migrate_discovery_acquisition_columns(conn)
+    conn.executescript(SEARCH_USAGE_SCHEMA)
     conn.commit()
     return conn
+
+
+# ---- search-API usage tracking (1.11.0) -- a persisted, monthly-keyed credit counter for
+# whichever external search API a caller resolves URLs through (currently Tavily/Brave in
+# hermes-rag-discovery-acquire.py). Must survive across every hourly run with no separate
+# cron/cleanup job, hence a DB row keyed by a UTC "YYYY-MM" period string rather than an
+# in-process counter -- the next calendar month's row simply doesn't exist yet, so usage starts
+# at 0 for it automatically. ---------------------------------------------------------------
+
+SEARCH_USAGE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS search_api_usage (
+    provider TEXT NOT NULL,
+    period TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, period)
+);
+"""
+
+
+def get_search_usage(conn, provider: str, period: str) -> int:
+    row = conn.execute(
+        "SELECT used FROM search_api_usage WHERE provider=? AND period=?",
+        (provider, period),
+    ).fetchone()
+    return row[0] if row else 0
+
+
+def increment_search_usage(conn, provider: str, period: str, n: int = 1) -> None:
+    conn.execute(
+        "INSERT INTO search_api_usage (provider, period, used) VALUES (?, ?, ?) "
+        "ON CONFLICT(provider, period) DO UPDATE SET used = used + excluded.used",
+        (provider, period, n),
+    )
+    conn.commit()
 
 
 def list_candidates(conn, status: str = None) -> list:

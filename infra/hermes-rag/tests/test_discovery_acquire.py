@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-04) — coverage for 1.1.0: resolve_url()'s new signature
+# (tavily_api_key, brave_api_key, search_budget, period) replaces the old (tavily_api_key,
+# tavily_budget) pair, so every existing call site in this file needed updating regardless of
+# whether it exercised the new behavior. New coverage: hermes_rag_common.get_search_usage()/
+# increment_search_usage() directly; Tavily preferred while its tracked monthly usage has room;
+# falls back to Brave once that tracked usage already equals TAVILY_MONTHLY_BUDGET; --no-tavily
+# disables Tavily specifically, not Brave; no usable provider at all throttles rather than
+# failing. make_conn() now also executescript()s SEARCH_USAGE_SCHEMA, since resolve_url() reads/
+# writes it on every call that needs a search at all.
 #
 # 1.3.0 (2026-12-03) — regression coverage for 1.0.3: the real bug this exact scenario was
 # caught live by redeploying, not by any offline test, since none existed for it until now. A
@@ -47,6 +57,8 @@ import hermes_rag_common as rag_common  # noqa: E402 -- underscore-named, direct
 
 FAILURES = []
 CHECKS = [0]
+PERIOD = "2026-12"  # arbitrary fixed test period -- resolve_url() never calls datetime itself,
+# the caller (cmd_acquire() in production, these tests directly) always passes it in
 
 
 def check(label, cond, detail=""):
@@ -73,6 +85,7 @@ def make_conn():
     # sqlite-vec extension needed offline; its own vec0-specific behavior has no bearing here.
     conn.execute("CREATE TABLE vec_chunks (chunk_id INTEGER PRIMARY KEY, embedding BLOB)")
     conn.executescript(rag_common.DISCOVERY_SCHEMA)
+    conn.executescript(rag_common.SEARCH_USAGE_SCHEMA)
     return conn
 
 
@@ -211,28 +224,105 @@ def main():
           "(the exact real bug this version fixes -- 1.0.2 blanked this to 0 chars)",
           "largest news agencies" in text and "2,500 journalists" in text, text)
 
-    print("\n[Tavily-budget throttling -- never counted as a failed attempt]")
+    print("\n[search_budget throttling -- never counted as a failed attempt]")
     acq.tavily_resolve = lambda title, ctype, key: "https://example.com/found"
     conn2 = make_conn()
     cids = [insert_candidate(conn2, title=f"T{i}", source_citation="no url here") for i in range(4)]
-    tavily_budget = [2]
+    search_budget = [2]
     resolved, throttled_count = 0, 0
     for cid in cids:
         cand = dict(zip(
             ["id", "title", "type", "source_corpus", "source_citation", "resolved_url", "acquire_attempts"],
             conn2.execute("SELECT id,title,type,source_corpus,source_citation,resolved_url,"
                           "acquire_attempts FROM discovery_candidates WHERE id=?", (cid,)).fetchone()))
-        url, throttled = acq.resolve_url(conn2, cand, "fake-key", tavily_budget, False, False)
+        url, throttled = acq.resolve_url(conn2, cand, "fake-key", "", search_budget, PERIOD, False, False)
         if url:
             resolved += 1
         if throttled:
             throttled_count += 1
     check("exactly 2 of 4 candidates resolved within a budget of 2", resolved == 2, resolved)
     check("the other 2 were throttled, not failed", throttled_count == 2, throttled_count)
-    check("budget is fully consumed, never negative", tavily_budget[0] == 0, tavily_budget)
+    check("budget is fully consumed, never negative", search_budget[0] == 0, search_budget)
     unchanged = conn2.execute(
         "SELECT COUNT(*) FROM discovery_candidates WHERE acquire_attempts != 0").fetchone()[0]
     check("a throttle-skip never increments acquire_attempts", unchanged == 0, unchanged)
+    check("tavily usage tracked once per real resolution call (2), even all-successful ones",
+          rag_common.get_search_usage(conn2, "tavily", PERIOD) == 2,
+          rag_common.get_search_usage(conn2, "tavily", PERIOD))
+
+    print("\n[hermes_rag_common.get_search_usage()/increment_search_usage()]")
+    usage_conn = make_conn()
+    check("get_search_usage returns 0 for an untouched (provider, period)",
+          rag_common.get_search_usage(usage_conn, "tavily", PERIOD) == 0)
+    rag_common.increment_search_usage(usage_conn, "tavily", PERIOD, 3)
+    rag_common.increment_search_usage(usage_conn, "tavily", PERIOD, 4)
+    check("increments accumulate within the same (provider, period)",
+          rag_common.get_search_usage(usage_conn, "tavily", PERIOD) == 7,
+          rag_common.get_search_usage(usage_conn, "tavily", PERIOD))
+    check("a different provider's usage is tracked independently",
+          rag_common.get_search_usage(usage_conn, "brave", PERIOD) == 0)
+    check("a different period starts fresh, independent of a prior month's usage",
+          rag_common.get_search_usage(usage_conn, "tavily", "2027-01") == 0)
+
+    print("\n[1.1.0: Tavily preferred while its tracked monthly usage still has room]")
+    acq.brave_resolve = lambda title, ctype, key: "https://brave.example.com/found"
+    conn_pref = make_conn()
+    pref_cid = insert_candidate(conn_pref, title="Needs Search", source_citation="no url here")
+    pref_cand = dict(zip(
+        ["id", "title", "type", "source_corpus", "source_citation", "resolved_url", "acquire_attempts"],
+        conn_pref.execute("SELECT id,title,type,source_corpus,source_citation,resolved_url,"
+                          "acquire_attempts FROM discovery_candidates WHERE id=?", (pref_cid,)).fetchone()))
+    url_pref, throttled_pref = acq.resolve_url(
+        conn_pref, pref_cand, "fake-tavily-key", "fake-brave-key", [10], PERIOD, False, False)
+    check("Tavily resolves first when both providers are available and Tavily has budget",
+          url_pref == "https://example.com/found", url_pref)
+    check("not throttled -- a real call ran", not throttled_pref)
+    check("only Tavily usage incremented, Brave untouched",
+          rag_common.get_search_usage(conn_pref, "tavily", PERIOD) == 1 and
+          rag_common.get_search_usage(conn_pref, "brave", PERIOD) == 0)
+
+    print("\n[1.1.0: Tavily's monthly budget exhausted -> resolve_url falls back to Brave]")
+    conn_exh = make_conn()
+    rag_common.increment_search_usage(conn_exh, "tavily", PERIOD, acq.TAVILY_MONTHLY_BUDGET)
+    exh_cid = insert_candidate(conn_exh, title="Needs Search 2", source_citation="no url here")
+    exh_cand = dict(zip(
+        ["id", "title", "type", "source_corpus", "source_citation", "resolved_url", "acquire_attempts"],
+        conn_exh.execute("SELECT id,title,type,source_corpus,source_citation,resolved_url,"
+                         "acquire_attempts FROM discovery_candidates WHERE id=?", (exh_cid,)).fetchone()))
+    url_exh, throttled_exh = acq.resolve_url(
+        conn_exh, exh_cand, "fake-tavily-key", "fake-brave-key", [10], PERIOD, False, False)
+    check("resolves via Brave once Tavily's tracked monthly usage already equals the budget",
+          url_exh == "https://brave.example.com/found", url_exh)
+    check("not throttled -- Brave genuinely ran", not throttled_exh)
+    check("Brave usage incremented once, Tavily usage untouched beyond the pre-seeded exhaustion",
+          rag_common.get_search_usage(conn_exh, "brave", PERIOD) == 1 and
+          rag_common.get_search_usage(conn_exh, "tavily", PERIOD) == acq.TAVILY_MONTHLY_BUDGET)
+
+    print("\n[1.1.0: --no-tavily disables Tavily specifically, Brave still available]")
+    conn_nt = make_conn()
+    nt_cid = insert_candidate(conn_nt, title="Needs Search 3", source_citation="no url here")
+    nt_cand = dict(zip(
+        ["id", "title", "type", "source_corpus", "source_citation", "resolved_url", "acquire_attempts"],
+        conn_nt.execute("SELECT id,title,type,source_corpus,source_citation,resolved_url,"
+                        "acquire_attempts FROM discovery_candidates WHERE id=?", (nt_cid,)).fetchone()))
+    url_nt, throttled_nt = acq.resolve_url(
+        conn_nt, nt_cand, "fake-tavily-key", "fake-brave-key", [10], PERIOD, True, False)
+    check("--no-tavily routes to Brave even though Tavily has budget and a key",
+          url_nt == "https://brave.example.com/found", url_nt)
+    check("Tavily usage untouched under --no-tavily",
+          rag_common.get_search_usage(conn_nt, "tavily", PERIOD) == 0)
+
+    print("\n[1.1.0: no usable provider at all -> throttled, not failed]")
+    conn_none = make_conn()
+    none_cid = insert_candidate(conn_none, title="Needs Search 4", source_citation="no url here")
+    none_cand = dict(zip(
+        ["id", "title", "type", "source_corpus", "source_citation", "resolved_url", "acquire_attempts"],
+        conn_none.execute("SELECT id,title,type,source_corpus,source_citation,resolved_url,"
+                          "acquire_attempts FROM discovery_candidates WHERE id=?", (none_cid,)).fetchone()))
+    url_none, throttled_none = acq.resolve_url(
+        conn_none, none_cand, "", "", [10], PERIOD, False, False)
+    check("no Tavily key and no Brave key -> throttled, not a failed attempt",
+          url_none is None and throttled_none)
 
     print("\n[attempt-cap exhaustion]")
     conn3 = make_conn()
@@ -244,7 +334,7 @@ def main():
         check(f"attempt {attempt + 1}: candidate is still eligible before this attempt",
               any(c["id"] == bad_cid for c in remaining))
         cand = remaining[0]
-        outcome = acq.acquire_one(conn3, cand, "", [0], True, False)
+        outcome = acq.acquire_one(conn3, cand, "", "", [0], PERIOD, True, False)
         check(f"attempt {attempt + 1}: outcome is 'failed'", outcome == "failed", outcome)
     remaining_after = acq.select_for_acquisition(conn3, 10)
     check("after MAX_ACQUIRE_ATTEMPTS failures, the candidate is no longer selected",
@@ -259,7 +349,7 @@ def main():
     acq.hermes_injection_guard.overall_severity = lambda hits: "block"
     try:
         cand = acq.select_for_acquisition(conn4, 10)[0]
-        outcome = acq.acquire_one(conn4, cand, "", [0], True, False)
+        outcome = acq.acquire_one(conn4, cand, "", "", [0], PERIOD, True, False)
         check("outcome is 'failed' when the content screen rejects", outcome == "failed", outcome)
         n_chunks = conn4.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         check("zero chunks rows written on a screen rejection", n_chunks == 0, n_chunks)
@@ -286,7 +376,7 @@ def main():
     acq.hermes_egress_guard.fetch_public_url = lambda *a, **kw: acq.hermes_egress_guard.FetchResult(
         "https://example.com/redo", 200, "text/html", b"<p>fresh real content here</p>")
     cand = acq.select_for_acquisition(conn5, 10)[0]
-    outcome = acq.acquire_one(conn5, cand, "", [0], True, False)
+    outcome = acq.acquire_one(conn5, cand, "", "", [0], PERIOD, True, False)
     check("outcome is 'acquired'", outcome == "acquired", outcome)
     rows = conn5.execute(
         "SELECT chunk_text FROM chunks WHERE corpus='discovered' AND source_path=?",
@@ -304,7 +394,7 @@ def main():
     acq.hermes_egress_guard.fetch_public_url = lambda *a, **kw: acq.hermes_egress_guard.FetchResult(
         "https://example.com/dry", 200, "text/html", b"<p>would be indexed</p>")
     cand = acq.select_for_acquisition(conn6, 10)[0]
-    outcome = acq.acquire_one(conn6, cand, "", [0], True, dry_run=True)
+    outcome = acq.acquire_one(conn6, cand, "", "", [0], PERIOD, True, dry_run=True)
     check("outcome is 'dry-run'", outcome == "dry-run", outcome)
     row = conn6.execute(
         "SELECT resolved_url, acquired_at, acquire_attempts FROM discovery_candidates WHERE id=?",

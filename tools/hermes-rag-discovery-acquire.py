@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 1.0.3
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-04) — direct operator request: the operator's real Tavily plan is 1,000 API
+# credits/month, not an unlimited resource the old TAVILY_RESOLVE_PER_RUN=12 throttle was
+# guessing around blind. That throttle is now SEARCH_RESOLVE_PER_RUN=50 (raised, per direct
+# request) and governs total search-based resolutions per run regardless of provider; the real
+# monthly ceiling is TAVILY_MONTHLY_BUDGET=1000, tracked persistently across every hourly run in
+# the new hermes_rag_common.search_api_usage table (1.11.0), keyed by UTC calendar month so it
+# resets itself with no separate job. Brave is now a second resolver (brave_resolve(), its own
+# vault_get_brave_api_key()): resolve_url() tries Tavily first for every candidate that needs a
+# search at all, but only while this month's tracked Tavily usage is still under budget --
+# once it isn't, every further resolution this month (not just this run) falls to Brave instead,
+# consuming no Tavily credits at all. Usage is recorded for a real API call whether it succeeds
+# or fails (the call itself is what consumes a credit/quota unit, same precedent the old
+# tavily_budget counter already set by decrementing before the try), and -- inheriting that same
+# precedent -- even under --dry-run, since --dry-run has always made a real search call
+# (see this file's own usage docstring); only the resulting resolved_url DB write is skipped.
+# --no-tavily still means exactly what its name says: it disables Tavily specifically for this
+# run, not Brave.
 #
 # 1.0.3 (2026-12-03) — real regression, caught before it could stay live: redeploying 1.0.2 and
 # re-acquiring the same real Reuters page returned "no extractable text" -- 0 chars, the whole
@@ -78,9 +96,9 @@ Usage:
     /opt/hermes/venvs/rag/bin/python3 hermes-rag-discovery-acquire.py acquire \\
         [--dry-run] [--limit N] [--type {book,paper,podcast,article,site,other}] [--no-tavily]
 
---dry-run still performs real URL resolution (including a real Tavily search, within the same
-budget) and a real fetch/screen/chunk-count, so the printed preview is honest -- it only skips
-every database write (resolved_url, acquired_at/acquire_attempts/acquire_error, chunks/
+--dry-run still performs real URL resolution (including a real Tavily/Brave search, within the
+same budgets) and a real fetch/screen/chunk-count, so the printed preview is honest -- it only
+skips every database write (resolved_url, acquired_at/acquire_attempts/acquire_error, chunks/
 vec_chunks).
 """
 import argparse
@@ -91,6 +109,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
@@ -114,16 +133,26 @@ GUARD_TOKEN = os.environ.get("GUARD_TOKEN", "")  # empty by default -- no wrappe
 
 TAVILY_URL = os.environ.get("TAVILY_URL", "https://api.tavily.com/search")
 TAVILY_MAX_RESULTS = int(os.environ.get("TAVILY_MAX_RESULTS", "5"))
+BRAVE_URL = os.environ.get("BRAVE_URL", "https://api.search.brave.com/res/v1/web/search")
+BRAVE_MAX_RESULTS = int(os.environ.get("BRAVE_MAX_RESULTS", "5"))
 
 CORPUS = "discovered"
 MAX_CHUNK_CHARS = 1800
 ACQUIRE_LIMIT_PER_RUN = 50
-# Small and conservative, direct operator decision (2026-12-03): background Tavily resolution
-# is in real tension with hermes-websearch.py's own "never automatic, never first-resort"
-# search philosophy, plus genuine API cost/quota at full-backlog scale (~6,860 candidates with
-# no stored URL at the time this shipped). This throttles it to a bounded exception, not
-# unlimited background search -- the backlog drains slowly across many runs, on purpose.
-TAVILY_RESOLVE_PER_RUN = 12
+# Raised 12 -> 50, direct operator request (2026-12-04): the real ceiling on background search
+# volume is now TAVILY_MONTHLY_BUDGET below, tracked persistently -- this per-run cap just
+# bounds how many search-resolution calls (Tavily and/or Brave combined) one run can make, so it
+# can safely match ACQUIRE_LIMIT_PER_RUN without risking an unbounded burn against either API.
+SEARCH_RESOLVE_PER_RUN = 50
+# The operator's actual Tavily plan (2026-12-04): 1,000 API credits/month. Tracked persistently
+# in hermes_rag_common.search_api_usage (keyed by UTC calendar month), not an in-process
+# counter, since a counter would forget everything a prior hourly run already spent. Once this
+# month's tracked Tavily usage reaches it, every further resolution this month falls to Brave
+# instead (see brave_resolve()) -- hermes-websearch.py's own "never automatic, never
+# first-resort" tension (noted in 1.0.0's own changelog entry above) is why Tavily still goes
+# first rather than splitting load evenly: Tavily is the operator's already-paid-for account,
+# Brave is the overflow valve once it's genuinely exhausted, not a parallel first choice.
+TAVILY_MONTHLY_BUDGET = 1000
 MAX_ACQUIRE_ATTEMPTS = 3
 FETCH_TIMEOUT = 30
 MAX_FETCH_BYTES = 5_000_000
@@ -160,6 +189,15 @@ def _post(url, payload, token=None, timeout=15):
 def vault_get_tavily_api_key():
     try:
         result = subprocess.run([VAULT_SCRIPT, "TAVILY_API_KEY", "password"],
+                                 capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def vault_get_brave_api_key():
+    try:
+        result = subprocess.run([VAULT_SCRIPT, "BRAVE_API_KEY", "password"],
                                  capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         return ""
@@ -305,21 +343,48 @@ def tavily_resolve(title, candidate_type, api_key):
     return results[0]["url"] if results else None
 
 
+def brave_resolve(title, candidate_type, api_key):
+    """Second resolver (1.1.0), used only once this month's tracked Tavily usage has reached
+    TAVILY_MONTHLY_BUDGET -- see resolve_url(). Same check_destination()-then-fetch_public_url()
+    split as tavily_resolve(): this call only covers the Brave search itself (a fixed, known
+    destination); the actual page it resolves to still goes through fetch_public_url(). Brave's
+    Web Search API is a GET with the key in a header, not a JSON POST body like Tavily's, so
+    this can't share tavily_resolve()'s _post() helper."""
+    hermes_egress_guard.check_destination(BRAVE_URL, CALLER)
+    hint = {"book": "book", "podcast": "podcast episode", "paper": "research paper"}.get(candidate_type, "")
+    query = f"{title} {hint}".strip()
+    url = f"{BRAVE_URL}?q={urllib.parse.quote(query)}&count={BRAVE_MAX_RESULTS}"
+    req = urllib.request.Request(
+        url, headers={"Accept": "application/json", "X-Subscription-Token": api_key},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        result = json.loads(resp.read().decode())
+    results = result.get("web", {}).get("results", [])
+    return results[0]["url"] if results else None
+
+
 def _persist_resolved_url(conn, cid, url):
     conn.execute("UPDATE discovery_candidates SET resolved_url=? WHERE id=?", (url, cid))
     conn.commit()
 
 
-def resolve_url(conn, candidate, tavily_api_key, tavily_budget, no_tavily, dry_run):
+def resolve_url(conn, candidate, tavily_api_key, brave_api_key, search_budget, period,
+                 no_tavily, dry_run):
     """Returns (url_or_None, throttled: bool). `throttled` is True only when no real resolution
-    attempt could be made at all this run (no Tavily key, --no-tavily, or budget exhausted) --
-    distinct from a real Tavily call that ran and found nothing, which IS a real attempt. The
+    attempt could be made at all this run (no usable provider, or search_budget exhausted) --
+    distinct from a real search call that ran and found nothing, which IS a real attempt. The
     caller (acquire_one()) must never bump acquire_attempts for a throttled skip: the candidate
     stays eligible next run with fresh budget, forever, until either resolved or a real attempt
     actually fails MAX_ACQUIRE_ATTEMPTS times.
 
-    Persists a newly-resolved URL immediately (unless dry_run), independent of whether fetching/
-    screening/chunking it later succeeds -- so it's never re-searched on a later run."""
+    Provider choice (1.1.0): Tavily first, for every candidate that needs a search at all, as
+    long as this month's tracked usage (hermes_rag_common.get_search_usage(), period="YYYY-MM"
+    UTC) is still under TAVILY_MONTHLY_BUDGET -- Brave only once that's no longer true (or
+    --no-tavily/no key this run). Usage is recorded for the provider actually called, whether
+    the call succeeds or fails, the same precedent the old tavily_budget counter already set by
+    decrementing before its own try -- a real API call already consumed a credit/quota unit
+    either way. Persists a newly-resolved URL immediately (unless dry_run), independent of
+    whether fetching/screening/chunking it later succeeds -- so it's never re-searched later."""
     if candidate["resolved_url"]:
         return candidate["resolved_url"], False
     url = extract_url_from_citation(candidate["source_citation"])
@@ -327,15 +392,22 @@ def resolve_url(conn, candidate, tavily_api_key, tavily_budget, no_tavily, dry_r
         if not dry_run:
             _persist_resolved_url(conn, candidate["id"], url)
         return url, False
-    if no_tavily or not tavily_api_key:
+    if search_budget[0] <= 0:
         return None, True
-    if tavily_budget[0] <= 0:
+    tavily_usable = (not no_tavily and tavily_api_key
+                      and rag.get_search_usage(conn, "tavily", period) < TAVILY_MONTHLY_BUDGET)
+    if not tavily_usable and not brave_api_key:
         return None, True
-    tavily_budget[0] -= 1  # consumed even on --dry-run, so its preview reflects real throttling
+    search_budget[0] -= 1  # consumed even on --dry-run, so its preview reflects real throttling
+    provider = "tavily" if tavily_usable else "brave"
+    rag.increment_search_usage(conn, provider, period, 1)
     try:
-        url = tavily_resolve(candidate["title"], candidate["type"], tavily_api_key)
+        if tavily_usable:
+            url = tavily_resolve(candidate["title"], candidate["type"], tavily_api_key)
+        else:
+            url = brave_resolve(candidate["title"], candidate["type"], brave_api_key)
     except Exception as exc:
-        log(f"candidate {candidate['id']}: Tavily resolution failed: {exc}")
+        log(f"candidate {candidate['id']}: {provider} resolution failed: {exc}")
         return None, False
     if url and not dry_run:
         _persist_resolved_url(conn, candidate["id"], url)
@@ -476,13 +548,15 @@ def _record_failure(conn, cid, reason, dry_run):
     conn.commit()
 
 
-def acquire_one(conn, candidate, tavily_api_key, tavily_budget, no_tavily, dry_run):
+def acquire_one(conn, candidate, tavily_api_key, brave_api_key, search_budget, period,
+                 no_tavily, dry_run):
     """Wrapped in a broad except so one candidate's unexpected failure never aborts the whole
     run -- same resilience precedent hermes-rag-source-discovery.py's own per-batch guard
     already follows. Returns one of "acquired"/"failed"/"throttled"/"dry-run"."""
     cid = candidate["id"]
     try:
-        url, throttled = resolve_url(conn, candidate, tavily_api_key, tavily_budget, no_tavily, dry_run)
+        url, throttled = resolve_url(conn, candidate, tavily_api_key, brave_api_key,
+                                      search_budget, period, no_tavily, dry_run)
         if not url:
             if throttled:
                 return "throttled"
@@ -520,25 +594,34 @@ def cmd_acquire(args):
     tavily_api_key = "" if args.no_tavily else vault_get_tavily_api_key()
     if not args.no_tavily and not tavily_api_key:
         log("WARNING: could not fetch TAVILY_API_KEY from vault -- Tavily resolution disabled "
-            "for this run, only resolved_url/source_citation URLs will be used")
-    tavily_budget = [TAVILY_RESOLVE_PER_RUN]
+            "for this run, falling back to Brave (if available)")
+    brave_api_key = vault_get_brave_api_key()
+    if not brave_api_key:
+        log("WARNING: could not fetch BRAVE_API_KEY from vault -- no fallback once this "
+            "month's Tavily budget is exhausted")
+    search_budget = [SEARCH_RESOLVE_PER_RUN]
+    period = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
 
     candidates = select_for_acquisition(conn, args.limit, args.type)
     if not candidates:
         print("No candidates ready for acquisition.")
         return 0
 
+    tavily_before = rag.get_search_usage(conn, "tavily", period)
+    brave_before = rag.get_search_usage(conn, "brave", period)
     counts = {}
-    tavily_used = 0
     for candidate in candidates:
-        before = tavily_budget[0]
-        outcome = acquire_one(conn, candidate, tavily_api_key, tavily_budget, args.no_tavily, args.dry_run)
+        outcome = acquire_one(conn, candidate, tavily_api_key, brave_api_key, search_budget,
+                               period, args.no_tavily, args.dry_run)
         counts[outcome] = counts.get(outcome, 0) + 1
-        tavily_used += before - tavily_budget[0]
+    tavily_used = rag.get_search_usage(conn, "tavily", period) - tavily_before
+    brave_used = rag.get_search_usage(conn, "brave", period) - brave_before
+    tavily_month_total = tavily_before + tavily_used
 
     print(f"{len(candidates)} candidate(s) attempted: {counts.get('acquired', 0)} acquired, "
           f"{counts.get('failed', 0)} failed, {counts.get('throttled', 0)} throttle-skipped "
-          f"(retry next run), {tavily_used}/{TAVILY_RESOLVE_PER_RUN} Tavily search(es) used.")
+          f"(retry next run), {tavily_used} Tavily + {brave_used} Brave search(es) used this "
+          f"run ({tavily_month_total}/{TAVILY_MONTHLY_BUDGET} Tavily credits used in {period}).")
     return 0
 
 
