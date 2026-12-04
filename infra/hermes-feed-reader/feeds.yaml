@@ -71,6 +71,14 @@ security | NIST Cybersecurity Insights | https://www.nist.gov/blogs/cybersecurit
 security | NCSC UK | https://www.ncsc.gov.uk/api/1/services/v1/all-rss-feed.xml
 security | Cloud Security Alliance | https://cloudsecurityalliance.org/blog/feed/
 
+# ── AI, continued (added 2026-12-04) ───────────────────────────────────────────
+# Direct operator request. Show-level RSS from Transistor (a podcast host, not a transcript
+# source like GRC/twit.tv), so entries are the episode shownotes/description, not a full
+# transcript — same shape every other line in this file already is. Feed confirmed live and
+# answering before this line was written; channel author "The Deep View", show "Deep View
+# Conversations" (AI/AGI/open-models/agents interviews), which is why `ai` and not a new category.
+ai | The Deep View — Deep View Conversations | https://feeds.transistor.fm/tdv
+
 # ── Probed 2026-10-09 and NOT added, so nobody re-researches them ─────────────
 # Recorded because "we already checked" is worth more than a shorter file.
 #   FTC            — its own /stay-connected/rss page lists /feeds/press-release.xml and

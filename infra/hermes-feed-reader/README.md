@@ -1,6 +1,6 @@
 # hermes-feed-reader — recreate checklist
 
-**Version:** 1.2.0
+**Version:** 1.3.0
 
 S26: pulls the twenty-two public AI, security, privacy and standards feeds listed in `feeds.yaml` and ingests each new
 entry into the existing RAG store, so `hermes-news-digest.py` has something real to search.
@@ -177,3 +177,4 @@ first real send is the 07:10 timer run. See `IMPLEMENTATION_PLAN.md`'s S26 gate 
 | 1.0.0 | 2026-10-08 | Initial version — S26 built, deployed and live-verified on `spark`: `feeds.yaml` (14 sources), `tools/hermes-feed-reader.py`, the daily timer, a 65-check offline suite, and the eight findings above. |
 | 1.1.0 | 2026-10-09 | Added §7, the exit-gate record: met on a confirmed digest line citing a real 2026-10-08 CISA advisory, with its two limits stated alongside (six of eight topics returned `nothing new`, and the evidence came from a dry run that stops before SMTP). |
 | 1.2.0 | 2026-10-09 | Eight first-party privacy/standards feeds added (22 total) with two new categories, and findings 9–10: giving the silent topics sources did not make them speak — the 0.85 relevance threshold, calibrated on long podcast chunks, filters out the short feed entries that correctly match, and raising it does not separate signal. Probed-and-rejected sources now recorded in `feeds.yaml`. |
+| 1.3.0 | 2026-12-04 | Direct operator request: added `https://feeds.transistor.fm/tdv` ("The Deep View" / "Deep View Conversations", AI interviews) to `feeds.yaml` under the `ai` category — 23 feeds total. First feed sourced from a podcast host (Transistor) rather than a blog/outlet; its entries are episode shownotes, not a transcript, so it ingests through the existing title+body chunking path unchanged, same as every other line in this file. |
