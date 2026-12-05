@@ -1,6 +1,6 @@
 # HermesAgentV5 — Project Instructions
 
-**Version:** 1.3.0
+**Version:** 1.4.0
 
 These instructions extend the global Claude Code instructions for work specifically within this project.
 This project is the successor to `../HermesAgentV4`, which is itself the successor to `../HermesAgentRedo`.
@@ -29,16 +29,6 @@ no Revision History table.** In V5 that means `agents/*/PROMPT.md` (the successo
 operational value to the agent reading it live — it belongs in `IMPLEMENTATION_PLAN.md` or `git log`.
 
 **Baseline:** every file's content as of 2026-08-29 is versioned `1.0.0` — the point this project started.
-
-## Minecraft bots — every behavior fix ships with a test
-
-`services/minecraft-bots/tests/` is the bots' test system (see its `README.md`): offline unit checks, live
-scenarios run on the Spark nodes against the bot-sandbox server, and a per-host behavior baseline
-measured from the bots' own journals. Any change that fixes or adds bot behavior must, in the same change:
-add a `unit.test.mjs` check that fails on the old code; add a `live.test.mjs` scenario when the behavior is
-observable in-world; add or adjust a `baseline.mjs` metric when it should move a fleet-level number. After
-it has run live for about a day, re-record `tests/baselines/<host>.json` with `tests/run.sh baseline --update`
-and commit it. Run `tests/run.sh all` on spark before calling a bot change done.
 
 ## Benchmark evaluation — every new skill or tool for an agentic platform
 
@@ -88,3 +78,4 @@ in full and are not re-derived.
 | 1.1.0 | 2026-09-24 | Added the Minecraft-bots rule: every behavior fix ships with unit/live/baseline tests. |
 | 1.2.0 | 2026-10-20 | Direct operator request: added the benchmark-evaluation rule — any skill/tool built for The Firmament or a similarly-shaped agentic platform must be evaluated against `FLEET_BENCHMARK_DESIGN.md`'s gap structure for whether it needs a new benchmark scenario, call recorded either way. Also fixed a real structural bug found while editing this exact area: the Minecraft-bots rule had been spliced into the middle of the "record every bump" sentence at some point, breaking both into malformed headings — restored as two separate, correctly-headed sections. |
 | 1.3.0 | 2026-11-07 | Direct operator request: added the implementation-plans rule — any implementation-plan-shaped document (a dedicated plan file, or a design doc's rollout/build-order section) ends with a phased status table (`Status`/`Date` columns at minimum), placed immediately before the file's own Revision History table, updated in the same change whenever a phase starts, progresses, or completes. |
+| 1.4.0 | 2026-12-05 | Removed the Minecraft-bots rule: the bot fleet and its test system (`services/minecraft-bots/`) were decommissioned this date — dead policy with no subject left to govern. See `MINECRAFT_BOTS_RESTART_PLAN.md`'s own final phase row (archived to `services/minecraft-bots-archive-12-2026/`) for the decommission's full account. |

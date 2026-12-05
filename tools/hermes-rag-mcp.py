@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
+#
+# 1.3.0 (2026-12-05) — botworld decommission: removed the "minecraft" corpus entry from CORPORA
+# (the Firmament bot-sandbox instance and its bot fleet were stopped, archived, and the sandbox
+# server itself deleted) and dropped "minecraft" from the four docstrings listing available
+# corpora. Corpora now: podcasts/personal-kb/ops.
 #
 # 1.2.0 (2026-09-09) — direct request: the fleet-docs corpus is retired, and this
 # server no longer exposes it. That corpus was sourced entirely from this repo's
@@ -139,12 +144,6 @@ CORPORA = {
     "ops": {
         "description": "Fleet node-health / operations records.",
         "script": "hermes-rag-ingest-ops.py",
-    },
-    "minecraft": {
-        "description": ("Long-term memory for the Firmament's Minecraft bots (see "
-                         "MINECRAFT_BOTS_DESIGN.md) -- world/... shared objective facts, "
-                         "bots/<name>/... one bot's own personal/episodic memory."),
-        "script": "hermes-rag-ingest-minecraft.py",
     },
 }
 
@@ -296,7 +295,7 @@ mcp = MCPServer(
     name="hermes-rag",
     version="1.1.0",
     instructions=(
-        "Search and reindex this fleet's RAG corpora (podcasts, personal-kb, ops, minecraft). "
+        "Search and reindex this fleet's RAG corpora (podcasts, personal-kb, ops). "
         "Search is read-only. Reindex re-runs the existing, already-scheduled ingest pipeline "
         "for one corpus in the background and returns immediately -- it does not accept "
         "arbitrary writes to the index, and does not block waiting for the run to finish; call "
@@ -310,7 +309,7 @@ mcp = MCPServer(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False))
 def rag_search(query: str, corpus: str | None = None, top_k: int = 5) -> dict:
     """Search the RAG index (cosine similarity + cross-encoder rerank). `corpus`: one of
-    podcasts/personal-kb/ops/minecraft, or omit to search across all of them. `top_k`: 1-20,
+    podcasts/personal-kb/ops, or omit to search across all of them. `top_k`: 1-20,
     default 5. Every result is screened for prompt-injection content (pattern scan, plus a real
     ML classifier for the chunk text itself) before being returned; a blocked result has its
     text withheld but its citation and block reason are still reported so an operator can
@@ -368,7 +367,7 @@ def rag_list_corpora() -> dict:
 def rag_reindex(corpus: str, dry_run: bool = False) -> dict:
     """Start a catch-up reindex for one corpus in the background by running its existing ingest
     script -- the same script its own daily timer already runs, never a direct write to the
-    vector store. `corpus`: one of podcasts/personal-kb/ops/minecraft. `dry_run`: report what
+    vector store. `corpus`: one of podcasts/personal-kb/ops. `dry_run`: report what
     would change without embedding anything.
 
     Returns immediately -- this does NOT wait for the run to finish. Podcasts especially can take
@@ -469,7 +468,7 @@ def _one_corpus_progress(corpus: str) -> dict:
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False))
 def rag_reindex_progress(corpus: str | None = None) -> dict:
     """Check on a reindex started by rag_reindex. `corpus`: one of podcasts/personal-kb/
-    ops/minecraft, or omit to report on all of them at once. `status` is one of: never_run (no
+    ops, or omit to report on all of them at once. `status` is one of: never_run (no
     reindex has ever been started for this corpus through this tool), running, done, failed (the
     script ran and exited non-zero), or unknown (the process is gone but never wrote a normal
     exit code -- killed outright, e.g. an OOM or a host reboot mid-run). Includes up to the last

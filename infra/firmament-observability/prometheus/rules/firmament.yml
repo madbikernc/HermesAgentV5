@@ -33,29 +33,21 @@ groups:
           summary: "{{ $labels.host }}'s {{ $labels.mountpoint }} is below 10% free"
           description: "This volume holds live fleet data (memory/vectors/RAG store, or the NAS image archive), not just logs -- filling it stops real work, not just housekeeping."
 
-      # Found the hard way this session: minecraft_tickscope sat unreachable for hours with
+      # Found the hard way this session: a scrape target can sit unreachable for hours with
       # nothing paging anyone, because FirmamentHostDown above only ever checked job="node_exporter".
       # Any scrape target going dark deserves the same page, not just the three node_exporter ones.
       - alert: FirmamentTargetDown
-        expr: up{job=~"hermes_router|minecraft_tickscope|minecraft_bots"} == 0
+        expr: up{job=~"hermes_router"} == 0
         for: 5m
         labels: { severity: critical }
         annotations:
           summary: "Prometheus target {{ $labels.job }} ({{ $labels.host }}{{ $labels.instance }}) is down"
-          description: "Unreachable for 5+ minutes. For minecraft_tickscope specifically, check the pfSense rule and the box's own ufw first -- both have silently dropped this exact scrape before (2026-11-28). minecraft_bots only lists bots that are supposed to be running (infra/minecraft-bots/README.md §7) -- a stopped persona was never added as a target, so this firing means a bot that should be up isn't."
+          description: "Unreachable for 5+ minutes."
 
-  - name: firmament-minecraft
-    rules:
-      # TickScope's own collection can fail (or silently stop) without the HTTP endpoint itself
-      # going down -- FirmamentTargetDown above would stay green while every Minecraft panel on
-      # the dashboard quietly goes stale. This catches that case specifically.
-      - alert: FirmamentMinecraftCollectionStale
-        expr: (time() - mc_collection_last_success_timestamp_seconds{server="paper"}) > 300
-        for: 5m
-        labels: { severity: warning }
-        annotations:
-          summary: "TickScope's own metrics collection hasn't succeeded in 5+ minutes"
-          description: "The /metrics endpoint may still answer (see FirmamentTargetDown), but TickScope itself isn't producing fresh data -- every Minecraft Grafana panel is showing stale numbers."
+  # The firmament-minecraft rule group (FirmamentMinecraftCollectionStale, monitoring the
+  # bot-sandbox TickScope exporter) was removed 2026-12-05 -- the Firmament bot-sandbox server
+  # was decommissioned. No Prometheus coverage of the default human-player Minecraft server
+  # exists (it was never added).
 
   - name: firmament-router
     rules:

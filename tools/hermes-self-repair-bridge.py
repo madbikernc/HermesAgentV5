@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 2.6.0
+# Version: 2.7.0
+#
+# 2.7.0 (2026-12-05) — botworld decommission: removed the "buzz:minecraft-ops" domain entirely --
+# handle_minecraft_bots_buzz() and every helper exclusive to it (parse_triage_body/
+# max_severity_rank/finding_signature/finding_bot/retry_reason/should_submit/
+# record_signature_submission/build_fix_problem/test_candidates/build_test_problem/
+# resolve_target_path/list_candidate_paths/ask_model_for_path/literal_fragments/best_emitter/
+# read_tool/locate_emitter/write_test_plan_turn/fetch_fix_diff/sweep_pending_tests/
+# process_deferred/write_link_turn/note_seen/report_outage), its HANDLERS entry, its
+# ROUTER_URL/MIN_SEVERITY/SIGNATURE_RETRY_SECONDS/SIGNATURE_MAX_ATTEMPTS/MAX_FILE_CHARS/
+# SWEEP_SECONDS/OOM_GROUP_SECONDS/PROCESS_EXIT_DEFER_SECONDS/EMITTER_CONTEXT_LINES/
+# MAX_TEST_DIFF_CHARS/RETRYABLE_TASK_STATES/SEEN_LOG_SECONDS/OUTAGE_NOTICE_SECONDS/
+# OUTAGE_CATEGORIES/REPORTER_EMITTED_CATEGORIES/HUMAN_DECIDED_TASK_STATES config, and the
+# process_deferred()/sweep_pending_tests() calls in poll_once(). The Firmament bot-sandbox
+# instance and its bot fleet were stopped, archived, and the sandbox server itself deleted. The
+# "memory-turns:egress-block" domain (egress-guard) and the generic dispatch loop/bootstrap/
+# budget/signature-retry-style task-state machinery it shares with the removed domain
+# (submit_task(), task_is_active()/fetch_task_state_or_none(), egress_cooldown_active(), SOURCE_
+# POLLERS, poll_once()'s own domain iteration) are completely unaffected.
 #
 # 2.6.0 (2026-11-13) — direct operator request (self-repair improvements):
 #   * "giving up on goal" is one signature per kind of goal, from the bots' new `(kind=...)` tag
@@ -123,18 +141,18 @@
 # iterates every domain whose switch is on (hermes_self_repair_domains.domain_switch_on()), looks
 # up a poller by that domain's own detection_source SCHEME (SOURCE_POLLERS, keyed by the text
 # before the first `:` — "buzz", "memory-turns"), and that poller looks up a handler by the domain's
-# full detection_source string (HANDLERS). Two concrete instances exist today:
+# full detection_source string (HANDLERS). One concrete instance exists today:
 #
-#   - "buzz:minecraft-ops" (domain #1, minecraft-bots): triage's own coder/coder2 calls are asked
-#     for severity/cause/next-step prose about a log line, never a file path
-#     (tools/hermes-minecraft-triage.py's own call_role() prompt has no path-naming instruction at
-#     all) — handle_minecraft_bots_buzz() is what actually names one, via a model call (reusing
-#     ROUTER_URL, `X-Hermes-Screening: analysis` set the same reason triage's own call already sets
-#     it) whose answer is NEVER trusted directly: it must exactly match a real file from
-#     hermes-self-repair-read.py's `list` operation, or the finding is skipped rather than guessed
-#     through. Per the domain's completeness rule ("test-artifact"), every finding submits TWO
-#     linked tasks (fix + test, hermes-self-repair-link.py's own logic) — both go through Steps 2-4
-#     completely unmodified, same as any other self-repair task.
+#   - "buzz:minecraft-ops" (domain #1, minecraft-bots) was removed 2026-12-05 as part of the
+#     Minecraft botworld decommission: handle_minecraft_bots_buzz() and every helper exclusive to
+#     it (triage-body parsing, signature/retry tracking, emitter location, the model path-
+#     resolution call, the fix+test "completeness" linking, OOM/process-exit deferral, the
+#     seen/outage logging) are gone, along with the ROUTER_URL/MIN_SEVERITY/SIGNATURE_*/
+#     MAX_FILE_CHARS/SWEEP_SECONDS/OOM_GROUP_SECONDS/PROCESS_EXIT_DEFER_SECONDS/SEEN_LOG_SECONDS/
+#     OUTAGE_NOTICE_SECONDS config they existed only to support. The generic dispatch loop
+#     (poll_once()'s own "unhandled detection_source — skipping, not guessing" branch) degrades
+#     gracefully if this domain is still switched on in domains.json; disabling it there is a
+#     separate, not-yet-done step, out of this file's own scope.
 #   - "memory-turns:egress-block" (domain #2, egress-guard): tools/hermes_egress_guard.py's own
 #     `_record_denial()` already writes a structured (caller/attempted/reason) turn per denial —
 #     handle_egress_guard_denial() needs no model guess at all, since `caller` already names the
@@ -164,14 +182,10 @@
 #                               sqlite access for the memory-turns source poller (same reason
 #                               hermes-fleetops-ui.py's own read_egress_blocks() uses it: no cheap
 #                               live route for "turns after id N" otherwise)
-#   ROUTER_URL                 default http://127.0.0.1:8080 -- for minecraft-bots' path-resolution
-#                               call only; egress-guard's own handler never calls a model
 #   SELF_REPAIR_READ_TOOL       default ~/HermesAgentV5/tools/hermes-self-repair-read.py -- used
-#                               (as a subprocess, never imported) for its `list`/`read` operations,
-#                               to validate a path before ever trusting it
+#                               (as a subprocess, never imported) for its `read` operation, to
+#                               validate a path before ever trusting it
 #   POLL_SECONDS                default 20 -- how often each on-switch domain's source is polled
-#   MIN_SEVERITY                default "medium" -- minecraft-bots only; "low"/"unknown" triage
-#                               findings are never acted on
 #   MAX_SUBMISSIONS_PER_POLL    default 3 -- a per-cycle safety valve shared by every source, not
 #                               §6's own still-open "daily action cap" question
 #   EGRESS_COOLDOWN_SECONDS     default 3600 -- egress-guard only; a caller with an actively-
@@ -179,15 +193,6 @@
 #                               one, and even once it concludes, a new one waits out the rest of
 #                               this window (1.1.0/2.1.0's bootstrap/budget protections cover the
 #                               cross-domain burst case; this covers one caller looping on its own)
-#   SIGNATURE_RETRY_SECONDS     default 3600 -- minecraft-bots only; a recorded signature whose
-#                               task ended in `error` is resubmitted no sooner than this (2.4.0)
-#   SIGNATURE_MAX_ATTEMPTS      default 3 -- submissions per signature in all, retries included
-#   MAX_FILE_CHARS              default 40000 -- same as the generator's; an emitter over it is
-#                               skipped rather than substituted (2.5.0)
-#   SWEEP_SECONDS               default 300 -- how often sweep_pending_tests() looks for fixes
-#                               waiting on a test task to be written
-#   OOM_GROUP_SECONDS           default 600 -- a bot crash this soon after its OOM is that OOM
-#   PROCESS_EXIT_DEFER_SECONDS  default 120 -- how long a crash waits for its OOM to arrive
 #   BRIDGE_STATE_DIR            default ~/.hermes/state/selfrepair-bridge -- durable cursor per
 #                               source so a restart never re-processes old findings, and a source
 #                               with no cursor yet is seeded at its current tip, never replayed
@@ -215,31 +220,11 @@ BUZZ_TOKEN = os.environ.get("BUZZ_TOKEN", "")
 MEMORY_URL = os.environ.get("MEMORY_URL", f"http://{SPARK_IP}:8102").rstrip("/")
 MEMORY_TOKEN = os.environ.get("MEMORY_TOKEN", "")
 MEMORY_DB = os.environ.get("MEMORY_DB", "/mnt/hermes-data/memory/memory.db")
-ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080").rstrip("/")
 SELF_REPAIR_READ_TOOL = os.environ.get(
     "SELF_REPAIR_READ_TOOL", str(Path.home() / "HermesAgentV5" / "tools" / "hermes-self-repair-read.py"))
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "20"))
-SEVERITY_RANK = {"low": 0, "unknown": 0, "medium": 1, "high": 2}
-MIN_SEVERITY_RANK = SEVERITY_RANK[os.environ.get("MIN_SEVERITY", "medium")]
 MAX_SUBMISSIONS_PER_POLL = int(os.environ.get("MAX_SUBMISSIONS_PER_POLL", "3"))
 EGRESS_COOLDOWN_SECONDS = int(os.environ.get("EGRESS_COOLDOWN_SECONDS", "3600"))
-SIGNATURE_RETRY_SECONDS = int(os.environ.get("SIGNATURE_RETRY_SECONDS", "3600"))
-SIGNATURE_MAX_ATTEMPTS = int(os.environ.get("SIGNATURE_MAX_ATTEMPTS", "3"))
-MAX_FILE_CHARS = int(os.environ.get("MAX_FILE_CHARS", "40000"))  # hermes-self-repair-generate.py's own
-SWEEP_SECONDS = int(os.environ.get("SWEEP_SECONDS", "300"))
-OOM_GROUP_SECONDS = int(os.environ.get("OOM_GROUP_SECONDS", "600"))
-PROCESS_EXIT_DEFER_SECONDS = int(os.environ.get("PROCESS_EXIT_DEFER_SECONDS", "120"))
-EMITTER_CONTEXT_LINES = 20
-MAX_TEST_DIFF_CHARS = 8000
-RETRYABLE_TASK_STATES = {"error", "incomplete", "verify-failed"}
-SEEN_LOG_SECONDS = int(os.environ.get("SEEN_LOG_SECONDS", "3600"))
-OUTAGE_NOTICE_SECONDS = int(os.environ.get("OUTAGE_NOTICE_SECONDS", "3600"))
-# Not bot-code faults: reported to FleetOps, never a fix task (2.6.0).
-OUTAGE_CATEGORIES = {"backend-outage"}
-# Categories whose log line is printed by a generic reporter, not by the code that failed:
-# "giving up on goal" comes from failGoalStep() whatever the goal, so the model picks the file
-# from the goal's kind and the bot's recent log instead (2.6.0).
-REPORTER_EMITTED_CATEGORIES = {"goal-abandoned"}
 now_fn = time.time  # the offline tests replace this
 STATE_DIR = Path(os.environ.get(
     "BRIDGE_STATE_DIR", str(Path.home() / ".hermes" / "state" / "selfrepair-bridge")))
@@ -305,211 +290,6 @@ def save_state(state):
     (STATE_DIR / "state.json").write_text(json.dumps(state))
 
 
-# --- Pure parsing/decision logic for minecraft-bots (offline-testable, no network) --------------
-
-_HEADER_RE = re.compile(r"^\[(?P<category>[^\]]+)\]\s*(?P<label>.*)$")
-_ROLE_RE = re.compile(r"^\s*(?P<role>coder2?):\s*severity=(?P<sev>\w+)\s+cause=(?P<cause>.*?)\s+next=(?P<next>.*)$")
-_SOURCE_LINE_RE = re.compile(r"^\s*source line:\s*(?P<line>.*)$")
-_OCCURRENCES_RE = re.compile(r"occurrences for this bot\+signature:\s*(?P<count>\d+)")
-_CONTEXT_HEADER_RE = re.compile(r"^\s*recent log\b")
-
-
-def parse_triage_body(body):
-    """Returns a dict ({"category", "label", "roles": {role: {severity, cause, next}},
-    "disagreement", "source_line", "occurrences"}) or None if the body doesn't even have a
-    parseable [category] label header -- tools/hermes-minecraft-triage.py's own
-    triage_incident()/diagnosis_worker() is the only producer of this shape, but a malformed or
-    unexpected body is an honest "can't parse this, skip it", never a guess."""
-    lines = body.splitlines()
-    if not lines:
-        return None
-    header = _HEADER_RE.match(lines[0])
-    if not header:
-        return None
-    parsed = {
-        "category": header.group("category"), "label": header.group("label").strip(),
-        "roles": {}, "disagreement": False, "source_line": None, "occurrences": 1, "context": [],
-    }
-    in_context = False
-    for line in lines[1:]:
-        if in_context and line.startswith("    "):
-            parsed["context"].append(line.strip())
-            continue
-        in_context = False
-        if _CONTEXT_HEADER_RE.match(line):
-            in_context = True
-            continue
-        role_match = _ROLE_RE.match(line)
-        if role_match:
-            parsed["roles"][role_match.group("role")] = {
-                "severity": role_match.group("sev").lower(),
-                "cause": role_match.group("cause").strip(),
-                "next": role_match.group("next").strip(),
-            }
-            continue
-        if "DISAGREEMENT" in line:
-            parsed["disagreement"] = True
-            continue
-        source_match = _SOURCE_LINE_RE.match(line)
-        if source_match:
-            parsed["source_line"] = source_match.group("line").strip()
-            continue
-        occ_match = _OCCURRENCES_RE.search(line)
-        if occ_match:
-            parsed["occurrences"] = int(occ_match.group("count"))
-    return parsed
-
-
-def max_severity_rank(parsed):
-    ranks = [SEVERITY_RANK.get(r.get("severity", "unknown"), 0) for r in parsed["roles"].values()]
-    return max(ranks) if ranks else 0
-
-
-def finding_signature(parsed):
-    """Fleet-wide key for one kind of incident: the category plus the source line with its
-    leading "[Bot]" tag dropped and numbers collapsed (same collapsing as triage's own
-    normalize_signature()), so the same failure on nine bots is one signature, not nine."""
-    line = re.sub(r"^\[[^\]]*\]\s*", "", (parsed.get("source_line") or "").strip())
-    category = parsed["category"]
-    if category == "process-exit":
-        # Two systemd lines per crash ("Main process exited, code=dumped" and "Failed with result
-        # 'core-dump'"), one unit per bot: one signature for a bot crash, whichever bot (2.5.0).
-        line = ("minecraft-bot-X.service: crashed (core dump)" if "dump" in line
-                else re.sub(r"minecraft-bot-[\w-]+", "minecraft-bot-X", line))
-    elif category == "goal-abandoned":
-        # One signature per kind of goal (2.6.0): the bots' (kind=...) tag is kept, the goal's
-        # free text and the failure count are not.
-        kind = re.search(r"giving up on goal after \S+ failures \(kind=([^)]+)\)", line)
-        line = re.sub(r"(giving up on goal after) \S+ (failures).*", r"\1 N \2", line)
-        if kind:
-            line += f" (kind={kind.group(1)})"
-    line = re.sub(r"\s+", " ", re.sub(r"\d+(\.\d+)?", "N", line))[:160]
-    return f"{category}|{line}"
-
-
-def finding_bot(parsed):
-    """The bot a finding is about, lowercased, from its "[Name]" tag or its minecraft-bot-<name>
-    unit -- or None."""
-    line = parsed.get("source_line") or ""
-    m = re.match(r"^\[([A-Za-z]+)\]", line.strip()) or re.search(r"minecraft-bot-([a-z]+)\.service", line)
-    return m.group(1).lower() if m else None
-
-
-HUMAN_DECIDED_TASK_STATES = {"verified", "promotion-approved", "promoted", "promotion-declined"}
-
-
-def retry_reason(record, now):
-    """A reason string if this recorded signature's tasks died on a pipeline error and it may be
-    submitted again (2.4.0), else None."""
-    attempts = record.get("attempts", 1)
-    if attempts >= SIGNATURE_MAX_ATTEMPTS:
-        return None
-    if now - record.get("submitted_at", 0) < SIGNATURE_RETRY_SECONDS:
-        return None
-    states = [fetch_task_state_or_none(record[k]) for k in ("fix", "test") if record.get(k)]
-    if not any(st in RETRYABLE_TASK_STATES for st in states) or any(st in HUMAN_DECIDED_TASK_STATES for st in states):
-        return None
-    failed = next(st for st in states if st in RETRYABLE_TASK_STATES)
-    return (f"retrying: task {record.get('fix')} ended {failed} "
-            f"(attempt {attempts + 1} of {SIGNATURE_MAX_ATTEMPTS})")
-
-
-def should_submit(parsed, state, now=None):
-    """Returns (ok: bool, reason: str). A signature at or above MIN_SEVERITY, from either role,
-    is submitted once, the first time the bridge sees it with no task recorded for it in its own
-    state (`submitted_signatures`) -- whatever triage's occurrence count says. Triage counted
-    occurrences long before this bridge existed, so gating on that count == 1 meant a failure
-    that was already repeating when the bridge started could never be submitted at all."""
-    if parsed is None:
-        return False, "unparseable triage body"
-    if max_severity_rank(parsed) < MIN_SEVERITY_RANK:
-        return False, f"below MIN_SEVERITY (roles: {parsed['roles']})"
-    record = (state.get("submitted_signatures") or {}).get(finding_signature(parsed))
-    if record:
-        retry = retry_reason(record, time.time() if now is None else now)
-        if retry:
-            return True, retry
-        return False, f"already submitted for this signature (fix task {record.get('fix')})"
-    return True, "never submitted for this signature, severity threshold met"
-
-
-def record_signature_submission(state, parsed, fix_task_id, test_task_id, now, test_path=None,
-                                fix_path=None):
-    signatures = state.setdefault("submitted_signatures", {})
-    previous = signatures.get(finding_signature(parsed)) or {}
-    signatures[finding_signature(parsed)] = {
-        "fix": fix_task_id, "test": test_task_id, "submitted_at": now,
-        "attempts": (previous.get("attempts", 1) + 1) if previous else 1,
-        "test_path": test_path, "fix_path": fix_path,
-        "category": parsed.get("category"), "label": parsed.get("label")}
-    save_state(state)
-
-
-def build_fix_problem(parsed, emitter=None):
-    role_lines = [f"{role} assessed severity={info['severity']}, cause: {info['cause']}, suggested next step: {info['next']}"
-                  for role, info in sorted(parsed["roles"].items())]
-    lines = [
-        f"Live Minecraft-bots incident, category={parsed['category']}: {parsed['label']}",
-        *role_lines,
-    ]
-    if parsed["disagreement"]:
-        lines.append("coder and coder2 disagreed on severity for this incident — treat with extra care.")
-    if parsed["source_line"]:
-        lines.append(f"Source log line: {parsed['source_line']}")
-    if parsed["category"] == "goal-abandoned":
-        lines.append("That line is printed by the shared give-up path whatever the goal, so the fault is "
-                     "not there: it is in the code that runs this kind of goal (the line's kind=... tag), "
-                     "and the failing steps are in the bot's log lines before it.")
-    if emitter:
-        lines.append(f"\nThis log line is emitted at {emitter['path']}:{emitter['line']} -- the code there:\n"
-                     f"{emitter['snippet']}")
-    if parsed.get("context"):
-        lines.append("\nThe bot's log lines just before the incident:\n" + "\n".join(parsed["context"]))
-    return "\n".join(lines)
-
-
-UNIT_TEST_DIR = "services/minecraft-bots/tests/unit/"
-
-
-def test_candidates(candidates):
-    """The per-area unit test files a test task may target -- never the shared _harness.mjs."""
-    return [c for c in candidates if c.startswith(UNIT_TEST_DIR) and c.endswith(".test.mjs")]
-
-
-def build_test_problem(parsed, fix_path, test_path, fix_diff=None):
-    text = (
-        f"Add or update a unit test in {test_path} (shared stubs and helpers are imported from "
-        f"./_harness.mjs; import any more you need from there) that fails "
-        f"against the current code and passes once {fix_path} is fixed for this incident "
-        f"(category={parsed['category']}): {parsed['label']}"
-    )
-    if fix_diff is None:
-        return text
-    if len(fix_diff) > MAX_TEST_DIFF_CHARS:
-        fix_diff = fix_diff[:MAX_TEST_DIFF_CHARS] + "\n... (diff truncated)"
-    return (
-        f"Add or update a unit test in {test_path} (shared stubs and helpers are imported from "
-        f"./_harness.mjs; import any more you need from there) for the fix below, already applied "
-        f"to {fix_path} for this incident (category={parsed['category']}): {parsed['label']}. "
-        f"The test must PASS with this fix and FAIL with {fix_path} as it was before the diff -- "
-        f"it is run both ways, and a test that passes either way is rejected. Exercise the "
-        f"behavior the diff changes, through the code path the diff touches.\n\n"
-        f"The fix (unified diff):\n{fix_diff}"
-    )
-
-
-def resolve_target_path(model_answer, candidates):
-    """The model's raw answer is NEVER trusted directly -- must be an exact match (after a strip)
-    against the real file listing, or this returns None. `candidates` is the exact line-list
-    `hermes-self-repair-read.py list ...` printed."""
-    if not model_answer:
-        return None
-    answer = model_answer.strip()
-    if answer.upper() == "NONE":
-        return None
-    return answer if answer in candidates else None
-
-
 def build_egress_problem(payload):
     caller = payload.get("caller") or "(unknown caller)"
     attempted = payload.get("attempted") or "(unknown destination)"
@@ -526,198 +306,6 @@ def build_egress_problem(payload):
 
 
 # --- Network-touching glue (not offline-tested; see this file's own header) ---------------------
-
-def list_candidate_paths():
-    for root in ("services/minecraft-bots", "agents"):
-        proc = subprocess.run(
-            [sys.executable, SELF_REPAIR_READ_TOOL, "list", root],
-            capture_output=True, text=True, timeout=30,
-        )
-        if proc.returncode == 0:
-            for line in proc.stdout.splitlines():
-                line = line.strip()
-                if line.endswith("PROMPT.md") and "/minecraft-" not in line:
-                    continue  # not this domain's own agents, never offered as a candidate
-                yield line
-
-
-def ask_model_for_path(parsed, candidates, fix_path=None):
-    listing = "\n".join(candidates)
-    task = ("name the ONE file most likely responsible for this behavior" if fix_path is None else
-            f"the fix goes in {fix_path}; name the ONE unit test file, by its area, where a test "
-            f"for this fix belongs")
-    prompt = (
-        "A Minecraft bot fleet's own log triage flagged an incident. Given the diagnosis below and "
-        f"the real list of files that exist in this codebase, {task}. "
-        "Respond with EXACTLY one file path from the list below, "
-        "character-for-character, and nothing else -- or respond with exactly NONE if you cannot "
-        "tell.\n\n"
-        f"Diagnosis:\n{build_fix_problem(parsed)}\n\n"
-        f"Files:\n{listing}"
-    )
-    body = json.dumps({
-        "model": "coder", "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": 200, "temperature": 0,
-    }).encode()
-    req = urllib.request.Request(
-        f"{ROUTER_URL}/v1/chat/completions", data=body, method="POST",
-        headers={"Content-Type": "application/json", "X-Hermes-Screening": "analysis"})
-    with urllib.request.urlopen(req, timeout=150) as resp:
-        data = json.loads(resp.read())
-    return data["choices"][0]["message"]["content"].strip()
-
-
-def literal_fragments(source_line):
-    """Literal stretches of a log line likely to appear verbatim in the source that emits it:
-    split at numbers, quoted or parenthesised values and ": " (where a message's dynamic tail
-    starts), stripped, 12+ chars, longest first, at most four."""
-    line = re.sub(r"^\[[^\]]*\]\s*", "", (source_line or "").strip())
-    parts = re.split(r"\d+(?:\.\d+)?|\([^)]*\)|'[^']*'|\"[^\"]*\"|`[^`]*`|:\s", line)
-    frags = sorted({p.strip(" .,-") for p in parts if len(p.strip(" .,-")) >= 12}, key=len, reverse=True)
-    return frags[:4]
-
-
-def best_emitter(matches_by_fragment):
-    """{fragment: [(path, line_no)]} -> (path, line_no) of the one file matching the most fragments,
-    or None if nothing matched or two files tie. Test files never count as emitters."""
-    score = {}
-    first_line = {}
-    for fragment, hits in matches_by_fragment.items():
-        for path, line_no in hits:
-            if "/tests/" in path or not path.endswith((".js", ".mjs", ".cjs")):
-                continue
-            if (fragment, path) in first_line:
-                continue
-            first_line[(fragment, path)] = line_no
-            score[path] = score.get(path, 0) + 1
-    if not score:
-        return None
-    ranked = sorted(score.items(), key=lambda kv: kv[1], reverse=True)
-    if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
-        return None
-    path = ranked[0][0]
-    line_no = min(n for (f, p), n in first_line.items() if p == path)
-    return path, line_no
-
-
-def read_tool(*args):
-    proc = subprocess.run([sys.executable, SELF_REPAIR_READ_TOOL, *args],
-                          capture_output=True, text=True, timeout=60)
-    return proc.returncode, proc.stdout
-
-
-_EMITTER_CACHE = {}
-
-
-def locate_emitter(parsed, root="services/minecraft-bots"):
-    """{"path", "line", "size", "snippet"} for the file that emits this finding's log line, or None
-    (2.5.0). Cached per signature for an hour -- the same failure repeats every minute."""
-    sig = finding_signature(parsed)
-    cached = _EMITTER_CACHE.get(sig)
-    if cached and now_fn() - cached[0] < 3600:
-        return cached[1]
-    matches = {}
-    for fragment in literal_fragments(parsed.get("source_line")):
-        rc, out = read_tool("grep", re.escape(fragment), root)
-        hits = []
-        for row in out.splitlines() if rc == 0 else []:
-            path, _, rest = row.partition(":")
-            line_no, _, _ = rest.partition(":")
-            if line_no.isdigit():
-                hits.append((path, int(line_no)))
-        matches[fragment] = hits
-    found = best_emitter(matches)
-    emitter = None
-    if found:
-        path, line_no = found
-        rc, text = read_tool("read", path)
-        if rc == 0:
-            lines = text.splitlines()
-            lo, hi = max(0, line_no - 1 - EMITTER_CONTEXT_LINES), min(len(lines), line_no + EMITTER_CONTEXT_LINES)
-            snippet = "\n".join(f"{n + 1}: {lines[n]}" for n in range(lo, hi))
-            emitter = {"path": path, "line": line_no, "size": len(text), "snippet": snippet}
-    _EMITTER_CACHE[sig] = (now_fn(), emitter)
-    return emitter
-
-
-def write_test_plan_turn(task_id, test_path):
-    _post(f"{MEMORY_URL}/turns", {
-        "task_id": task_id, "agent": BRIDGE_AGENT, "role": "assistant",
-        "raw": json.dumps({"phase": "test-plan", "test_path": test_path}),
-    }, MEMORY_TOKEN)
-
-
-def fetch_fix_diff(task_id):
-    """The applied fix's diff (the generator's phase="diff" turn), or None."""
-    try:
-        turns = _get(f"{MEMORY_URL}/turns?task_id={task_id}&limit=200", MEMORY_TOKEN).get("turns", [])
-    except Exception as exc:
-        log(f"fetch_fix_diff failed (task {task_id!r}): {exc}")
-        return None
-    for t in turns:
-        try:
-            payload = json.loads(t.get("raw") or "{}")
-        except (ValueError, TypeError):
-            continue
-        if isinstance(payload, dict) and payload.get("phase") == "diff":
-            return payload.get("content")
-    return None
-
-
-def sweep_pending_tests(state, budget):
-    """Submits the test task for every recorded fix that passed verification and now waits on one
-    (state awaiting-completeness, no test submitted yet), with the applied diff in its problem,
-    and links the two (2.5.0). Returns how many it submitted."""
-    submitted = 0
-    for sig, rec in (state.get("submitted_signatures") or {}).items():
-        if rec.get("test") or not rec.get("test_path") or not rec.get("fix"):
-            continue
-        if fetch_task_state_or_none(rec["fix"]) != "awaiting-completeness":
-            continue
-        if budget["remaining"] <= 0:
-            break
-        diff = fetch_fix_diff(rec["fix"])
-        if not diff:
-            continue
-        parsed = {"category": rec.get("category") or sig.split("|", 1)[0], "label": rec.get("label") or ""}
-        problem = build_test_problem(parsed, rec.get("fix_path") or "(the fix's file)", rec["test_path"], diff)
-        try:
-            test_id = submit_task(rec["test_path"], problem)
-            write_link_turn(rec["fix"], "fix", test_id)
-            write_link_turn(test_id, "test", rec["fix"])
-        except Exception as exc:
-            log(f"test submission for fix {rec['fix']} failed: {exc}")
-            continue
-        rec["test"] = test_id
-        budget["remaining"] -= 1
-        submitted += 1
-        save_state(state)
-        outcomes.record("submitted", task_id=test_id, role="test", path=rec["test_path"], signature=sig,
-                        fix=rec["fix"])
-        log(f"submitted test task {test_id} ({rec['test_path']}) for verified fix {rec['fix']}")
-    return submitted
-
-
-def process_deferred(state, budget):
-    """Handles process-exit findings whose OOM window has passed (2.5.0)."""
-    pending = state.get("deferred") or []
-    keep = []
-    for i, item in enumerate(pending):
-        if now_fn() - item.get("at", 0) < PROCESS_EXIT_DEFER_SECONDS:
-            keep.append(item)
-            continue
-        domain = next((d for d in domains_mod.load_domains() if d.get("name") == item.get("domain")),
-                      {"name": item.get("domain")})
-        try:
-            handle_minecraft_bots_buzz({**item["finding"], "_deferred_at": item["at"]}, domain, budget, state)
-        except BudgetExhausted:
-            keep.extend(pending[i:])
-            break
-        except Exception as exc:
-            log(f"deferred finding failed: {exc}")
-    state["deferred"] = keep
-    save_state(state)
-
 
 def resolve_caller_path(caller):
     """No model call -- `caller` already names the real offending script's own basename
@@ -767,13 +355,6 @@ def submit_task(path, problem):
         "from": BUZZ_FROM, "topic": "selfrepair", "task_id": task_id, "memory_ref": f"turn:{turn['id']}",
     }, BUZZ_TOKEN)
     return task_id
-
-
-def write_link_turn(task_id, role, linked_task_id):
-    _post(f"{MEMORY_URL}/turns", {
-        "task_id": task_id, "agent": BRIDGE_AGENT, "role": "assistant",
-        "raw": json.dumps({"phase": "completeness-link", "role": role, "linked_task_id": linked_task_id}),
-    }, MEMORY_TOKEN)
 
 
 ACTIVE_TASK_STATES = {
@@ -826,132 +407,6 @@ def record_egress_submission(state, caller, task_id, now):
     save_state(state)
 
 
-def note_seen(state, sig, category, reason, now):
-    """A finding that was not submitted, counted per signature and written to the outcome log at
-    most once per SEEN_LOG_SECONDS with the count since the last line (2.6.0) -- the log was 99%
-    repeat sightings. Each line for a signature that already has a task carries that task's state,
-    and a promoted fix whose incident is still arriving is posted to FleetOps once."""
-    entry = state.setdefault("seen_log", {}).setdefault(sig or "?", {"count": 0, "last": 0})
-    entry["count"] += 1
-    if now - entry["last"] < SEEN_LOG_SECONDS:
-        return
-    fields = {}
-    record = (state.get("submitted_signatures") or {}).get(sig) if sig else None
-    if record and record.get("fix"):
-        task_state = fetch_task_state_or_none(record["fix"])
-        fields = {"task_id": record["fix"], "task_state": task_state}
-        noticed = state.setdefault("recurrence_noticed", [])
-        if task_state == "promoted" and record["fix"] not in noticed:
-            noticed.append(record["fix"])
-            notice.fleetops_notice(
-                f"[self-repair] Fix task {record['fix']} was promoted, but its incident is still "
-                f"happening: {sig} ({entry['count']} sighting(s) since the last count). If the bots "
-                f"have restarted on it since it was deployed, the fix didn't fix it.", "selfrepair-bridge", log)
-            outcomes.record("recurring", task_id=record["fix"], signature=sig, count=entry["count"])
-    outcomes.record("seen", signature=sig, category=category, submitted=False, reason=reason,
-                    count=entry["count"], **fields)
-    entry.update(count=0, last=now)
-    save_state(state)
-
-
-def report_outage(state, parsed, now):
-    """A model backend outage goes to FleetOps, once per backend per OUTAGE_NOTICE_SECONDS (2.6.0)."""
-    line = parsed.get("source_line") or ""
-    m = re.search(r"hermes-router (\w+) call failed", line)
-    backend = m.group(1) if m else "?"
-    sent = state.setdefault("outage_noticed", {})
-    if now - sent.get(backend, 0) < OUTAGE_NOTICE_SECONDS:
-        return
-    sent[backend] = now
-    save_state(state)
-    notice.fleetops_notice(f"[self-repair] Model backend '{backend}' is failing the bots' calls "
-                           f"(not a bot-code bug, so no fix task): {line[:400]}", "selfrepair-bridge", log)
-
-
-def handle_minecraft_bots_buzz(finding, domain, budget, state):
-    body = finding.get("body", "")
-    parsed = parse_triage_body(body)
-    now = now_fn()
-    sig = finding_signature(parsed) if parsed else None
-    category = parsed["category"] if parsed else None
-
-    def skip(reason):
-        log(f"skipping incident ({reason}): {body[:120]!r}")
-        note_seen(state, sig, category, reason, now)
-
-    if category in OUTAGE_CATEGORIES:
-        report_outage(state, parsed, now)
-        return skip("a model backend outage, not a bot-code bug -- reported to FleetOps")
-
-    bot = finding_bot(parsed) if parsed else None
-    if category == "oom" and bot:
-        state.setdefault("recent_oom", {})[bot] = now
-    if category == "process-exit" and bot:
-        happened_at = finding.get("_deferred_at", now)
-        oom_at = (state.get("recent_oom") or {}).get(bot)
-        if oom_at is not None and abs(happened_at - oom_at) <= OOM_GROUP_SECONDS:
-            return skip(f"{bot} crashed {int(happened_at - oom_at)}s from its OOM -- the OOM's incident, not its own")
-        if "_deferred_at" not in finding:
-            state.setdefault("deferred", []).append({"finding": finding, "at": now, "domain": domain.get("name")})
-            save_state(state)
-            log(f"holding {bot}'s crash {PROCESS_EXIT_DEFER_SECONDS}s for an OOM it may follow")
-            return
-
-    ok, reason = should_submit(parsed, state)
-    if not ok:
-        return skip(reason)
-
-    if budget["remaining"] <= 0:
-        raise BudgetExhausted()
-
-    candidates = list(list_candidate_paths())
-    if not candidates:
-        return skip("could not list any candidate files (read tool unavailable?)")
-
-    emitter = None if category in REPORTER_EMITTED_CATEGORIES else locate_emitter(parsed)
-    if emitter and emitter["size"] > MAX_FILE_CHARS:
-        return skip(f"emitted by {emitter['path']}:{emitter['line']}, {emitter['size']} chars -- over "
-                    f"MAX_FILE_CHARS={MAX_FILE_CHARS}, not a whole-file self-repair target")
-    if emitter and emitter["path"] in candidates:
-        fix_path = emitter["path"]
-    else:
-        emitter = None
-        try:
-            model_answer = ask_model_for_path(parsed, candidates)
-        except Exception as exc:
-            return skip(f"path-resolution call failed: {exc}")
-        fix_path = resolve_target_path(model_answer, candidates)
-        if not fix_path:
-            return skip(f"model named no real/allowlisted path (answered {model_answer!r})")
-
-    tests = test_candidates(candidates)
-    try:
-        test_answer = ask_model_for_path(parsed, tests, fix_path=fix_path)
-    except Exception as exc:
-        log(f"skipping incident: test-path resolution call failed: {exc}")
-        return
-    test_path = resolve_target_path(test_answer, tests)
-    if not test_path:
-        return skip(f"model named no real unit test file (answered {test_answer!r})")
-
-    fix_problem = build_fix_problem(parsed, emitter)
-    try:
-        fix_task_id = submit_task(fix_path, fix_problem)
-        write_test_plan_turn(fix_task_id, test_path)
-    except Exception as exc:
-        log(f"submission failed partway through: {exc} — a human should check for an orphaned task")
-        return
-    budget["remaining"] -= 1
-    record_signature_submission(state, parsed, fix_task_id, None, now, test_path=test_path, fix_path=fix_path)
-    attempt = state["submitted_signatures"][sig]["attempts"]
-    outcomes.record("seen", signature=sig, category=category, submitted=True, reason=reason)
-    outcomes.record("submitted", task_id=fix_task_id, role="fix", path=fix_path, signature=sig,
-                    attempt=attempt, located="emitter" if emitter else "model")
-    log(f"submitted fix={fix_task_id} ({fix_path}, {'emitter' if emitter else 'model-chosen'}); its "
-        f"test task ({test_path}) follows once the fix verifies -- domain {domain.get('name')!r} "
-        f"({budget['remaining']} submission(s) left this poll cycle)")
-
-
 def handle_egress_guard_denial(finding, domain, budget, state):
     payload = finding.get("payload", {})
     caller = payload.get("caller")
@@ -987,7 +442,6 @@ def handle_egress_guard_denial(finding, domain, budget, state):
 
 
 HANDLERS = {
-    "buzz:minecraft-ops": handle_minecraft_bots_buzz,
     "memory-turns:egress-block": handle_egress_guard_denial,
 }
 
@@ -1130,14 +584,6 @@ SOURCE_POLLERS = {
 
 def poll_once(state):
     budget = {"remaining": MAX_SUBMISSIONS_PER_POLL}
-    if state.get("deferred"):
-        process_deferred(state, budget)
-    if now_fn() - state.get("last_sweep", 0) >= SWEEP_SECONDS:
-        state["last_sweep"] = now_fn()
-        try:
-            sweep_pending_tests(state, budget)
-        except Exception as exc:
-            log(f"sweep_pending_tests failed: {exc}")
     for domain in domains_mod.load_domains():
         if not domains_mod.domain_switch_on(domain):
             continue
@@ -1162,7 +608,7 @@ def poll_once(state):
 def main():
     if not BUZZ_TOKEN or not MEMORY_TOKEN:
         sys.exit("BUZZ_TOKEN and MEMORY_TOKEN are required")
-    log(f"starting, poll every {POLL_SECONDS}s, MIN_SEVERITY_RANK={MIN_SEVERITY_RANK}, "
+    log(f"starting, poll every {POLL_SECONDS}s, "
         f"MAX_SUBMISSIONS_PER_POLL={MAX_SUBMISSIONS_PER_POLL}")
     state = load_state()
     while True:

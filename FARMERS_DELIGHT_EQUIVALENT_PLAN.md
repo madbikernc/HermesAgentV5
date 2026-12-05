@@ -1,6 +1,6 @@
 # Farmer's Delight Equivalent: Phased Build Plan
 
-**Version:** 4.0.0
+**Version:** 4.1.0
 
 Plan to build a plugin-only (no client mod) approximation of Farmer's Delight's cooking/farming
 content for the default-world Paper server (`MINECRAFT_PROXY_TRAVEL_PLAN.md` §2a), using a
@@ -232,15 +232,19 @@ below, rather than leaving it on the third-party-upload default.
   "does it run."
 
 ### Phase 8 — go-live
-- **Sequencing note:** `MINECRAFT_PROXY_TRAVEL_PLAN.md` Phase 2a re-inits the default world's save
-  (new seed, full player reset) before that plan's Phase 3 proxy work. Land this plugin's go-live
-  together with that re-init, not as a separate disruptive change afterward — one clean cutover to
-  the new world with Slimefun and this plugin both already in place.
+- **Sequencing note, superseded 2026-12-05:** this previously sequenced go-live together with
+  `MINECRAFT_PROXY_TRAVEL_PLAN.md` Phase 2a's default-world save re-init (new seed, full player
+  reset), landing both as one clean cutover. That dependency no longer exists —
+  `MINECRAFT_PROXY_TRAVEL_PLAN.md` was archived whole as part of the 2026-12-05 botworld
+  decommission (its entire subject, default-world ↔ bot-world travel via a Velocity proxy, is moot
+  now that both the proxy and the bot world are gone; see
+  `services/minecraft-bots-archive-12-2026/ARCHIVE_INDEX.md`). The default-world Paper-migration
+  question that re-init depended on is now open and out of scope for this plan — not silently
+  dropped, flagged here for a separate decision. Go-live can proceed on its own schedule, without
+  waiting on a world re-init this plan no longer controls.
 
 ### Phase 9 — afterwards
 - Recipe/config reference folded into a short README beside the plugin's config.
-- Update `MINECRAFT_PROXY_TRAVEL_PLAN.md` §2a to point at this plan instead of saying "phased out"
-  (already done, same change — see that plan's own Revision History).
 
 ## 5. Phase status
 
@@ -254,13 +258,14 @@ below, rather than leaving it on the third-party-upload default.
 | 5. Cutting board | not started | | |
 | 6. Cabinets/furniture | not started | | Optional — first cut if scope needs trimming |
 | 7. Integration + player testing | not started | | |
-| 8. Go-live | not started | | Sequence with `MINECRAFT_PROXY_TRAVEL_PLAN.md` Phase 2a's world re-init |
+| 8. Go-live | not started | | No longer sequenced with `MINECRAFT_PROXY_TRAVEL_PLAN.md` (archived 2026-12-05, botworld decommission) — can proceed independently; default-world Paper-migration question now open/out of scope |
 | 9. Afterwards | not started | | |
 
 ## Revision History
 
 | Version | Date | Change |
 |---|---|---|
+| 4.1.0 | 2026-12-05 | Botworld decommission: Phase 8's go-live sequencing note and status-table row no longer depend on `MINECRAFT_PROXY_TRAVEL_PLAN.md` Phase 2a's default-world re-init — that plan was archived whole (its entire subject, default-world/bot-world travel via a Velocity proxy, is moot now that both are gone). The default-world Paper-migration question is now open/out of scope for this plan, flagged rather than silently dropped. Dropped Phase 9's now-moot "update MINECRAFT_PROXY_TRAVEL_PLAN.md §2a" bullet. |
 | 4.0.0 | 2026-11-25 | Major, reverses Phase 3's originally-stated approach: RPEngine has no vanilla-crop-reuse mechanism — plants are an independent, tripwire-state-based system (`base: plant`), which also invalidated the plan's rationale for likely cutting rice (nothing maps onto a vanilla crop under this system, so there's no water-growth mismatch to cut over). Built and confirmed live: all 4 crops (tomato, onion, cabbage, rice), each 3-stage with custom models/textures, timer-based growth, and mature-stage harvest drops; required `disable-tripwire-updates: true` to raise the 2-state plant budget to 32; learned a real block/item ID-collision rule (`<crop>_crop` naming); found and fixed a seed-material vanilla-hijack bug (`WHEAT_SEEDS` → inert `PAPER`); fixed one drop-amount inconsistency (`cabbage_crop`). Direct operator request mid-phase: solved the survival-mode plantability gap (originally going to ship as an accepted admin-command-only limitation) using RPEngine's documented `actions:` system so each seed right-click-converts into its crop's placeable block — a full harvest-to-replant loop with zero admin commands. Two limitations accepted as real and left as-is: bone meal doesn't accelerate these plants' growth, and placement works on both regular ground and farmland (tilling is irrelevant to this system). Phase 3 and the status table marked done; `25583/tcp` testing rule closed per the established per-phase pattern. |
 | 3.2.0 | 2026-11-25 | Executed Phase 2: shipped 4 vanilla-ingredients-only food items (Wheat Dough, Sweet Berry Cookie, Honey Cookie, Melon Popsicle) with custom textures, crafting-table recipes (RPEngine's own recipe system), and `food:` nutrition/saturation overrides — all confirmed working in-game. Item selection deliberately limited to real Farmer's Delight recipes needing no ingredient or mechanic from a later phase (crops, cooking pot, cutting board), researched rather than invented from memory. One debugging detour recorded: an initial report of 3/4 recipes not working looked like a real RPEngine bug tied to the `food:` component, tested and ruled out, ultimately tester error — noted so it isn't re-investigated. Phase 2 and the status table marked done. |
 | 3.1.0 | 2026-11-25 | Executed Phase 1: RPEngine installed on the trial `paper-test` instance, configured for `own-port` resource-pack hosting (`:25585`, `ufw` opened mirroring `:25565`) per §3. Shipped one placeholder item (`farmersdelight:tomato`, a retextured `APPLE`) and confirmed live on a real client both ways — pack accepted shows the correct placeholder texture, pack declined shows the standard missing-texture checker, no crash or disconnect either way. Phase 1 and the status table marked done. |

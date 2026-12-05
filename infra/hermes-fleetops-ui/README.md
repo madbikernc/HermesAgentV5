@@ -1,6 +1,6 @@
 # hermes-fleetops-ui — recreate checklist
 
-**Version:** 2.23.0
+**Version:** 2.24.0
 
 S21. One browser page for the human-facing surfaces this fleet already has: the model-benchmark
 backlog (now leading with a "Recommended for benchmarking" section), which checkpoint backs each
@@ -16,46 +16,19 @@ month at a time) modes. Runs on **Watch (spark)** only, over **HTTPS**, Basic Au
 
 Read-only reports, plus a small number of deliberately narrow write routes: the benchmark
 backlog's decide buttons, the market watchlist's add form, (S48) the self-repair tab's decide
-buttons, the Budget tab's per-row category fix, (2.26.0) the Minecraft tab's per-bot
-Stop/Start/Restart, and (2.27.0) that same tab's on-demand "last 500 actions" fetch. Each is its
-own route in the one `do_POST` handler; the first three are gated by their own imported transition
-table, the fourth writes directly to `finance.db` through `hermes_finance_common.py`'s own
-`set_budget_classification()` (no transition table — a classification is a plain value, not a
-state machine), and the fifth and sixth each write a pending request to a flat file for a separate
-process to actually carry out (see below).
+buttons, and the Budget tab's per-row category fix. Each is its own route in the one `do_POST`
+handler; the first three are gated by their own imported transition table, the fourth writes
+directly to `finance.db` through `hermes_finance_common.py`'s own `set_budget_classification()`
+(no transition table — a classification is a plain value, not a state machine).
 
 **Services used to not be started, stopped or restarted from here at all, through 2.25.1** — "that
 stays an SSH + `systemctl` operator action, like every other privileged action in this fleet
-(`tools/hermes-confirm-gate.sh` exists for that reason)." Direct operator request (2026-11-24)
-overrode that, for exactly the Minecraft bots page: Stop/Start/Restart buttons per bot. The
-override was surfaced and asked about explicitly before anything was built — build the real thing,
-keep the page read-only and show the `ssh`+`systemctl` command to run by hand, or route it through
-`hermes-confirm-gate.sh`'s Matrix-confirmation pattern instead — and the operator chose to build
-the real thing. **This service's own sandbox did not widen to do it.** It still runs no
-subprocess and no SSH (`check_write_surface()` now also asserts this directly, not just by
-omission). `/minecraft/control` only ever validates the bot name (against this process's own live
-snapshot) and the action (stop/start/restart), then appends a pending record to
-`MC_CONTROL_PATH` (default `~/.hermes/state/minecraft-bots/control-requests.json`, already inside
-the existing `ReadWritePaths` grant below — no unit change). The actual privileged work is a new,
-separate, unsandboxed process, `hermes-minecraft-bots-control.py` (its own README,
-`infra/hermes-minecraft-bots-control/`), on its own 15-second timer: it re-validates the request
-against its OWN freshly-discovered roster — never trusting what this less-privileged process
-wrote — and only then runs `sudo systemctl <action> minecraft-bot-<name>.service`, locally or over
-SSH, writing the result back to the same file. So a click here is asynchronous by design: the
-banner says "requested", and the bots table shows done/failed once that separate process has
-actually caught up, never a false confirmation from this one.
-
-**2.27.0 extends the same split to a read, not a mutation.** The action-history section's default
-table still only ever shows `MC_ACTIONS_SHOWN` (20) rows, exactly what it always has — the status
-snapshot's own, unchanged, per-bot cap. A new "Show last 500" button per bot posts to
-`/minecraft/history`, which validates the bot name and appends a pending record to the new
-`MC_HISTORY_PATH` (same directory, same grant, no unit change); the new, separate, unsandboxed
-`hermes-minecraft-bots-history.py` (its own README, `infra/hermes-minecraft-bots-history/`), on
-its own 15-second timer, is what actually runs `journalctl` — locally or over SSH — for up to 500
-`OUTCOME` lines and writes the parsed actions back. Unlike `control-requests.json`'s
-append-and-trim list of clicks, `history-requests.json` is a dict keyed by bot name: a stale
-fetched list has no value once a newer click exists for the same bot, so a new request simply
-replaces the old record.
+(`tools/hermes-confirm-gate.sh` exists for that reason)." A direct operator request (2026-11-24)
+overrode that for the Minecraft bots page specifically (Stop/Start/Restart buttons per bot, plus
+an on-demand "last 500 actions" fetch, 2.27.0) — both removed 2026-12-05 along with the whole page
+as part of the Minecraft botworld decommission (the bot-sandbox server and its bot fleet were
+stopped, archived, and the sandbox server itself deleted). The "services used to not be started,
+stopped or restarted from here" rule is back in full force: no route here does any of that today.
 
 ### The decide buttons, and the argument that was had about them
 
@@ -264,9 +237,6 @@ missing-table crash on first run — is the concrete precedent.
 | `/recommendations` | `tasks`/`turns` in `memory.db`, `id LIKE 'REC-%'` | read-only; keyed by id prefix, not an agent list — see below |
 | `/recommendations` (top section) | `MODEL_SWAP_RECOMMENDATIONS`, a curated constant in the module itself | **not** read from a live store — see below |
 | `/status` | `FLEET_HEALTH_PATH` (default `~/.hermes/state/fleet-health/last-report.json`), a plain JSON file | `hermes-fleet-health.py` 1.7.0 writes it every run (daily, 06:00); never fresher than that — see below |
-| `/minecraft` | `MC_STATUS_PATH` (default `~/.hermes/state/minecraft-bots/status.json`), a plain JSON file | `hermes-minecraft-bots-status.py` writes it every minute for both hosts' bots; flagged stale past 5 minutes — see `infra/hermes-minecraft-bots-status/README.md` |
-| `/minecraft` Stop/Start/Restart | `MC_CONTROL_PATH` (default `~/.hermes/state/minecraft-bots/control-requests.json`) — this page only writes a pending request | `hermes-minecraft-bots-control.py` (separate, unsandboxed, 15s timer) is what actually runs it — see `infra/hermes-minecraft-bots-control/README.md` and the Scope section above |
-| `/minecraft` "Show last 500" | `MC_HISTORY_PATH` (default `~/.hermes/state/minecraft-bots/history-requests.json`) — this page only writes a pending request | `hermes-minecraft-bots-history.py` (separate, unsandboxed, 15s timer) is what actually runs `journalctl` — see `infra/hermes-minecraft-bots-history/README.md` and the Scope section above |
 
 **The plan was wrong about the backlog source and the code follows the store, not the plan.** S21b
 said to read the scout's tasks with "the same `GET /tasks` shape `hermes-self-repair-status.py`
@@ -437,6 +407,7 @@ rather than silent. A restart re-fetches the credentials.
 
 | Version | Date | Change |
 |---|---|---|
+| 2.24.0 | 2026-12-05 | Botworld decommission: removed the whole "Minecraft bots" tab (`/minecraft`) and both its write routes (Stop/Start/Restart, "Show last 500") — hermes-fleetops-ui.py 2.30.0. Scope section's write-route count and the two large paragraphs describing the override story are removed/corrected; the "read vs write surface" table's three `/minecraft` rows are gone. The Firmament bot-sandbox instance and its bot fleet were stopped, archived, and the sandbox server itself deleted. |
 | 2.23.0 | 2026-11-28 | Links to the new Firmament observability stack (hermes-fleetops-ui.py 2.29.0, `FIRMAMENT_OBSERVABILITY_PLAN.md`): a new "Observability (Grafana)" home card, plus a one-line pointer on `/status` and `/minecraft` to the same live Grafana instance on HomeD13, same house rule as `RAG_PORTAL_URL` — linked plainly, its own auth realm, never iframed or proxied. New `GRAFANA_URL` env var, default the tailnet address. No new read path, no sandbox or unit change — plain links, not a fetch. 494 offline checks, unchanged (nothing new to assert for a static link). |
 | 2.22.0 | 2026-11-24 | **Show/hide toggle for the "last 500" fetch (hermes-fleetops-ui.py 2.28.0), direct operator request found live right after 2.21.0 shipped.** Once a fetch lands, the table now renders inside a nested, open `<details class="hist-toggle">` whose `<summary>` reads "Hide history" while open and "Show last 500" while closed — two spans swapped by a `[open]` CSS selector, no new JS. "Hide history" needs no server round trip: it only has to stop showing rows beyond the default `MC_ACTIONS_SHOWN` ones already rendered above it. Before this, a successful fetch rendered unconditionally with no way back to the condensed view short of a full reload, which read as "the button does nothing" — confirmed live it wasn't: the fetch and the async request/response split were both already working, the only real gap was this toggle. 3 new offline checks (494 total). |
 | 2.21.0 | 2026-11-24 | **New: a "Show last 500" button per bot on the Minecraft tab's action-history section (hermes-fleetops-ui.py 2.27.0), direct operator request** — the default table keeps showing exactly the `MC_ACTIONS_SHOWN` (20) rows it always has; the button fetches more than the one-minute snapshot keeps. Same split as 2.20.0's Stop/Start/Restart, for a read instead of a mutation: this file's sixth write route, `/minecraft/history`, only ever validates the bot name and appends a pending record to the new `MC_HISTORY_PATH` (same directory, same existing `ReadWritePaths` grant); the real `journalctl` call is a new, separate, unsandboxed process, `hermes-minecraft-bots-history.py` (`infra/hermes-minecraft-bots-history/`), on its own 15-second timer, re-validating against its own freshly-discovered roster. `history-requests.json` is a dict keyed by bot name rather than `control-requests.json`'s append-and-trim list — a stale fetched list has no value once a newer click exists, so a new request replaces the old record instead of piling up beside it. `mc_actions_table()` now takes a plain actions list rather than a bot dict, so the same renderer serves both the default table and the fetched one. 14 new offline checks (491 total): `check_write_surface()` now expects six routes, and new `check_minecraft_history()` covers validation, the replace-not-append shape, the rendered form/section, a completed or failed fetch, and the page's own result banner alongside the control one. |

@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-# Version: 2.29.0
+# Version: 2.30.0
+#
+# 2.30.0 (2026-12-05) — botworld decommission: removed the whole "Minecraft bots" tab (/minecraft)
+# and its two write routes (/minecraft/control, /minecraft/history) — nav entry, home-card entry,
+# MC_BOTS_STATUS_PATH/MC_CONTROL_PATH/MC_HISTORY_PATH constants, every mc_*/known_bot_names/
+# *_control_request/*_history_request helper, render_minecraft()/page_minecraft(), the now-unused
+# data-confirm-one PAGE_SCRIPT branch, and the do_POST/startup-log wiring for both routes. The
+# Firmament bot-sandbox instance and its bot fleet were stopped, archived, and the sandbox server
+# itself deleted. Also trimmed the Observability (Grafana) home card's blurb, which referenced a
+# Minecraft TickScope dashboard removed from Grafana in the same decommission.
 #
 # 2.29.0 (2026-11-28) — links to the new Firmament observability stack
 # (FIRMAMENT_OBSERVABILITY_PLAN.md), Prometheus/Grafana/Alertmanager on HomeD13: a new "Observability
@@ -506,21 +515,6 @@ GRAFANA_URL = os.environ.get("GRAFANA_URL", "http://100.69.3.100:3000/")
 MARKET_DB = os.environ.get("MARKET_DB", "/mnt/hermes-data/market/market.db")
 FLEET_HEALTH_PATH = os.environ.get(
     "FLEET_HEALTH_PATH", str(Path.home() / ".hermes" / "state" / "fleet-health" / "last-report.json"))
-MC_BOTS_STATUS_PATH = os.environ.get(
-    "MC_STATUS_PATH", str(Path.home() / ".hermes" / "state" / "minecraft-bots" / "status.json"))
-# Same directory, same existing ReadWritePaths grant as MC_BOTS_STATUS_PATH above -- this file
-# only ever appends a pending request here; hermes-minecraft-bots-control.py is what actually
-# reads it, runs the real systemctl call, and writes the result back (2.26.0).
-MC_CONTROL_PATH = os.environ.get(
-    "MC_CONTROL_PATH",
-    str(Path.home() / ".hermes" / "state" / "minecraft-bots" / "control-requests.json"))
-# Same directory, same grant again -- this file only ever appends a pending request here too;
-# hermes-minecraft-bots-history.py is the separate, privileged process that actually runs
-# journalctl and writes the fetched actions back (2.27.0).
-MC_HISTORY_PATH = os.environ.get(
-    "MC_HISTORY_PATH",
-    str(Path.home() / ".hermes" / "state" / "minecraft-bots" / "history-requests.json"))
-
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent
 TOPICS_FILE = REPO / "infra" / "hermes-news-digest" / "topics.yaml"
@@ -806,7 +800,7 @@ NAV = [("/", "Home"), ("/backlog", "Benchmark backlog"), ("/models", "Models &am
        ("/benchmarks", "Benchmark results"), ("/highlights", "Topic highlights"),
        ("/recommendations", "Recommendations"), ("/egress-blocks", "Egress-guard denials"),
        ("/market", "Market Watch"), ("/status", "System status and health"),
-       ("/selfrepair", "Self-repair"), ("/minecraft", "Minecraft bots"), ("/budget", "Budget")]
+       ("/selfrepair", "Self-repair"), ("/budget", "Budget")]
 
 
 def log(msg):
@@ -856,11 +850,6 @@ document.addEventListener('click', function (e) {
     if (!n) { e.preventDefault(); return; }
     if (!window.confirm(act.dataset.confirm.replace('{n}', n))) { e.preventDefault(); }
   }
-  // Minecraft Stop/Start/Restart (2.26.0): one button, no checkbox selection to count -- a
-  // separate attribute from data-confirm above on purpose, since that one's selected() gate
-  // would silently swallow a click here (n would always be 0).
-  var one = e.target.closest('button[data-confirm-one]');
-  if (one && !window.confirm(one.dataset.confirmOne)) { e.preventDefault(); }
 });
 document.addEventListener('change', function (e) {
   if (e.target.name === 'task_id') { refresh(); }
@@ -1046,15 +1035,11 @@ def page_home():
          "Sintra/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker, injection-guard, "
          "and inter-node-comms status, from hermes-fleet-health.py's daily rollup (S45). As fresh "
          "as that run's own last 06:00 pass. Read-only."),
-        ("Minecraft bots", "/minecraft",
-         "Which bots are running on spark and spark-2, what each one's current goal is, and its "
-         "last 20 actions with success or failure, from a snapshot refreshed every minute. "
-         "Read-only."),
         ("Observability (Grafana)", GRAFANA_URL,
-         "Live Prometheus-backed dashboards on HomeD13 — fleet host CPU/mem/disk, hermes-router "
-         "request rates and latency per role, and Minecraft server TPS/tick time/players/entities. "
-         "A separate service with its own auth realm, linked plainly rather than iframed or "
-         "proxied, same as the RAG approval UI above. Live, not a daily snapshot."),
+         "Live Prometheus-backed dashboards on HomeD13 — fleet host CPU/mem/disk and hermes-router "
+         "request rates and latency per role. A separate service with its own auth realm, linked "
+         "plainly rather than iframed or proxied, same as the RAG approval UI above. Live, not a "
+         "daily snapshot."),
     ]
     body = ['<p class="note">Read-only views over data this fleet already produces. '
             'Nothing here starts, stops or approves anything.</p><div class="cards">']
@@ -3231,339 +3216,6 @@ def page_system_status(query):
     return shell("System status and health", body)
 
 
-# ── Minecraft bots ────────────────────────────────────────────────────────────────────────────
-#
-# Same reason as /status for reading a file: the bots run on spark and spark-2 and this sandbox
-# can't reach either. hermes-minecraft-bots-status.py (one-minute timer) writes the snapshot.
-
-MC_RESULT_CLASS = {"ok": "r-ok", "failed": "r-bad", "cancelled": "r-warn", "refused": "r-warn"}
-# The timer runs every minute; a few missed runs is a real gap, not jitter.
-MC_STALE_AFTER_MIN = 5
-MC_ACTIONS_SHOWN = 20  # the collector keeps this many per bot
-
-
-def read_minecraft_status():
-    return json.loads(Path(MC_BOTS_STATUS_PATH).read_text())
-
-
-# ── Stop/Start/Restart (2.26.0, direct operator request, overriding this file's own prior "no
-# service control from here" rule -- see the SCOPE comment at the top of this file) ─────────────
-#
-# This process still never runs a command itself. request_bot_control() only validates and
-# appends a pending record to MC_CONTROL_PATH; hermes-minecraft-bots-control.py (a separate,
-# privileged process, its own 15-second timer) is what actually reads a pending record, re-
-# validates it against its own freshly-discovered roster, runs the real systemctl call, and writes
-# the result back here. So a request's true outcome is never known at POST time -- the banner
-# only ever says "requested", and the bots table shows done/failed once the executor catches up.
-MC_CONTROL_ACTIONS = ("stop", "start", "restart")
-MC_CONTROL_MAX_KEPT = 50  # bounds the request file; one record per click, nothing elaborate
-MC_CONTROL_RESULT_MESSAGES = {
-    "requested": "Requested — the next control pass (about every 15s) will pick it up.",
-    "nosuch": "Not a bot this snapshot knows about — nothing requested.",
-    "badaction": "Not stop/start/restart — nothing requested.",
-    "csrf": "Could not confirm the request — nothing requested. Try again.",
-}
-
-
-def known_bot_names(snapshot=None):
-    snapshot = snapshot if snapshot is not None else read_minecraft_status()
-    return {b.get("name") for h in snapshot.get("hosts", []) for b in h.get("bots", []) if b.get("name")}
-
-
-def read_control_requests():
-    try:
-        return json.loads(Path(MC_CONTROL_PATH).read_text())
-    except (OSError, ValueError):
-        return []
-
-
-def latest_control_for(name, requests):
-    """Requests are appended oldest-first (write_control_request() below), so the last match is
-    the newest one."""
-    matches = [r for r in requests if r.get("bot") == name]
-    return matches[-1] if matches else None
-
-
-def write_control_request(bot, action, who=""):
-    """Validates, then appends one pending record. Returns a MC_CONTROL_RESULT_MESSAGES key.
-
-    The bot must be one this process's OWN live snapshot currently knows about -- not a fixed
-    list, so a bot added or removed needs no change here, the same "discovered every run" stance
-    hermes-minecraft-bots-status.py itself takes. This is a courtesy check, not the real guard:
-    hermes-minecraft-bots-control.py re-validates against its own freshly-discovered roster before
-    ever touching systemctl, exactly because this process's own file is less privileged and is
-    never trusted blindly by the one that actually runs the command."""
-    bot = (bot or "").strip().lower()
-    action = (action or "").strip().lower()
-    if action not in MC_CONTROL_ACTIONS:
-        return "badaction"
-    try:
-        known = known_bot_names()
-    except (OSError, ValueError):
-        known = set()
-    if bot not in known:
-        return "nosuch"
-    requests = read_control_requests()
-    requests.append({"id": secrets.token_urlsafe(8), "bot": bot, "action": action,
-                      "requested_at": time.time(), "requested_by": who, "status": "pending",
-                      "result": None, "detail": None, "completed_at": None})
-    requests = requests[-MC_CONTROL_MAX_KEPT:]
-    path = Path(MC_CONTROL_PATH)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(requests))
-    os.replace(tmp, path)  # never read half-written, same as write_snapshot()'s own convention
-    return "requested"
-
-
-def mc_control_cell(bot_name, requests):
-    """Three submit buttons sharing one form (HTML forms cannot nest, and a bulk-decide form
-    elsewhere in this file already established the one-form-per-row shape for this reason) --
-    each button's own `name="action" value="..."` is what the server sees, so one <form> covers
-    all three verbs. data-confirm-one is a NEW PAGE_SCRIPT branch, deliberately not the existing
-    data-confirm attribute: that one is wired to the bulk-decide checkbox count
-    (selected() in PAGE_SCRIPT) and would silently no-op a single-button form like this one."""
-    title = esc(bot_name.title())
-    buttons = "".join(
-        f'<button type="submit" name="action" value="{act}" '
-        f'data-confirm-one="{act.title()} {title}\'s bot now?">{act.title()}</button> '
-        for act in MC_CONTROL_ACTIONS)
-    form = (f'<form method="post" action="/minecraft/control">'
-            f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
-            f'<input type="hidden" name="bot" value="{esc(bot_name)}">{buttons}</form>')
-    last = latest_control_for(bot_name, requests)
-    if not last:
-        return form
-    who = f" by {esc(last['requested_by'])}" if last.get("requested_by") else ""
-    when = esc(mc_ago(last.get("requested_at")))
-    if last.get("status") == "pending":
-        status = f'<span class="note">{last["action"]} requested {when}{who} — pending</span>'
-    elif last.get("result") == "ok":
-        status = f'<span class="note">{last["action"]} {when}{who} — done</span>'
-    else:
-        status = (f'<span class="note" style="color:var(--bad)">{esc(last.get("action", "?"))} '
-                   f'{when}{who} — failed: {esc(last.get("detail") or "no detail")}</span>')
-    return f"{form}<br>{status}"
-
-
-# ── On-demand "last 500 actions" (2.27.0, direct operator request) ──────────────────────────────
-#
-# Same split as Stop/Start/Restart above: this process still never runs journalctl itself.
-# write_history_request() only validates and records a pending fetch in MC_HISTORY_PATH;
-# hermes-minecraft-bots-history.py (a separate, privileged process, its own 15-second timer) is
-# what actually reads it, re-validates against its own freshly-discovered roster, runs the real
-# journalctl query, and writes the parsed actions back here. Shaped as a dict keyed by bot name,
-# NOT control-requests.json's append-and-trim list: a stale fetched action list has no value once
-# a newer click exists for the same bot, so a new request simply replaces the old record rather
-# than piling up beside it the way a real audit trail (control's own clicks) is worth keeping.
-MC_HISTORY_LIMIT = 500
-MC_HISTORY_RESULT_MESSAGES = {
-    "requested": "Requested — the next history pass (about every 15s) will fetch it.",
-    "nosuch": "Not a bot this snapshot knows about — nothing requested.",
-    "toolarge": "Request too large — nothing requested. Try again.",
-    "csrf": "Could not confirm the request — nothing requested. Try again.",
-}
-
-
-def read_history_requests():
-    try:
-        data = json.loads(Path(MC_HISTORY_PATH).read_text())
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def write_history_request(bot, who=""):
-    """Validates, then replaces any existing record for this bot with a fresh pending one.
-    Returns a MC_HISTORY_RESULT_MESSAGES key. Same courtesy-check-only stance as
-    write_control_request() above: hermes-minecraft-bots-history.py re-validates against its own
-    freshly-discovered roster before ever touching journalctl, never trusting this less-privileged
-    process's own write."""
-    bot = (bot or "").strip().lower()
-    try:
-        known = known_bot_names()
-    except (OSError, ValueError):
-        known = set()
-    if bot not in known:
-        return "nosuch"
-    requests = read_history_requests()
-    requests[bot] = {"status": "pending", "requested_at": time.time(), "requested_by": who,
-                      "actions": None, "detail": None, "completed_at": None}
-    path = Path(MC_HISTORY_PATH)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(requests))
-    os.replace(tmp, path)  # never read half-written, same as write_snapshot()'s own convention
-    return "requested"
-
-
-def mc_history_section(bot_name, requests):
-    """The fetch button, plus whatever MC_HISTORY_RESULT the last click for this bot produced --
-    appended inside the same <details> block as the default MC_ACTIONS_SHOWN table, so the full
-    history reads as "more of the same list", not a second, separate feature.
-
-    Once a fetch has actually landed (status done, result ok), the submit-button form is replaced
-    by a nested <details class="hist-toggle">, open by default, whose own <summary> reads "Hide
-    history" while open and "Show last 500" while closed (two spans, swapped by a `[open]` CSS
-    selector -- no JS). Revealing or hiding an already-fetched list is then a pure client-side
-    toggle: the CSRF-checked, validated POST only ever happens once, to actually fetch; "Hide
-    history" needs no server round trip, since all it has to do is stop showing rows beyond the
-    default MC_ACTIONS_SHOWN ones already rendered just above this."""
-    rec = requests.get(bot_name)
-    if rec and rec.get("status") == "done" and rec.get("result") == "ok":
-        who = f" by {esc(rec['requested_by'])}" if rec.get("requested_by") else ""
-        when = esc(mc_ago(rec.get("requested_at")))
-        actions = rec.get("actions") or []
-        return (f'<details class="hist-toggle" open><summary>'
-                f'<span class="show-label">Show last {MC_HISTORY_LIMIT}</span>'
-                f'<span class="hide-label">Hide history</span></summary>'
-                f'<p class="note">last {len(actions)} action(s) fetched {when}{who}</p>'
-                f'{mc_actions_table(actions)}</details>')
-    form = (f'<form method="post" action="/minecraft/history">'
-            f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
-            f'<input type="hidden" name="bot" value="{esc(bot_name)}">'
-            f'<button type="submit">Show last {MC_HISTORY_LIMIT}</button></form>')
-    if not rec:
-        return form
-    who = f" by {esc(rec['requested_by'])}" if rec.get("requested_by") else ""
-    when = esc(mc_ago(rec.get("requested_at")))
-    if rec.get("status") == "pending":
-        return f'{form}<p class="note">requested {when}{who} — pending, check back shortly</p>'
-    return (f'{form}<p class="note" style="color:var(--bad)">requested {when}{who} — '
-            f'failed: {esc(rec.get("detail") or "no detail")}</p>')
-
-
-def mc_time(ts):
-    """Seconds matter for an action log; the date only when it isn't today."""
-    if not ts:
-        return ""
-    t = datetime.datetime.fromtimestamp(float(ts))
-    fmt = "%H:%M:%S" if t.date() == datetime.date.today() else "%m-%d %H:%M:%S"
-    return t.strftime(fmt)
-
-
-def mc_ago(ts):
-    if not ts:
-        return ""
-    minutes = int((time.time() - float(ts)) // 60)
-    if minutes < 60:
-        return f"{minutes}m ago"
-    if minutes < 48 * 60:
-        return f"{minutes // 60}h {minutes % 60}m ago"
-    return f"{minutes // 1440}d ago"
-
-
-def mc_goal_cell(bot):
-    goal = bot.get("goal")
-    running = bot.get("active_state") == "active"
-    if not goal:
-        return '<span class="empty">no goal — idle</span>' if running else '<span class="empty">—</span>'
-    who = goal.get("setBy") or goal.get("source") or "?"
-    fails = goal.get("consecutiveFailures") or 0
-    detail = (f"set by {esc(who)} · {goal.get('steps') or 0} step(s)"
-              + (f' · <span style="color:var(--bad)">{fails} failing in a row</span>' if fails else "")
-              + f" · since {esc(mc_time((goal.get('createdAt') or 0) / 1000))}")
-    label = "" if running else '<span class="empty">last goal: </span>'
-    return f'{label}{esc(goal.get("description") or "")}<br><span class="note">{detail}</span>'
-
-
-def mc_latest_cell(bot):
-    lines = [f'<span class="mono">{esc(mc_time(l.get("at")))}</span> {esc(l.get("text", "")[:160])}'
-             for l in bot.get("latest", [])]
-    ev = bot.get("last_goal_event")
-    if ev:
-        lines.append(f'<span class="note">last goal event {esc(mc_ago(ev.get("at")))}: '
-                     f'{esc(ev.get("text", "")[:160])}</span>')
-    return "<br>".join(lines) or '<span class="empty">—</span>'
-
-
-def mc_actions_table(actions):
-    rows = []
-    for a in actions:
-        result = a.get("result", "?")
-        rows.append([f'<span class="mono">{esc(mc_time(a.get("at")))}</span>', esc(a.get("type", "?")),
-                     f'<span class="pill {MC_RESULT_CLASS.get(result, "")}">{esc(result)}</span>',
-                     esc(f"{a['ms'] / 1000:.1f}s" if isinstance(a.get("ms"), (int, float)) else ""),
-                     esc(a.get("why") or "")])
-    return table(["when", "action", "result", "took", "why"], rows, numeric=(3,))
-
-
-def render_minecraft():
-    snap = read_minecraft_status()
-    ts = snap.get("generated_at")
-    stale = ""
-    try:
-        age_min = ((datetime.datetime.now(datetime.timezone.utc)
-                    - datetime.datetime.fromisoformat(str(ts).replace("Z", "+00:00")))
-                   .total_seconds() / 60)
-        if age_min > MC_STALE_AFTER_MIN:
-            stale = (f' <span style="color:var(--bad)">— stale, {age_min:.0f} min since the last '
-                     f'hermes-minecraft-bots-status.py run</span>')
-    except (TypeError, ValueError):
-        stale = ' <span style="color:var(--bad)">— no valid timestamp in this snapshot</span>'
-    out = [f'<p class="note">Snapshot from {esc(when(ts))}{stale}</p>']
-    for h in snap.get("hosts", []):
-        if h.get("error"):
-            out.append(f'<div class="err"><b>{esc(h.get("host", "?"))} is missing from this snapshot.</b> '
-                       f'{esc(h["error"])}</div>')
-
-    bots = [dict(b, host=h.get("host", "?")) for h in snap.get("hosts", []) for b in h.get("bots", [])]
-    bots.sort(key=lambda b: (b.get("active_state") != "active", b.get("name", "")))
-    running = [b for b in bots if b.get("active_state") == "active"]
-    out.append(f"<h3>{len(running)} of {len(bots)} bots running</h3>")
-    control_requests = read_control_requests()
-    rows = []
-    for b in bots:
-        state = b.get("active_state", "?")
-        cls = "r-ok" if state == "active" else ("r-bad" if state == "failed" else "s-deferred")
-        label = {"active": "running", "inactive": "stopped"}.get(state, state)
-        verb = "started" if state == "active" else "stopped"
-        restarts = f" · {b['restarts']} restart(s)" if b.get("restarts") else ""
-        rows.append([f'<b>{esc(b.get("name", "?").title())}</b><br><span class="note">'
-                     f'{esc(b.get("role", ""))}</span>',
-                     esc(b["host"]),
-                     f'<span class="pill {cls}">{esc(label)}</span><br><span class="note">'
-                     f'{verb} {esc(mc_ago(b.get("since")))}{restarts}</span>',
-                     mc_goal_cell(b), mc_latest_cell(b),
-                     mc_control_cell(b.get("name", ""), control_requests)])
-    out.append(table(["bot", "host", "state", "current goal", "latest", "control"], rows))
-
-    out.append(f"<h3>Last {MC_ACTIONS_SHOWN} actions per bot</h3>")
-    history_requests = read_history_requests()
-    for b in bots:
-        name = b.get("name", "?")
-        counts = Counter(a.get("result") for a in b.get("actions", []))
-        summary = ", ".join(f"{n} {r}" for r, n in sorted(counts.items(), key=lambda kv: -kv[1]))
-        opened = " open" if b.get("active_state") == "active" else ""
-        out.append(f'<details{opened}><summary><b>{esc(name.title())}</b> '
-                   f'<span class="note">{esc(summary) or "no actions logged in the last 7 days"}'
-                   f'</span></summary>{mc_actions_table(b.get("actions", []))}'
-                   f'{mc_history_section(name, history_requests)}</details>')
-    return "".join(out)
-
-
-def page_minecraft(query):
-    control_msg = MC_CONTROL_RESULT_MESSAGES.get((query.get("control") or [""])[0], "")
-    history_msg = MC_HISTORY_RESULT_MESSAGES.get((query.get("history") or [""])[0], "")
-    body = "".join(f'<p class="note">{esc(m)}</p>' for m in (control_msg, history_msg) if m)
-    body += section(
-        "Minecraft bots",
-        "Which bots are running, each one's current goal and latest log lines, and its last "
-        f"{MC_ACTIONS_SHOWN} actions with their outcome — from "
-        "<span class=\"mono\">hermes-minecraft-bots-status.py</span>'s snapshot (every minute, "
-        "both hosts). Failed actions carry the bot's own reason. Stop/Start/Restart (2.26.0) "
-        "post a request that <span class=\"mono\">hermes-minecraft-bots-control.py</span> "
-        "carries out on its own ~15-second pass — the result shows up here once that's happened, "
-        f"not immediately. Each bot's history section also has a \"Show last {MC_HISTORY_LIMIT}\" "
-        "button (2.27.0), fetched the same asynchronous way by "
-        "<span class=\"mono\">hermes-minecraft-bots-history.py</span> — more than the snapshot "
-        "itself keeps, so it is never instant either. For the server's own live TPS, tick "
-        f"duration, player count and entity count, see <a href=\"{esc(GRAFANA_URL)}\">Grafana</a> "
-        "— TickScope's own metrics, not this snapshot.",
-        render_minecraft)
-    return shell("Minecraft bots", body)
-
-
 # ── Budget (Fidelity Budget Worksheet classification, direct operator request) ──────────────────
 
 MAX_BUDGET_ROWS = 500
@@ -3920,7 +3572,6 @@ ROUTES = {
     "/market/company": page_market_company,
     "/status": page_system_status,
     "/selfrepair": page_selfrepair,
-    "/minecraft": page_minecraft,
     "/budget": page_budget,
 }
 
@@ -3994,11 +3645,11 @@ class Handler(BaseHTTPRequestHandler):
                                            f'{esc(type(exc).__name__)}: {esc(exc)}</div>'))
 
     def do_POST(self):
-        """This service's only six write routes.
+        """This service's only four write routes.
 
         A GET never changes state — every write arrives here as a form POST, so a link, a
         prefetch or a crawler cannot decide anything, add a monitored ticker, or fix a budget
-        category. Body-length cap and CSRF check are shared by all six routes below; only the
+        category. Body-length cap and CSRF check are shared by all four routes below; only the
         field names and the action taken differ. /selfrepair/decide (S48,
         FLEET_SELFREPAIR_DESIGN.md §4.8) is the third, added alongside /backlog/decide rather
         than merged into it — two independently-reasoned-about gates (model-scout's, self-
@@ -4006,20 +3657,13 @@ class Handler(BaseHTTPRequestHandler):
         separate dicts. /budget/classify (direct operator request) is the fourth, and the first
         shaped as one form per row rather than a bulk checkbox-select over same-shaped rows —
         each transaction's fix is independent, so it gets its own route branch below rather than
-        being forced into the task_id/apply_fn shape the other three share. /minecraft/control
-        (2.26.0, direct operator request, overriding this file's own prior "no service control
-        from here" rule) is the fifth: unlike every other route here, this one never performs the
-        real action itself -- it only validates and appends a pending request that a separate,
-        privileged process (hermes-minecraft-bots-control.py) picks up and actually runs.
-        /minecraft/history (2.27.0) is the sixth, same shape as the fifth but for a read instead
-        of a mutation -- validates a bot name and appends a pending fetch that
-        hermes-minecraft-bots-history.py picks up and runs the real journalctl query for."""
+        being forced into the task_id/apply_fn shape the other three share."""
         parsed = urllib.parse.urlparse(self.path)
         if not self._authed():
             return
         path = parsed.path.rstrip("/")
         if path not in ("/backlog/decide", "/market/monitor/add", "/selfrepair/decide",
-                        "/budget/classify", "/minecraft/control", "/minecraft/history"):
+                        "/budget/classify"):
             self._send(404, shell("Not found", '<p class="empty">No such route.</p>'))
             return
         try:
@@ -4042,8 +3686,6 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._redirect("/market?monitor=badaction" if path == "/market/monitor/add"
                            else "/budget" if path == "/budget/classify"
-                           else "/minecraft?control=badaction" if path == "/minecraft/control"
-                           else "/minecraft?history=toolarge" if path == "/minecraft/history"
                            else f"{DECIDE_REDIRECT_BASE[path]}?result=badaction")
             return
         form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
@@ -4052,27 +3694,7 @@ class Handler(BaseHTTPRequestHandler):
                 f"(Sec-Fetch-Site={self.headers.get('Sec-Fetch-Site')!r})")
             self._redirect("/market?monitor=csrf" if path == "/market/monitor/add"
                            else "/budget?csrf=1" if path == "/budget/classify"
-                           else "/minecraft?control=csrf" if path == "/minecraft/control"
-                           else "/minecraft?history=csrf" if path == "/minecraft/history"
                            else f"{DECIDE_REDIRECT_BASE[path]}?csrf=1")
-            return
-
-        if path == "/minecraft/history":
-            bot = (form.get("bot") or [""])[0]
-            who = tailnet_identity(self.headers)
-            result = write_history_request(bot, who)
-            log(f"minecraft history requested: bot={bot!r} by {who or 'unidentified'} -> {result}")
-            self._redirect(f"/minecraft?history={result}")
-            return
-
-        if path == "/minecraft/control":
-            bot = (form.get("bot") or [""])[0]
-            action = (form.get("action") or [""])[0]
-            who = tailnet_identity(self.headers)
-            result = write_control_request(bot, action, who)
-            log(f"minecraft control requested: bot={bot!r} action={action!r} by "
-                f"{who or 'unidentified'} -> {result}")
-            self._redirect(f"/minecraft?control={result}")
             return
 
         if path == "/market/monitor/add":
@@ -4167,10 +3789,7 @@ def main():
         f"(reports read-only; write routes /backlog/decide "
         f"[{'armed' if GATE and MEMORY_TOKEN else 'DISABLED'}], /selfrepair/decide "
         f"[{'armed' if SELFREPAIR_GATE and MEMORY_TOKEN else 'DISABLED'}], /budget/classify "
-        f"[armed -- finance.db, no MEMORY_TOKEN needed], /minecraft/control "
-        f"[armed -- {MC_CONTROL_PATH}, picked up by hermes-minecraft-bots-control.py separately], "
-        f"/minecraft/history [armed -- {MC_HISTORY_PATH}, picked up by "
-        f"hermes-minecraft-bots-history.py separately])")
+        f"[armed -- finance.db, no MEMORY_TOKEN needed])")
     ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
 
 
