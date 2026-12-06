@@ -1,6 +1,19 @@
 # hermes-tts — recreate checklist
 
-**Version:** 1.0.0
+**Version:** 1.1.0
+**Status:** Removed from the fleet 2026-12-06 (direct operator request, after a fleet-wide audit
+found zero active callers — see `IMPLEMENTATION_PLAN.md` S24 finding 3's resolution note). The
+live container, systemd unit, and both `ufw` rules below were torn down on `dgx-spark2`; the
+Docker image was exported and copied to NAS2 at
+`/mnt/nas2-hermes-backup/Private/Hermes/Models/docker-images/remsky/kokoro-fastapi-cpu/`
+(`kokoro-fastapi-cpu-latest.tar.gz`, sha256 `5c951ef3a7200c8eef2a7c8fece1826ba42adef8e7323c78fe4e094a23568c41`,
+restore: `gunzip -c kokoro-fastapi-cpu-latest.tar.gz | docker load`) rather than re-pulling 2.9GB
+from `ghcr.io` if this ever comes back. **This checklist is deliberately left in place, not
+archived** — every step below still works for a future redeploy; only "Deploy" step 2's final
+`docker compose pull` would be replaceable by the NAS2 `docker load` restore instead, if `ghcr.io`
+isn't reachable or the exact same image build is wanted back. `tools/hermes-status.py` and
+`tools/hermes-model-scan.py` had their `tts` references removed to match — see their own
+changelog entries if this is ever redeployed and those should be re-added.
 
 Basic voice generation for the fleet (direct operator request, 2026-09-04): text-in, speech-out,
 reachable both from other fleet services and directly by independent harnesses on the tailnet —
@@ -49,6 +62,12 @@ docker compose pull
 docker compose up -d
 curl -s http://127.0.0.1:8098/v1/models   # expect a real model list, not a connection error
 ```
+
+Restoring from the NAS2 backup (see the Status line above) instead of re-pulling from `ghcr.io`:
+replace the `docker compose pull` line with
+`gunzip -c /mnt/nas2-hermes-backup/Private/Hermes/Models/docker-images/remsky/kokoro-fastapi-cpu/kokoro-fastapi-cpu-latest.tar.gz | docker load`
+— loads the exact image last run here, tagged `ghcr.io/remsky/kokoro-fastapi-cpu:latest`, so
+`docker compose up -d` finds it already present and skips the pull.
 
 Then wire in the systemd unit so it survives a reboot and restarts on failure like every other
 resident service on this fleet:
@@ -112,4 +131,5 @@ curl -s http://100.100.178.25:8098/v1/models
 
 | Version | Date | Change |
 |---|---|---|
+| 1.1.0 | 2026-12-06 | Removed from the fleet, direct operator request, following a session-wide audit that found no tool, skill, or scheduled job ever called it — only `hermes-status.py`/`hermes-model-scan.py`'s own status/candidate-scan reporting (both edited to drop it) and the generic `hermes-model-call.sh` manual CLI (unaffected, works for any role/service by name). Container, systemd unit, and both `ufw` rules removed live on `dgx-spark2`; Docker image backed up to NAS2 (see the Status line above) rather than deleted outright with no copy anywhere, matching `hermes-model-archive.py`'s own stated purpose for every other model file on this fleet. This checklist stays in place, unarchived, for a future redeploy. |
 | 1.0.0 | 2026-09-04 | Initial version — direct operator request for basic fleet voice generation, reachable both internally and by independent Tailscale harnesses like `muse`. Kokoro-82M via Kokoro-FastAPI's CPU image on Forge, explicit LAN+Tailscale ufw rules (not ambient exposure), `hermes-status.py` 1.4.0's model report extended to list it. Written and reviewed against upstream docs/issues; not yet deployed or measured live. |

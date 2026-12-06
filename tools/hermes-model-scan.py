@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.8.0
+# Version: 1.9.0
+#
+# 1.9.0 (2026-12-06) — Direct operator request: hermes-tts removed from the fleet (an audit found
+# zero active callers -- see infra/hermes-tts/README.md 1.1.0). Removed the "tts" entry from
+# ROLE_TARGETS and MAX_ENRICHED_PER_CATEGORY, and "tts" from section_order/headings in
+# run_scan()'s report -- no point scanning HF for a better replacement for a role nothing serves
+# anymore. The stale "node": "Spark" on this entry (hermes-tts actually ran on spark-2/Forge, per
+# its own README) is now moot rather than fixed.
 #
 # 1.8.0 (2026-12-06) — Direct operator instruction: S40 Layer 3 (egress guard) decommissioned
 # fleet-wide. Removed the check_destination() call in the HF Hub fetch helper (added by 1.6.0
@@ -177,11 +184,6 @@ ROLE_TARGETS = {
         "node": "Spark",
         "serves": "podcast/media transcription for the RAG ingest path",
     },
-    "tts": {
-        "tags": {"text-to-speech"},
-        "node": "Spark",
-        "serves": "tts — Kokoro-82M via infra/hermes-tts/",
-    },
     "media": {
         "tags": {"text-to-image", "text-to-video", "image-to-video"},
         "node": "HomeD13",
@@ -221,7 +223,7 @@ HF_CALL_DELAY_S = 0.4     # be a good citizen; HF rate-limits unauthenticated se
 # numerous. The roles most likely to actually be swapped get the widest budget.
 MAX_ENRICHED_PER_CATEGORY = {
     "vision": 8, "text": 6, "embedding": 4,
-    "reranking": 4, "asr": 3, "tts": 3, "media": 4,
+    "reranking": 4, "asr": 3, "media": 4,
 }
 DEFAULT_ENRICH_CAP = 4
 
@@ -633,7 +635,7 @@ def main():
         recommendation = "(recommendation unavailable — router call failed, see logs)"
 
     # Ordered so the roles most likely to be swapped read first.
-    section_order = ["vision", "coding", "text", "embedding", "reranking", "asr", "tts", "media"]
+    section_order = ["vision", "coding", "text", "embedding", "reranking", "asr", "media"]
     headings = {
         "vision": "Vision-language (Spark — omni)",
         "coding": "Coding (Spark — coder / coder2)",
@@ -641,7 +643,6 @@ def main():
         "embedding": "Embeddings (Spark — embed)",
         "reranking": "Reranking (Spark — rerank)",
         "asr": "Speech recognition (Spark — transcription)",
-        "tts": "Text-to-speech (Spark — tts)",
         "media": "Image/video generation (HomeD13 — Kiln)",
     }
 

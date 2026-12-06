@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.5.0
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-06) — Direct operator request: hermes-tts removed from the fleet (an audit found
+# zero active callers -- see infra/hermes-tts/README.md 1.1.0). Removed TTS_INFO, the "tts" row
+# from run_model_report(), and its entries in _ROLE_ORDER and the closing summary line. `embed`
+# is unaffected -- it keeps its own real callers (RAG) and its "standalone, non-routed" treatment.
 #
 # 1.5.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
 # screen()/log_guard_verdict() and the GUARD_URL/GUARD_TOKEN config are gone; process_one() no
@@ -156,13 +161,12 @@ REPO_DIR = Path(__file__).resolve().parent.parent
 SPARK_IP = os.environ.get("SPARK_LAN_IP", "10.129.1.15")
 SPARK2_IP = os.environ.get("SPARK2_LAN_IP", "10.129.1.17")
 ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080").rstrip("/")
-# `embed` and `hermes-tts` are standalone services, never registered in hermes-router.py's `ROLES`
-# -- see this file's 1.3.0/1.4.0 changelog entries above. Fixed values, not derived from anywhere
-# live.
+# `embed` is a standalone service, never registered in hermes-router.py's `ROLES` -- see this
+# file's 1.3.0/1.4.0 changelog entries above. Fixed value, not derived from anywhere live.
+# (`hermes-tts`/TTS_INFO got the same treatment until 1.6.0 -- removed from the fleet, see
+# infra/hermes-tts/README.md 1.1.0.)
 EMBED_INFO = ("Qwen3-Embedding-8B-Q8_0", f"{SPARK_IP}:8092",
               f"http://{SPARK_IP}:8092/v1/embeddings", False)
-TTS_INFO = ("Kokoro-82M (Kokoro-FastAPI)", f"{SPARK2_IP}:8098",
-            f"http://{SPARK2_IP}:8098/v1/audio/speech", False)
 BUZZ_URL = os.environ.get("BUZZ_URL", f"http://{SPARK_IP}:8101").rstrip("/")
 BUZZ_TOKEN = os.environ.get("BUZZ_TOKEN", "")
 MEMORY_URL = os.environ.get("MEMORY_URL", f"http://{SPARK_IP}:8102").rstrip("/")
@@ -375,13 +379,13 @@ def run_canary_status():
     return summary + "\n\n" + botnet_text, None
 
 
-_ROLE_ORDER = {"dispatch": 0, "super": 1, "coder": 2, "embed": 3, "muse": 4, "omni": 5, "tts": 6}
+_ROLE_ORDER = {"dispatch": 0, "super": 1, "coder": 2, "embed": 3, "muse": 4, "omni": 5}
 
 
 def run_model_report():
     """Live Role/Model/IP/Port/API-URL/Abliterated report -- see this file's 1.3.0/1.4.0 changelog
     entries for why one local GET against this node's own router is enough to cover every router
-    role, and why `embed`/`tts` are hardcoded (EMBED_INFO/TTS_INFO) instead."""
+    role, and why `embed` is hardcoded (EMBED_INFO) instead."""
     try:
         resp = _get(f"{ROUTER_URL}/v1/models", timeout=10)
     except Exception as exc:
@@ -398,16 +402,15 @@ def run_model_report():
             f"{backend_url}/v1/chat/completions", entry["abliterated"],
         ))
     rows.append(("embed",) + EMBED_INFO)
-    rows.append(("tts",) + TTS_INFO)
     rows.sort(key=lambda r: _ROLE_ORDER.get(r[0], 99))
 
-    lines = ["Model report (live via this node's router; embed/tts are fixed, non-routed endpoints):"]
+    lines = ["Model report (live via this node's router; embed is a fixed, non-routed endpoint):"]
     for role, model, ip_port, api_url, abliterated in rows:
         flag = "ABLITERATED" if abliterated else "stock"
         lines.append(f"  {role:<9} {model:<28} {ip_port:<20} {flag}")
         lines.append(f"            {api_url}")
     lines.append("")
-    lines.append("super/dispatch/muse/omni/embed/tts run always-on; coder/coder2/log-analyst wake on demand via the broker.")
+    lines.append("super/dispatch/muse/omni/embed run always-on; coder/coder2/log-analyst wake on demand via the broker.")
     return "\n".join(lines), None
 
 
