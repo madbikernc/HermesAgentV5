@@ -1,6 +1,6 @@
 # HermesAgentV5 — Project Instructions
 
-**Version:** 1.4.0
+**Version:** 1.5.0
 
 These instructions extend the global Claude Code instructions for work specifically within this project.
 This project is the successor to `../HermesAgentV4`, which is itself the successor to `../HermesAgentRedo`.
@@ -79,3 +79,4 @@ in full and are not re-derived.
 | 1.2.0 | 2026-10-20 | Direct operator request: added the benchmark-evaluation rule — any skill/tool built for The Firmament or a similarly-shaped agentic platform must be evaluated against `FLEET_BENCHMARK_DESIGN.md`'s gap structure for whether it needs a new benchmark scenario, call recorded either way. Also fixed a real structural bug found while editing this exact area: the Minecraft-bots rule had been spliced into the middle of the "record every bump" sentence at some point, breaking both into malformed headings — restored as two separate, correctly-headed sections. |
 | 1.3.0 | 2026-11-07 | Direct operator request: added the implementation-plans rule — any implementation-plan-shaped document (a dedicated plan file, or a design doc's rollout/build-order section) ends with a phased status table (`Status`/`Date` columns at minimum), placed immediately before the file's own Revision History table, updated in the same change whenever a phase starts, progresses, or completes. |
 | 1.4.0 | 2026-12-05 | Removed the Minecraft-bots rule: the bot fleet and its test system (`services/minecraft-bots/`) were decommissioned this date — dead policy with no subject left to govern. See `MINECRAFT_BOTS_RESTART_PLAN.md`'s own final phase row (archived to `services/minecraft-bots-archive-12-2026/`) for the decommission's full account. |
+| 1.5.0 | 2026-12-06 | Direct operator request: decommissioned 4 scheduled jobs found still live despite being marked `Defer` in `HermesAgentV6/V5_CAPABILITY_REIMPLEMENTATION_PLAN.md` — `hermes-model-scout` (+ its always-on decision-gate daemon), `hermes-model-watch`, LinodeMercury Watch (fleet-side puller only — the Linode-side scan units stay live), and Game-Server-Monitor's scheduled job (its script stays, still shared with the live `game-server-monitor` skill). Archived to `infra/hermes-scheduled-jobs-archive-12-2026/`, see that directory's own `DECOMMISSION_INDEX.md`. First (smallest) of 3 phases from the same audit; the other two (HermesGuard, Self-Repair Pipeline) are larger and tracked separately. |
