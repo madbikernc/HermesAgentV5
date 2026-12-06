@@ -1,7 +1,7 @@
 ---
 name: render-request
 description: "Submit a real image or video render to the fleet's job broker and get back a real artifact path and checksum. Use this when The Boss wants an actual image or video, not just a description of one."
-version: 1.4.1
+version: 1.4.2
 author: HermesAgentV5
 license: MIT
 platforms: [linux]
@@ -14,7 +14,7 @@ prerequisites:
 
 # Render Request
 
-**Version:** 1.4.0
+**Version:** 1.4.2
 
 The fleet's real image/video-rendering hardware is on HomeD13 (a render-worker node, reached only
 through the job broker — see `IMPLEMENTATION_PLAN.md` §4c). This is the only real way to produce
@@ -100,7 +100,7 @@ Not the one you just made — the command above already told you that path. For 
 check the NAS archive, not the broker's own storage:
 
 ```bash
-ls -lat /mnt/nas2-hermes-backup/Private/Hermes/Images/
+ls -lat /mnt/nas2Hermes/Images/
 ```
 
 Every real render gets a best-effort archived copy there. Filenames are sequential
@@ -117,6 +117,7 @@ archive above is the real, working answer.
 | Version | Date | Change |
 |---|---|---|
 | 1.4.1 | 2026-08-30 | HermesAgentV5 consolidation: author: field and in-body usage-example paths repointed from HermesAgentV4 to HermesAgentV5. |
+| 1.4.2 | 2026-12-05 | NAS2 moved the image archive out of `PMoney/Private/Hermes/Images` to its own top-level `Hermes` share. Updated the "finding a render from a past turn" lookup command from `/mnt/nas2-hermes-backup/Private/Hermes/Images/` to the new dedicated mount, `/mnt/nas2Hermes/Images/`. |
 | 1.0.0 | 2026-08-01 | Initial version. `tools/hermes-render-request.sh` already existed (built for Amy's own Stage 3f post-migration fix) and was already proven working end to end; this skill just makes it a real, discoverable capability for Sintra too, closing a gap where she had no verified way to produce an actual image at all. |
 | 1.1.0 | 2026-08-09 | Stage 6 (video generation): adds `--type video`/`--frames`. Real model (Wan2.1 T2V 1.3B) verified against a live Hugging Face listing and ComfyUI's own official example workflow before downloading anything; generation graph verified field-by-field against the live ComfyUI instance's `/object_info` schema. Verified end to end through the real broker, not just directly against ComfyUI — see `IMPLEMENTATION_PLAN.md` §6 Stage 6 for the full account. |
 | 1.2.0 | 2026-08-10 | Direct question ("what is the longest video that can be made") led to real frame-count-vs-time measurement: 33/65/121 frames took ~4/~9/~24 min, an accelerating (not linear) cost curve. 121 frames (~1415s) exceeded the then-current 1200s worker timeout — raised to 1800s, with the poll budgets here and in `hermes-generate-video.sh` raised to match. Documented 121 frames (~5s) as the confirmed practical maximum; going meaningfully beyond it is unverified. |

@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 2.24.0
+# Version: 2.25.0
+#
+# 2.25.0 (2026-12-05) - Direct operator request: spark's ROUTER_BIND is now 0.0.0.0 (was the
+# 127.0.0.1 default), narrowly ufw-restricted to one named LAN host (10.129.1.10) so it can use
+# the fleet's OpenAI-compatible endpoint directly. No code change here -- ROUTER_BIND was already
+# configurable (see Config block below); only the systemd Environment and a ufw rule changed, on
+# spark only (spark-2 was unreachable at the time -- ping and SSH both timing out live, from spark
+# itself -- so the same opening there is still pending). This corrects the 2.16.0/S27f trust-model
+# paragraph below: "loopback-only" no longer describes spark's real bind. The conclusion it drew
+# is otherwise unchanged for every host except 10.129.1.10 -- ufw is now load-bearing for keeping
+# this still-unauthenticated endpoint narrow, not the bind address alone.
 #
 # 2.24.0 (2026-12-04) - direct operator report: "hermes guard is detecting a LOT". New
 # KNOWN_SAFE_FIXED_PROMPTS: an exact-text exemption from Layer 2 classification for fixed,
@@ -129,11 +139,12 @@
 #     would fire six a day and the alert would stop meaning anything.
 #
 # The trust model is the honest one: this header is exactly as trustworthy as every other field in
-# a router request, because the router has no bearer auth of its own and its bind address is its
-# entire security boundary (S12 established that, and it is why `:8080` is loopback-only). A
-# process that can reach the router can already choose its own role and prompt; letting it also
-# declare "this is analysis" grants nothing it did not already have. It is logged on every use so
-# the choice is auditable rather than invisible.
+# a router request, because the router has no bearer auth of its own (S12 established that). Until
+# 2.25.0 the bind address (loopback-only) was the entire security boundary; on spark it is now the
+# bind address plus a ufw rule naming one LAN host. Any process that can reach the router -- every
+# same-node process, plus that one named host -- can already choose its own role and prompt;
+# letting it also declare "this is analysis" grants nothing it did not already have. It is logged
+# on every use so the choice is auditable rather than invisible.
 #
 # NOT exempt, and must never be: hermes-dispatch.py, hermes-presenter.py and
 # hermes-minecraft-triage.py. Those carry user- and player-originated REQUESTS, which is precisely

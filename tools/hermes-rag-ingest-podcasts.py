@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.5.0
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-05) — operator moved the PodCasts archive off NAS2's PMoney
+# share onto its own dedicated top-level Hermes share mid-session; the old
+# /mnt/nas2-hermes-backup/PodCasts path went empty (recycle-binned) sometime
+# after this morning's successful ingest run, which would have silently
+# found zero files on the next scheduled run. ARCHIVE_ROOT repointed to the
+# new mount, /mnt/nas2Hermes/PodCasts (confirmed live and populated first).
 #
 # 1.5.0 (2026-09-04) — direct request, found reviewing a real TBRH sample
 # while describing this corpus's integration level: parse_tbrh() indexed
@@ -215,7 +222,7 @@ import hermes_rag_common as rag  # noqa: E402
 
 CORPUS = "podcasts"
 MAX_CHUNK_CHARS = 1800
-ARCHIVE_ROOT = "/mnt/nas2-hermes-backup/PodCasts"
+ARCHIVE_ROOT = "/mnt/nas2Hermes/PodCasts"
 
 BROKER_URL = os.environ.get("BROKER_URL", "http://10.129.1.15:8100").rstrip("/")
 REPO_DIR = os.environ.get("HERMES_REPO_DIR", str(Path.home() / "HermesAgentV5"))

@@ -10,6 +10,7 @@ Type=simple
 User=pmoney
 Group=pmoney
 Environment="HERMES_NODE=spark-2"
+Environment="ROUTER_BIND=0.0.0.0"
 ExecStart=/home/pmoney/HermesAgentV5/tools/hermes-router-wrapper.sh
 Restart=always
 RestartSec=15

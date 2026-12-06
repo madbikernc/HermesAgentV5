@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-05) — operator moved both the PodCasts archive and the
+# RAGDocs personal-kb share off NAS2's PMoney share onto the new dedicated
+# top-level Hermes share mid-session. OUTPUT_DIR and DANCARLIN_OUTPUT_DIR
+# repointed to /mnt/nas2Hermes/{PodCasts,RAGDocs} (confirmed live and
+# populated first) -- same v1-migration failure mode this file's own header
+# already warned about, caught before the next scheduled run (06:02 daily).
 #
 # 1.4.0 (2026-09-04) — adds "twit" (This Week in Tech) to the daily SHOWS
 # list, following hermes-podcast-retriever.py 1.4.0's addition of the show
@@ -121,20 +128,22 @@ REPO_DIR   = Path(__file__).resolve().parent.parent
 RETRIEVER  = REPO_DIR / "tools" / "hermes-podcast-retriever.py"
 VAULT_SCRIPT = REPO_DIR / "tools" / "vault-get-secret.sh"
 
-# The real NAS share's PodCasts folder (10.129.1.167:/volume1/PMoney/PodCasts),
-# reached via the Phase 12 NFS mount at /mnt/nas2-hermes-backup on the Spark.
-# Do not repoint this without confirming the mount live first — v1's
-# equivalent path (/mnt/nfs/PMoney) silently stopped existing across the
-# HermesAgentV4 migration and this sync sat unscheduled as a result.
-OUTPUT_DIR = "/mnt/nas2-hermes-backup/PodCasts"
+# The real NAS share's PodCasts folder, now 10.129.1.167:/volume1/Hermes/PodCasts
+# (moved off PMoney 2026-12-05), reached via the dedicated Hermes-share NFS
+# mount at /mnt/nas2Hermes on the Spark. Do not repoint this without
+# confirming the mount live first — v1's equivalent path (/mnt/nfs/PMoney)
+# silently stopped existing across the HermesAgentV4 migration and this sync
+# sat unscheduled as a result; the 2026-12-05 PMoney->Hermes move was the
+# same failure mode caught before it could repeat.
+OUTPUT_DIR = "/mnt/nas2Hermes/PodCasts"
 SHOWS      = ["sn", "im", "tbrh", "twit"]
 
 # Dan Carlin's three shows write into RAGDocs (Phase 30f's personal-kb NAS
-# share, sibling to PodCasts above), per hermes-podcast-retriever.py 1.3.0's
-# own DANCARLIN_FEEDS comment -- a separate --outputdir, so a separate
-# retriever invocation (see run_retriever() / main()) rather than three more
-# names on SHOWS.
-DANCARLIN_OUTPUT_DIR = "/mnt/nas2-hermes-backup/RAGDocs"
+# share, sibling to PodCasts above, also moved to the Hermes share
+# 2026-12-05), per hermes-podcast-retriever.py 1.3.0's own DANCARLIN_FEEDS
+# comment -- a separate --outputdir, so a separate retriever invocation
+# (see run_retriever() / main()) rather than three more names on SHOWS.
+DANCARLIN_OUTPUT_DIR = "/mnt/nas2Hermes/RAGDocs"
 DANCARLIN_SHOWS      = ["dchh", "dchha", "dccs"]
 
 STATE_PATH = Path.home() / ".hermes" / "state" / "podcast-sync" / "missing-since.json"

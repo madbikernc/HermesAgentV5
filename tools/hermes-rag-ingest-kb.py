@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 1.7.0
+#
+# 1.7.0 (2026-12-05) — operator moved the RAGDocs corpus off NAS2's PMoney
+# share onto its own dedicated top-level Hermes share mid-session. ROOT
+# repointed from /mnt/nas2-hermes-backup/RAGDocs to the new mount,
+# /mnt/nas2Hermes/RAGDocs (confirmed live and populated first).
 #
 # 1.6.0 (2026-09-04) — direct request, found during a RAG-ingest coverage
 # audit: discover_files() had no sibling-preference logic at all. A `notes.pdf`
@@ -151,7 +156,7 @@ import hermes_rag_common as rag  # noqa: E402
 
 CORPUS = "personal-kb"
 MAX_CHUNK_CHARS = 1800
-ROOT = "/mnt/nas2-hermes-backup/RAGDocs"
+ROOT = "/mnt/nas2Hermes/RAGDocs"
 HANDLED_EXTENSIONS = {".md", ".txt", ".pdf", ".docx", ".epub"}
 MARKDOWN_EXTENSIONS = {".md", ".pdf", ".docx"}  # header-aware chunked; see docstring
 EPUB_BLOCK_XPATH = ".//p | .//li | .//h1 | .//h2 | .//h3 | .//h4 | .//h5 | .//h6"

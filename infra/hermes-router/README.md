@@ -1,6 +1,6 @@
 # hermes-router (V4) — recreate checklist
 
-**Version:** 1.8.0
+**Version:** 1.9.0
 
 Ordered steps to stand up `hermes-router` under HermesAgentV5's target topology
 (`IMPLEMENTATION_PLAN.md` §4, §6 Stage 2): capability endpoints reachable by either persona
@@ -61,6 +61,36 @@ not just left stale, since nothing on spark serves that port anymore.)
 Spark's live rules match this block as of 2026-11-04: the legacy `8088` (`nano`, retired) and
 `8090,8091` (nothing on spark serves them) rules for spark-2 and HomeD13 were removed, and `8098`
 was added so spark-2's router can reach `log-analyst`.
+
+## 1a. One named LAN host reaching the router's own `:8080` directly
+
+Direct operator request (2026-12-05): let `10.129.1.10` call either node's OpenAI-compatible
+endpoint directly (`http://<node LAN IP>:8080/v1/chat/completions`, `/v1/models`, `/health`).
+`:8080` has no bearer auth of its own (§0 — `do_POST` has no `Authorization` check at all; the
+bind address plus ufw is its whole security boundary, see `hermes-router.py` 2.25.0's own
+comment). Broadening this to the full `10.129.1.0/24` was considered and rejected — it would give
+every LAN device, not just this one host, unauthenticated access to pick its own role/prompt and
+to self-exempt from Layer 2 screening via `X-Hermes-Screening: analysis`. Narrowed instead to the
+one host named above.
+
+On a node already installed from an older copy of `hermes-router-spark(2).service` (without
+`ROUTER_BIND`), patch the live unit in place rather than re-copying it wholesale, so any local
+drift in the live file (e.g. spark's own `VAULT_NODE=sintra` line) isn't lost:
+
+```bash
+# On each node — add ROUTER_BIND once, right after the existing Environment="HERMES_NODE=..." line:
+sudo sed -i '/Environment="HERMES_NODE=/a Environment="ROUTER_BIND=0.0.0.0"' /etc/systemd/system/hermes-router.service
+sudo ufw allow proto tcp from 10.129.1.10 to any port 8080 comment 'hermes-router API, narrow LAN opening'
+sudo systemctl daemon-reload && sudo systemctl restart hermes-router
+curl http://<node LAN IP>:8080/health   # confirm it answers on the LAN IP, not just 127.0.0.1
+```
+
+A fresh install via §2's `cp` already gets `ROUTER_BIND=0.0.0.0` for free — it's in both committed
+unit files now.
+
+**Status: done on spark (2026-12-05, live-verified — loopback and `10.129.1.15:8080` both answer
+`/health`). Pending on spark-2 — unreachable at the time (ping and SSH both timing out, live, from
+spark itself), unrelated to this change.** Apply the same steps there once it's back.
 
 ## 2. Both nodes — install the router
 
@@ -221,6 +251,7 @@ broker code change, same as Phase 30c's own addition of the `embed` type.
 
 | Version | Date | Change |
 |---|---|---|
+| 1.9.0 | 2026-12-05 | New §1a: direct operator request to let one named LAN host (`10.129.1.10`) call the router's own `:8080` directly as an OpenAI-compatible endpoint, rather than the full `10.129.1.0/24` (rejected — `:8080` has no bearer auth, so that would hand every LAN device the same unauthenticated role/prompt choice and Layer-2 self-exemption this port already grants same-node callers). `ROUTER_BIND=0.0.0.0` + a single-host ufw rule, done and live-verified on spark; spark-2 pending, it was unreachable (ping/SSH timing out from spark itself) at the time. See `hermes-router.py` 2.25.0 and `hermes-router-wrapper.sh` 2.4.0 for the corrected loopback-only comments this invalidated. |
 | 1.8.0 | 2026-11-19 | `omni` demoted resident -> on-demand (direct operator request, S39 self-repair coding-capability follow-up): spark-2 had no free headroom for a larger `coder` candidate (45.9GiB) while every backend stayed pinned resident/undisplaceable. §0's role table, §3a's install block (new `hermes-omni-idle-sleep` pair), and §5's verify checklist all updated. `coder` itself promoted to Qwen3-Coder-Next-UD-Q4_K_M in the same pass — see `infra/model-benchmark/spark2-candidate-results.md` Phase 7 and `infra/hermes-coder/start-coder.sh`'s own header. |
 | 1.7.0 | 2026-11-16 | New role `reflector` added (HermesAgentV6 `IMPLEMENTATION_PLAN.md` GLM-5.3-Flash Paradigm A, Phase 2): GLM-5.3-Flash-Q2-DGX-Spark on `spark-2`, port 8093, on-demand, a GEPA reflection backend only — see `infra/hermes-reflector/README.md`. §0's role table, §1's ufw rule (8093 added to the spark-to-spark-2 block), §3a's install block and idle-sleep pair, and §5's verify checklist all updated. Flagged plainly: this role's idle-sleep timer is installed for fleet-convention completeness but never actually fires, since the GEPA harness calls it by direct `--endpoint` rather than through this router. |
 | 1.6.0 | 2026-11-16 | Resolved `super`'s on-demand/systemd caveat (HermesAgentV6 `IMPLEMENTATION_PLAN.md` §7.4), open since 1.2.0/1.4.0: confirmed live that `super`'s unit Description already describes the intended hybrid (resident, displaced on demand) rather than claiming "always-resident", and that `hermes-super-idle-sleep.service`/`.timer` were never actually installed on `spark` (`is-enabled` → `not-found`) — not an unfinished migration, the intended end state. Rewrote §3 and §5 to say so plainly instead of flagging it as unreconciled; removed the idle-sleep `cp`/`enable` lines from §3's install block and added a "not deployed" header comment to both committed unit files so they read as a template, not a missed step. |

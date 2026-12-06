@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Version: 2.3.0
+# Version: 2.4.0
+#
+# 2.4.0 (2026-12-05) — Direct operator request: spark's hermes-router now sets
+# ROUTER_BIND=0.0.0.0 (unit Environment, not this script) so one named LAN host (10.129.1.10,
+# ufw-restricted) can reach it directly. The comment below calling the router "internal-only
+# (127.0.0.1)" described spark's old loopback-only default and is corrected — see
+# infra/hermes-router/README.md and hermes-router.py 2.25.0 for the real posture.
 #
 # 2.3.0 (2026-09-24) — real bug, found in spark-2's own router log while verifying an unrelated
 # change: every FleetOps notice raised on spark-2 was failing with
@@ -29,7 +35,8 @@
 # systemd ExecStart for hermes-router.service. Fetches the FleetOps Matrix credentials and the
 # broker token from Vaultwarden and execs the router — same pattern as
 # tools/hermes-broker-wrapper.sh, for the same reason (IMPLEMENTATION_PLAN.md §2b). The router
-# needs no bearer token of its own for its caller-facing side; it's internal-only (127.0.0.1).
+# needs no bearer token of its own for its caller-facing side; on spark, as of 2.4.0, that bind is
+# 0.0.0.0 with ufw narrowing it to one named LAN host rather than loopback-only.
 # FleetOps delivery needs a secret, and (new in 2.0.0) so does submitting a wake job to the
 # broker for an on-demand role (§6 Stage 2) — same vault item every other broker caller in this
 # fleet already uses, nothing new provisioned.
