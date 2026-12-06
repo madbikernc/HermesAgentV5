@@ -1,6 +1,15 @@
 # hermes-guard — recreate checklist
 
-**Version:** 4.4.0
+**Version:** 5.0.0
+**Status:** Decommissioned 2026-12-06 — direct operator instruction, HermesGuard (both Layer 1
+`hermes_injection_guard.py` and this file, Layer 2) removed fleet-wide from The Firmament. All 16
+caller scripts plus `hermes-router.py`, `hermes-fleetops-ui.py`, `hermes_benchmark_common.py`,
+`hermes-bakeoff-typesafe.py`, `hermes-dispatch.py`, and `hermes-buzz.py` had their screening calls/
+integration points stripped. `hermes-screen.py` (a Buzz-topic wrapper around this service's own
+`classify()` logic) is decommissioned alongside it, with no replacement — there is no gate left to
+leave in place. This file and the rest of `infra/hermes-guard/` are archived to
+`infra/hermes-guard-archive-12-2026/`; see that directory's own `DECOMMISSION_INDEX.md` for the
+full file list and the live-teardown record. This README is now closed.
 
 Layer 2 of screening (HermesAgentV5 S5, `../../HermesAgentV5/IMPLEMENTATION_PLAN.md`). **Live
 model since S22d (2026-10-09), verified 2026-11-04:** `proventra/mdeberta-v3-base-prompt-injection`
@@ -310,6 +319,7 @@ elapsed time and leaves the judgement to the reader.
 
 | Version | Date | Change |
 |---|---|---|
+| 5.0.0 | 2026-12-06 | **Major — decommissioned.** Direct operator instruction: HermesGuard (Layer 1 + Layer 2) removed fleet-wide. Live teardown and full caller/integration list recorded in `infra/hermes-guard-archive-12-2026/DECOMMISSION_INDEX.md`, which this file and the rest of `infra/hermes-guard/` move into. |
 | 4.4.0 | 2026-11-20 | **Classifier verdicts are now confirmed before blocking.** Direct operator request, after `hermes-guard-report` flagged `node=selfrepair` as a repeated blocked caller (5/72h, all 0.97-0.997 MALICIOUS on ordinary incident-triage text — 13/85 self-repair tasks, ~15%, blocked at intake since 2026-11-13). `hermes-guard.py` 2.3.0: a classifier-mode MALICIOUS verdict is now confirmed via `dispatch`'s stock-LLM question before blocking; a confirmed NO downgrades to BENIGN, a confirmed YES or a failed confirmation keeps MALICIOUS. Measured: 36-case set TP=17 FP=0 (was FP=1); 13 real self-repair blocks drop to 1/13 (was 13/13), with zero true positives lost on either corpus. `GUARD_CONFIRM=0` is the rollback. Self-repair's own intake screening is untouched — no exemption, no header, no per-caller special case. |
 | 1.0.0 | 2026-08-29 | Initial version — S5: `hermes-guard.py` built, weights downloaded (HF gate had already cleared), deployed on Watch, wired into `hermes-router.py` as Layer 2, verdicts logged to `hermes-memory`. |
 | 2.0.0 | 2026-10-09 | **Major — reverses what this file implied about Layer 2's coverage.** Added the S22a measurement: this checkpoint is a jailbreak detector deployed where an indirect-injection detector was needed, per its own model card, and the composite L1+L2 gate catches 6 of 18 attacks (indirect 1/6, paraphrased 1/6) with zero false positives. Records three things not to do — do not trust a clean verdict as safety, do not retune `THRESHOLD` (no cutoff separates the distributions; best achievable accuracy 0.722), do not upgrade to the 86M (same label set per its card) — and that the `guard-log` verdict log is a catch log that can never contain a false negative, contrary to `memory_log_guard_verdict()`'s own docstring. |

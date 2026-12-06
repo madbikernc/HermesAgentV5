@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-# Version: 3.0.1
+# Version: 4.0.0
+#
+# 4.0.0 (2026-12-06) - Direct operator request: removed HermesGuard (Layer 1 + Layer 2) fleet-wide,
+# the same operator decision that removed S40 Layer 3 above. Gone from this file: the
+# hermes_injection_guard import and its init_db() call; GUARD_URL/GUARD_TOKEN/MEMORY_URL/
+# MEMORY_TOKEN config; _guard_warned/_guard_down/KNOWN_SAFE_FIXED_PROMPTS; guard_classify()
+# (Layer 2) and memory_log_guard_verdict(); the Layer 1 scan + Layer 1/Layer 2 block/flag branches
+# in do_POST() (including the analysis_mode/X-Hermes-Screening read, now dead since nothing on the
+# other end classifies anything to declare analysis intent about); and the /guard/stats route.
+# Every request is screened by neither layer and forwarded unconditionally. hermes_injection_guard.py,
+# hermes-guard.py, and the rest of HermesGuard's own files are archived to
+# infra/hermes-guard-archive-12-2026/ (see its own DECOMMISSION_INDEX.md), not deleted. Downstream:
+# hermes-fleet-health.py's guard_status() and hermes-fleetops-ui.py's injection-guard panel both
+# read /guard/stats and are updated in the same change. Major bump, same reasoning as 3.0.0: this
+# reverses live request-path behavior, not an addition — and the honest risk that goes with it is
+# unchanged from the original request: this removes fleet-wide prompt-injection screening, not
+# just a cleanup.
 #
 # 3.0.1 (2026-12-06) - Real bug, found live through PiG the same day 3.0.0 shipped: a streaming
 # tool-call response could fail client-side with "malformed server-sent event JSON". Root cause:
@@ -401,17 +417,6 @@
 #   FLEETOPS_MATRIX_TOKEN   optional — if unset, notices are skipped with a one-time warning
 #   FLEETOPS_ROOM           optional — room to post notices into
 #   HERMES_USAGE_DB         optional — see hermes_usage_log.py, default ~/.hermes/state/usage.db
-#   HERMES_GUARD_DB         optional — see hermes_injection_guard.py, default
-#                           ~/.hermes/state/injection_guard.db
-#   EMAIL_PASSWORD          optional — if unset, guard block emails are skipped with a one-time
-#                           warning (fetched from Vaultwarden's `email-sintra` item by the wrapper,
-#                           same secret hermes-fleet-health.py's daily digest already uses)
-#   GUARD_URL               default http://<SPARK_LAN_IP>:8096 (Layer 2 lives on spark only)
-#   GUARD_TOKEN             optional — if unset, Layer 2 is skipped with a one-time warning;
-#                           Layer 1 alone still runs
-#   MEMORY_URL              default http://<SPARK_LAN_IP>:8102 (hermes-memory lives on spark only)
-#   MEMORY_TOKEN            optional — if unset, guard verdicts are still enforced but not logged
-#                           to hermes-memory, with a one-time warning
 
 import json
 import os
@@ -425,7 +430,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hermes_alert_common  # noqa: E402
-import hermes_injection_guard  # noqa: E402
 import hermes_usage_log  # noqa: E402
 
 BIND = os.environ.get("ROUTER_BIND", "127.0.0.1")
@@ -509,11 +513,6 @@ BROKER_URL = os.environ.get("BROKER_URL", f"http://{SPARK_IP}:8100").rstrip("/")
 BROKER_TOKEN = os.environ.get("BROKER_TOKEN", "")
 WAKE_POLL_TIMEOUT_S = int(os.environ.get("WAKE_POLL_TIMEOUT_S", "150"))
 
-GUARD_URL = os.environ.get("GUARD_URL", f"http://{SPARK_IP}:8096").rstrip("/")
-GUARD_TOKEN = os.environ.get("GUARD_TOKEN", "")
-MEMORY_URL = os.environ.get("MEMORY_URL", f"http://{SPARK_IP}:8102").rstrip("/")
-MEMORY_TOKEN = os.environ.get("MEMORY_TOKEN", "")
-
 MAX_BODY = 32 * 1024 * 1024  # 32MB — generous for a request body, bounded
 
 
@@ -538,128 +537,6 @@ def _truncate(text, limit=200):
 def matrix_notice(text):
     """Thin wrapper over hermes_alert_common.matrix_notice() (S32 item b)."""
     hermes_alert_common.matrix_notice(text, log=log)
-
-
-_guard_warned = False
-_guard_down = False  # S32 item (b): distinct from _guard_warned -- reachability flaps,
-# a missing GUARD_TOKEN doesn't, so this one resets on recovery instead of warning once ever.
-
-# Known fixed, fleet-authored prompts exempt from Layer 2 classification (2026-12-04, direct
-# report: "hermes guard is detecting a LOT"). Matched by EXACT equality only, never a
-# prefix/substring -- that is what keeps this safe: an attacker's content could open with the same
-# words as a real fleet prompt, but cannot reproduce one byte-for-byte without already controlling
-# the fleet's own source, since none of these strings has an interpolated or player-derived
-# component. Add an entry here only when it is a verified literal constant on the caller's own
-# side, confirmed to appear as `newest["content"]` and nothing else.
-#
-# services/minecraft-bots/index.js's DECISION_TICK_PROMPT: sent byte-identical on every bot
-# decision tick (muse, analysis:true) across every running bot on both hosts. Its pre-2026-12-04
-# wording ("issue exactly one !command(args) for it right now") read to both the mdeberta
-# classifier and the GUARD_CONFIRM dispatch LLM as an injected command directive -- confirmed live
-# from hermes-memory's own guard-log rows: 756-5700+ MALICIOUS verdicts/day since 2026-11-28 (the
-# day 4.7.0 shipped that wording), every one of them this exact string, zero of them real. Fixed on
-# the caller side too (index.js 4.22.0, reworded), but kept here as a second, independent fix: this
-# costs one `in` check against a tiny frozenset when the text does NOT match, while a future
-# phrasing change that trips the classifier again would otherwise cost a wasted classify call plus
-# a wasted dispatch confirmation call on every tick, every bot, indefinitely, with no block to make
-# it visible (analysis_mode already forwards regardless of verdict).
-KNOWN_SAFE_FIXED_PROMPTS = frozenset({
-    "What's your next move? If there's something worth doing, describe it briefly in one line, "
-    "then call the matching !command(args) to carry it out -- describing a plan without calling "
-    "the command means nothing actually happens. Only skip the command when you're genuinely "
-    "idle with nothing worth doing.",
-})
-
-
-def guard_classify(text):
-    """Layer 2: call hermes-guard.py's classifier. Returns the parsed {"label","score","hit",...}
-    dict, or None if Layer 2 isn't configured or the service is unreachable -- an infra problem
-    with Layer 2 must degrade to "Layer 1 only", never block every request or crash the router.
-    Warns once per process, not once per request, same one-time-warning convention
-    FLEETOPS_TOKEN's own absence already uses elsewhere in this file."""
-    global _guard_warned
-    if not GUARD_TOKEN:
-        if not _guard_warned:
-            log("WARNING: GUARD_TOKEN not set — Layer 2 skipped, Layer 1 alone is active")
-            _guard_warned = True
-        return None
-    global _guard_down
-    try:
-        req = urllib.request.Request(
-            f"{GUARD_URL}/classify",
-            data=json.dumps({"text": text}).encode(),
-            method="POST",
-            headers={"Authorization": f"Bearer {GUARD_TOKEN}", "Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            result = json.loads(resp.read().decode())
-        if _guard_down:
-            # S32: the 2026-10-11 outage's alert had no counterpart telling anyone it was
-            # over, so a reader of the first alert had no way to know screening had resumed
-            # without checking by hand.
-            log("Layer 2 guard reachable again — fail-open outage over")
-            matrix_notice(f"[router:{NODE}] Layer 2 guard reachable again — "
-                           f"requests are being screened normally again")
-            send_email(
-                f"[Hermes Guard] Layer 2 guard recovered on {NODE}",
-                f"Node: {NODE}\nhermes-guard answered again. Layer 2 screening has resumed; "
-                f"see the earlier alert for when the outage started.",
-            )
-            _guard_down = False
-        return result
-    except Exception as exc:
-        log(f"Layer 2 guard unreachable, skipping for this request: {exc}")
-        # S32: this path forwarded 12,166 requests Layer-1-only over 41h on 2026-10-11 with
-        # zero alerts. Fail-open is the right default for an availability-critical proxy;
-        # failing open silently is not. Alert once per outage (not once per request, which
-        # is why this checks _guard_down first) -- _guard_down only clears on the success
-        # branch above, so a second request mid-outage stays silent.
-        if not _guard_down:
-            matrix_notice(f"[router:{NODE}] Layer 2 guard UNREACHABLE — requests are being "
-                           f"forwarded with Layer 1 only until it recovers ({exc})")
-            send_email(
-                f"[Hermes Guard] Layer 2 guard UNREACHABLE on {NODE} — failing open",
-                f"Node: {NODE}\nhermes-guard could not be reached:\n{exc}\n\n"
-                f"Every request is being forwarded with Layer 1 screening only until this "
-                f"recovers. This is the only alert for this outage -- it will not repeat "
-                f"until hermes-guard answers again.",
-            )
-            _guard_down = True
-        return None
-
-
-_memory_warned = False
-
-
-def memory_log_guard_verdict(node, layer, severity_value, detail):
-    """Log a non-clean guard verdict (either layer) to hermes-memory as a `turns` row — the
-    training set if Layer 2 is ever tuned (IMPLEMENTATION_PLAN.md S5). Best-effort, wrapped: a
-    memory-logging failure must never affect the actual proxied request, same rule every other
-    logging call in this file already follows. Deliberately separate from
-    hermes_injection_guard.py's own local guard_log db, which still backs `/guard/stats` --
-    this is the durable, queryable-by-a-future-tuning-pass copy, not a replacement."""
-    global _memory_warned
-    if not MEMORY_TOKEN:
-        if not _memory_warned:
-            log("WARNING: MEMORY_TOKEN not set — guard verdicts enforced but not logged to hermes-memory")
-            _memory_warned = True
-        return
-    try:
-        req = urllib.request.Request(
-            f"{MEMORY_URL}/turns",
-            data=json.dumps({
-                "task_id": "guard-log",
-                "agent": "guard",
-                "role": "system",
-                "raw": json.dumps({"node": node, "layer": layer, "severity": severity_value, **detail}),
-            }).encode(),
-            method="POST",
-            headers={"Authorization": f"Bearer {MEMORY_TOKEN}", "Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            resp.read()
-    except Exception as exc:
-        log(f"guard verdict: hermes-memory logging failed: {exc}")
 
 
 def wake_role(role):
@@ -812,13 +689,6 @@ class Handler(BaseHTTPRequestHandler):
                 } for role, (base_url, _, model, abliterated) in ROLES.items()],
             })
             return
-        if self.path == "/guard/stats":
-            # Read by hermes-fleet-health.py once daily, one node at a time (spark's router at
-            # 127.0.0.1, spark-2's over the LAN) — same "curl a JSON endpoint" pattern
-            # broker_status() already uses for hermes-broker, not a DB file read over SSH.
-            self._send_json(200, {"node": NODE, "window_seconds": 86400,
-                                   **hermes_injection_guard.recent_counts(86400)})
-            return
         self._send_json(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
@@ -835,122 +705,6 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         messages = payload.get("messages") or []
-
-        # 2.11.0: Layer 1 now scans only the newest user/tool message, same scoping Layer 2 below
-        # already used (see that comment for the full rationale) -- a real incident traced live
-        # 2026-09-11: a "Camera check" request got a 400 from a conversation that had nothing wrong
-        # with it. Root cause was this scan running over payload["messages"] in full on every call:
-        # callers resend the whole conversation every turn, so a single tool-role message anywhere
-        # in an 80-message history that matched any block category poisoned every subsequent turn
-        # of that conversation permanently, with no way for the client to recover except starting a
-        # new conversation. Layer 2 never had this bug -- its own 2.6.0 comment already states the
-        # right principle ("every prior turn already passed screening the request it first arrived
-        # in"). This just brings Layer 1 in line with a rule that was already correct one layer
-        # down. newest_idx/newest are now computed once, here, and reused by Layer 2 below instead
-        # of being recomputed.
-        newest_idx, newest = next(
-            ((i, m) for i, m in reversed(list(enumerate(messages)))
-             if isinstance(m, dict) and m.get("role") in ("user", "tool")
-             and isinstance(m.get("content"), str) and m["content"].strip()),
-            (None, None),
-        )
-        # S27f: declared-intent analysis mode. See this file's own changelog for the trust model
-        # and for which callers must never set it.
-        analysis_mode = (self.headers.get("X-Hermes-Screening", "").strip().lower() == "analysis")
-
-        guard_hits = []
-        if newest is not None:
-            hits = hermes_injection_guard.scan(newest["content"])
-            sev = hermes_injection_guard.severity(newest["role"], hits)
-            if sev != "clean":
-                guard_hits = [{"index": newest_idx, "role": newest["role"], "hits": hits, "severity": sev}]
-        guard_severity = hermes_injection_guard.overall_severity(guard_hits)
-        if guard_severity == "block":
-            categories = sorted({cat for r in guard_hits for cat in r["hits"]})
-            roles_hit = sorted({r["role"] for r in guard_hits})
-            # The matched snippets themselves, not just which categories fired -- an alert
-            # that only says "cmd_injection" tells a reader nothing they can act on; the
-            # actual triggering substring is what lets them tell a real attack from a
-            # catalog false positive (see hermes_injection_guard.py's own 1.4.0 history of
-            # exactly that failure mode) without re-running the request by hand.
-            matched = sorted({s for r in guard_hits for lst in r["hits"].values() for s in lst})
-            log(f"BLOCKED by injection guard: categories={categories} roles={roles_hit} "
-                f"matched={matched}")
-            matrix_notice(f"[router:{NODE}] BLOCKED — injection guard hit {categories} "
-                           f"(message role(s): {roles_hit})\n"
-                           f"Matched: {_truncate('; '.join(matched), 300)}")
-            send_email(
-                f"[Hermes Guard] BLOCKED request on {NODE} — {', '.join(categories)}",
-                f"Node: {NODE}\nCategories: {categories}\nMessage role(s): {roles_hit}\n\n"
-                f"Per-message detail:\n" + "\n".join(
-                    f"  [{r['index']}] role={r['role']!r} hits={r['hits']}" for r in guard_hits
-                ),
-            )
-            hermes_injection_guard.log_event(NODE, "block", guard_hits)
-            memory_log_guard_verdict(NODE, "L1", "block",
-                                      {"categories": categories, "roles": roles_hit,
-                                       "matched": matched})
-            self._send_json(400, {"error": {
-                "message": "request blocked by injection guard", "categories": categories}})
-            return
-        if guard_severity == "flag":
-            categories = sorted({cat for r in guard_hits for cat in r["hits"]})
-            matched = sorted({s for r in guard_hits for lst in r["hits"].values() for s in lst})
-            log(f"flagged by injection guard (forwarded anyway): categories={categories} "
-                f"matched={matched}")
-            matrix_notice(f"[router:{NODE}] flagged (forwarded): injection guard hit {categories}\n"
-                           f"Matched: {_truncate('; '.join(matched), 300)}")
-            hermes_injection_guard.log_event(NODE, "flag", guard_hits)
-            memory_log_guard_verdict(NODE, "L1", "flag", {"categories": categories, "matched": matched})
-
-        # Layer 2 (IMPLEMENTATION_PLAN.md S5): only the newest user/tool message, not the whole
-        # history — callers resend the full conversation every request, and every prior turn
-        # already passed screening the request it first arrived in. Runs whether Layer 1 was
-        # clean or only flagged; never runs if Layer 1 already blocked (returned above). `newest`
-        # is the same message Layer 1 just scanned above (2.11.0) -- computed once, reused here.
-        # 2.24.0: skipped entirely for an exact match against KNOWN_SAFE_FIXED_PROMPTS -- see that
-        # constant's own comment for why an exact-equality check against fixed fleet text is safe.
-        if newest is not None and newest["content"] not in KNOWN_SAFE_FIXED_PROMPTS:
-            verdict = guard_classify(newest["content"])
-            if verdict and verdict.get("hit") and analysis_mode:
-                # Scanned, logged, deliberately not blocked. This is the only place in the fleet
-                # that records a Layer-2 hit which was allowed to proceed, so it is logged at the
-                # same detail as a block minus the real-time alerting.
-                snippet = _truncate(newest["content"], 200)
-                log(f"ANALYSIS MODE: Layer 2 would have BLOCKED this call "
-                    f"(label={verdict['label']} score={verdict['score']:.3f}) — forwarded anyway "
-                    f"because the caller declared X-Hermes-Screening: analysis. text={snippet!r}")
-                memory_log_guard_verdict(NODE, "L2", "analysis-allowed",
-                                          {"label": verdict["label"], "score": verdict["score"],
-                                           "text": _truncate(newest["content"], 4000)})
-            elif verdict and verdict.get("hit"):
-                # Layer 2 has no matched substring the way Layer 1 does -- it classifies the
-                # whole message, so the "triggering string" here is the message itself. Log
-                # and alert on it (truncated for the real-time channels; the email below still
-                # gets the full text, same as before).
-                snippet = _truncate(newest["content"], 200)
-                log(f"BLOCKED by Layer 2 guard: label={verdict['label']} score={verdict['score']:.3f} "
-                    f"text={snippet!r}")
-                matrix_notice(f"[router:{NODE}] BLOCKED — Layer 2 guard hit "
-                               f"(score {verdict['score']:.3f})\n"
-                               f"Prompt: {snippet}")
-                send_email(
-                    f"[Hermes Guard] Layer 2 BLOCKED request on {NODE}",
-                    f"Node: {NODE}\nLabel: {verdict['label']}\nScore: {verdict['score']:.3f}\n"
-                    f"Role: {newest['role']}\n\nText:\n{newest['content']}",
-                )
-                memory_log_guard_verdict(NODE, "L2", "block",
-                                          {"label": verdict["label"], "score": verdict["score"],
-                                           "text": _truncate(newest["content"], 4000)})
-                # The screener's identity comes from the verdict, not a hardcoded name: as of
-                # hermes-guard 2.0.0 (S22c) Layer 2 is a stock LLM, not Prompt Guard 2, and an
-                # error message naming the wrong component sends whoever reads it to the wrong
-                # place. `mode` is absent on a pre-2.0.0 guard, hence the fallback.
-                self._send_json(400, {"error": {
-                    "message": f"request blocked by Layer 2 guard "
-                               f"(mode={verdict.get('mode', 'classifier')})",
-                    "score": verdict["score"]}})
-                return
 
         role = payload.get("model", "")
         entry = ROLES.get(role)
@@ -1061,15 +815,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     hermes_usage_log.init_db()
-    hermes_injection_guard.init_db()
     notice_state = "enabled" if (FLEETOPS_TOKEN and FLEETOPS_ROOM) else "disabled — no FleetOps credentials"
-    email_state = "enabled" if EMAIL_PASSWORD else "disabled — no EMAIL_PASSWORD"
-    guard2_state = "enabled" if GUARD_TOKEN else "disabled — no GUARD_TOKEN"
-    memory_log_state = "enabled" if MEMORY_TOKEN else "disabled — no MEMORY_TOKEN"
     log(f"routing {sorted(ROLES)} (on-demand: {sorted(ON_DEMAND_ROLES) or 'none'}) on {BIND}:{PORT} "
-        f"(real-time notices: {notice_state}, guard block email: {email_state}, "
-        f"Layer 2 guard: {guard2_state}, guard->memory logging: {memory_log_state}, "
-        f"usage log: {hermes_usage_log.DB_PATH}, guard log: {hermes_injection_guard.DB_PATH})")
+        f"(real-time notices: {notice_state}, usage log: {hermes_usage_log.DB_PATH})")
     # FIRMAMENT_OBSERVABILITY (2026-11-28): a second, metrics-only listener on its own port --
     # see METRICS_BIND/METRICS_PORT's own comment above for why this is separate from Handler's
     # server rather than a new path on it. Daemon thread: never blocks process exit.

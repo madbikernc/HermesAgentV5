@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 2.31.0
+# Version: 2.32.0
+#
+# 2.32.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# render_system_status()'s "Injection guard — last 24h" table is gone, along with both cosmetic
+# mentions of it (page_system_status()'s own description, and the "System status and health"
+# home-card blurb) — hermes-fleet-health.py 1.8.0 no longer writes a "guard" key into the daily
+# snapshot this page reads, since hermes-router.py 4.0.0 removed the /guard/stats endpoint it
+# came from. See infra/hermes-guard-archive-12-2026/ for where the removed code landed.
 #
 # 2.31.0 (2026-12-06) — S40 Layer 3 (egress guard) decommissioned fleet-wide: removed the whole
 # "Egress-guard denials" tab (/egress-blocks) -- nav entry, home-card entry, the
@@ -1038,7 +1045,7 @@ def page_home():
          "and AI-hardware watchlists and any tag candidate the LLM-judged scout (S38h) has "
          "proposed and is awaiting a human reply on. Read-only."),
         ("System status and health", "/status",
-         "Sintra/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker, injection-guard, "
+         "Sintra/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
          "and inter-node-comms status, from hermes-fleet-health.py's daily rollup (S45). As fresh "
          "as that run's own last 06:00 pass. Read-only."),
         ("Observability (Grafana)", GRAFANA_URL,
@@ -3119,19 +3126,6 @@ def render_system_status():
     else:
         out.append(f'<p class="empty">UNREACHABLE — {esc(b.get("error") or "")}</p>')
 
-    g = fleet.get("guard", {})
-    out.append(f'<h3>Injection guard — last 24h ({g.get("block", 0)} blocked, '
-               f'{g.get("flag", 0)} flagged fleet-wide)</h3>')
-    guard_rows = []
-    for node, stats in g.get("per_node", {}).items():
-        if not stats.get("reachable"):
-            guard_rows.append([esc(node), "unavailable", esc(stats.get("error") or "")])
-            continue
-        cats = ", ".join(f"{k}={v}" for k, v in sorted(stats.get("categories", {}).items()))
-        guard_rows.append([esc(node), f"{stats.get('block', 0)} blocked / {stats.get('flag', 0)} flagged",
-                            esc(cats)])
-    out.append(table(["node", "blocked / flagged", "categories"], guard_rows))
-
     out.append("<h3>Inter-node comms</h3>")
     comms_rows = [[esc(c.get("name", "?")), "OK" if c.get("ok") else "FAIL", esc(c.get("detail") or "")]
                   for c in fleet.get("inter_node_comms", [])]
@@ -3143,8 +3137,8 @@ def render_system_status():
 def page_system_status(query):
     body = section(
         "System status and health",
-        "Sintra/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker, "
-        "injection-guard, and inter-node-comms status (S45) — read straight from "
+        "Sintra/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
+        "and inter-node-comms status (S45) — read straight from "
         "<span class=\"mono\">hermes-fleet-health.py</span>'s own daily JSON snapshot, the same "
         "data its email already carries. This page is never fresher than that snapshot's last "
         "run. Read-only. For live, minute-by-minute host CPU/memory/disk and hermes-router "

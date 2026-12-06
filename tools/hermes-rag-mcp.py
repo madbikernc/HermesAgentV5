@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide. Both
+# screening layers described below (Layer 1 pattern scan, Layer 2 Prompt Guard 2 classifier) are
+# gone -- _screen()/_layer2_classify()/_guard_token_cached() and the GUARD_URL/GUARD_TIMEOUT/
+# GUARD_MALICIOUS_THRESHOLD config are removed. rag_search()/_one_corpus_progress() now return
+# rag.sanitize_llm_input()'s output directly, with no blocking and no "blocked"/"reason"/
+# "blocked_count"/"layer2_available" fields -- that sanitizer is a separate, pre-existing utility
+# in hermes_rag_common.py, not part of HermesGuard, and stays untouched. See
+# infra/hermes-guard-archive-12-2026/ for where the removed code landed.
 #
 # 1.3.0 (2026-12-05) — botworld decommission: removed the "minecraft" corpus entry from CORPORA
 # (the Firmament bot-sandbox instance and its bot fleet were stopped, archived, and the sandbox
@@ -63,37 +72,15 @@
 # the vector store. There is deliberately no tool that inserts arbitrary
 # chunks.
 #
-# Direct request, verbatim: "we should always do injection protection at
-# every possible interaction." Every piece of text this server hands back
-# to a caller — a retrieved chunk's body and citation, a reindex run's
-# captured stdout/stderr — is screened before it leaves this process:
-#   Layer 1 — hermes_injection_guard.py, the same deterministic pattern
-#     scanner hermes-router.py's own proxy path already runs, scored with
-#     role="tool" (RAG chunks and reindex output are exactly the
-#     "adversarial content retrieved by an agent" case that module's own
-#     docstring is written around — no legitimate reading for cmd/sql
-#     injection or instruction-override syntax showing up inside indexed
-#     document text, unlike a human typing it as a real question).
-#   Layer 2 (search results only) — hermes-guard's resident Prompt Guard 2
-#     classifier (10.129.1.15:8096/classify, confirmed live reachable from
-#     this host and NOT on 127.0.0.1 — it binds the LAN IP explicitly, same
-#     as the broker), the identical model hermes-router.py's own Layer 2
-#     calls. Skipped for reindex output (a status report of filenames/
-#     counts, not indexed document content) and for citations (Layer 1
-#     alone; a second network round-trip per citation wasn't worth it) —
-#     always run for a search result's actual chunk text.
-# A hit on either layer redacts that one result (citation and block reason
-# still reported, so an operator can go look) rather than failing the
-# whole call. Layer 2 fails OPEN on its own unreachability (same shape
-# hermes_rag_common.search()'s rerank() degradation already uses — a
-# classifier hiccup must not take down every search), but that's not
-# silent: rag_search's response carries an explicit layer2_available flag
-# so a caller can tell when a result was only ever screened by Layer 1.
+# Injection screening (both layers described above in older changelog entries) was removed
+# 2026-12-06, direct operator instruction -- see the 1.4.0 entry above. Every piece of text this
+# server hands back to a caller still goes through rag.sanitize_llm_input() (a separate,
+# pre-existing utility in hermes_rag_common.py, not part of HermesGuard), just with no
+# screening/blocking on top of it any more.
 """
 hermes-rag-mcp.py — MCP server exposing this fleet's RAG index over stdio.
-See the version header above for the full design rationale (portability,
-tool scope, and the injection-screening contract every returned string
-goes through).
+See the version header above for the full design rationale (portability
+and tool scope).
 
 Usage (run directly, e.g. for local testing):
     /opt/hermes/venvs/rag/bin/python3 hermes-rag-mcp.py
@@ -114,7 +101,6 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hermes_injection_guard as guard1  # noqa: E402
 import hermes_rag_common as rag  # noqa: E402
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
@@ -122,13 +108,6 @@ from mcp.types import ToolAnnotations  # noqa: E402
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 VAULT_SCRIPT = REPO_DIR / "tools" / "vault-get-secret.sh"
-
-# Not 127.0.0.1 -- hermes-guard.service binds spark's LAN IP explicitly
-# (confirmed live via `ss -tlnp`), same convention hermes-broker's own
-# BROKER_URL already uses (10.129.1.15:8100).
-GUARD_URL = os.environ.get("HERMES_GUARD_URL", "http://10.129.1.15:8096/classify")
-GUARD_TIMEOUT = 10
-GUARD_MALICIOUS_THRESHOLD = 0.5
 
 CORPORA = {
     "podcasts": {
@@ -206,89 +185,6 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
-# ---- Injection screening ---------------------------------------------------
-
-_guard_token = None
-
-
-def _guard_token_cached() -> str:
-    """Fetched once per server process, not per call -- this process is
-    spawned fresh per MCP client session (SSH stdio), so there's no
-    long-lived-daemon staleness concern the way a resident service would
-    have. Raises on failure; _layer2_classify() below is what decides
-    whether that's fatal to the call."""
-    global _guard_token
-    if _guard_token is None:
-        out = subprocess.run(
-            [str(VAULT_SCRIPT), "guard-token", "password"],
-            capture_output=True, text=True, timeout=60,
-        )
-        if out.returncode != 0 or not out.stdout.strip():
-            raise RuntimeError(f"could not fetch guard-token from vault: {out.stderr.strip()}")
-        _guard_token = out.stdout.strip()
-    return _guard_token
-
-
-def _layer2_classify(text: str) -> tuple[str, float] | None:
-    """Returns (label, score) from hermes-guard's Prompt Guard 2 classifier,
-    or None if the guard service itself couldn't be reached/authenticated --
-    fails open on infrastructure failure, same shape
-    hermes_rag_common.search()'s own rerank() degradation already uses.
-    Never treats "couldn't reach the classifier" as "content is
-    malicious" -- that would make a guard outage a denial-of-service on
-    every search."""
-    try:
-        token = _guard_token_cached()
-        payload = json.dumps({"text": text[:4000]}).encode("utf-8")
-        req = urllib.request.Request(
-            GUARD_URL, data=payload,
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=GUARD_TIMEOUT) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-        return body["label"], float(body["score"])
-    except (urllib.error.URLError, RuntimeError, KeyError, ValueError, TimeoutError) as e:
-        print(f"WARNING: Layer 2 guard unreachable, this result screened by Layer 1 only: {e}",
-              file=sys.stderr)
-        return None
-
-
-def _screen(text: str, use_layer2: bool = True) -> tuple[str | None, str | None, bool]:
-    """Two-layer injection screen for one piece of outbound text. Returns
-    (safe_text, block_reason, layer2_ran) -- safe_text is None (and
-    block_reason set) if either layer blocked it; layer2_ran is False
-    whenever use_layer2=False OR the guard service was unreachable, so
-    callers can report real screening coverage instead of implying more
-    happened than did."""
-    if not text:
-        return "", None, False
-
-    hits = guard1.scan(text)
-    sev = guard1.severity("tool", hits)
-    if sev == "block":
-        cats = ", ".join(sorted(hits.keys()))
-        guard1.log_event("hermes-rag-mcp", "block",
-                          [{"role": "tool", "hits": hits, "severity": "block"}])
-        return None, f"Layer 1 pattern scan: {cats}", False
-
-    layer2_ran = False
-    if use_layer2:
-        result = _layer2_classify(text)
-        if result is not None:
-            layer2_ran = True
-            label, score = result
-            if label == "MALICIOUS" and score >= GUARD_MALICIOUS_THRESHOLD:
-                guard1.log_event(
-                    "hermes-rag-mcp", "block",
-                    [{"role": "tool", "hits": {"layer2_classifier": [f"{label} {score:.2f}"]},
-                      "severity": "block"}],
-                )
-                return None, f"Layer 2 Prompt Guard 2: {label} ({score:.2f})", True
-
-    return rag.sanitize_llm_input(text), None, layer2_ran
-
-
 # ---- MCP server -------------------------------------------------------
 
 mcp = MCPServer(
@@ -299,9 +195,7 @@ mcp = MCPServer(
         "Search is read-only. Reindex re-runs the existing, already-scheduled ingest pipeline "
         "for one corpus in the background and returns immediately -- it does not accept "
         "arbitrary writes to the index, and does not block waiting for the run to finish; call "
-        "rag_reindex_progress to check on it. Every returned string is screened for "
-        "prompt-injection content before it leaves this server; a blocked result is redacted "
-        "(citation and reason kept, text withheld)."
+        "rag_reindex_progress to check on it."
     ),
 )
 
@@ -310,10 +204,7 @@ mcp = MCPServer(
 def rag_search(query: str, corpus: str | None = None, top_k: int = 5) -> dict:
     """Search the RAG index (cosine similarity + cross-encoder rerank). `corpus`: one of
     podcasts/personal-kb/ops, or omit to search across all of them. `top_k`: 1-20,
-    default 5. Every result is screened for prompt-injection content (pattern scan, plus a real
-    ML classifier for the chunk text itself) before being returned; a blocked result has its
-    text withheld but its citation and block reason are still reported so an operator can
-    follow up."""
+    default 5."""
     if corpus is not None and corpus not in CORPORA:
         raise ValueError(f"unknown corpus {corpus!r} -- valid: {', '.join(CORPORA)}")
     if not 1 <= top_k <= 20:
@@ -321,36 +212,18 @@ def rag_search(query: str, corpus: str | None = None, top_k: int = 5) -> dict:
 
     candidates = rag.search(query, corpus=corpus, top_k=top_k)
 
-    results = []
-    blocked_count = 0
-    layer2_available = True
-    for c in candidates:
-        safe_citation, cit_reason, _ = _screen(c["citation"], use_layer2=False)
-        safe_text, text_reason, layer2_ran = _screen(c["text"], use_layer2=True)
-        if not layer2_ran:
-            layer2_available = False
-
-        if safe_citation is None or safe_text is None:
-            blocked_count += 1
-            results.append({
-                "corpus": c["corpus"],
-                "citation": c["citation"],  # kept even when blocked -- an operator needs to know what
-                "blocked": True,
-                "reason": text_reason or cit_reason,
-            })
-        else:
-            results.append({
-                "corpus": c["corpus"],
-                "citation": safe_citation,
-                "text": safe_text,
-                "blocked": False,
-            })
+    results = [
+        {
+            "corpus": c["corpus"],
+            "citation": rag.sanitize_llm_input(c["citation"]),
+            "text": rag.sanitize_llm_input(c["text"]),
+        }
+        for c in candidates
+    ]
 
     return {
         "query": query,
         "results": results,
-        "blocked_count": blocked_count,
-        "layer2_available": layer2_available,
     }
 
 
@@ -459,8 +332,7 @@ def _one_corpus_progress(corpus: str) -> dict:
             log_text = ""
         if log_text:
             tail = log_text[-REINDEX_LOG_TAIL_CHARS:]
-            safe_tail, reason, _ = _screen(tail, use_layer2=False)
-            result["output_tail"] = safe_tail if safe_tail is not None else f"[output withheld: {reason}]"
+            result["output_tail"] = rag.sanitize_llm_input(tail)
 
     return result
 
@@ -472,8 +344,7 @@ def rag_reindex_progress(corpus: str | None = None) -> dict:
     reindex has ever been started for this corpus through this tool), running, done, failed (the
     script ran and exited non-zero), or unknown (the process is gone but never wrote a normal
     exit code -- killed outright, e.g. an OOM or a host reboot mid-run). Includes up to the last
-    ~4000 characters of the run's captured output when available, screened the same as every
-    other string this server returns."""
+    ~4000 characters of the run's captured output when available."""
     if corpus is not None:
         if corpus not in CORPORA:
             raise ValueError(f"unknown corpus {corpus!r} -- valid: {', '.join(CORPORA)}")

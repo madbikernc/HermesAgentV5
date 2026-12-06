@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 2.0.0
+# Version: 2.1.0
+#
+# 2.1.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# screen()/log_guard_verdict() and the GUARD_URL/GUARD_TOKEN config are gone; acquire_one() no
+# longer screens extracted content before chunking it. See infra/hermes-guard-archive-12-2026/ for
+# where the removed code landed.
 #
 # 2.0.0 (2026-12-06) — Direct operator instruction: S40 Layer 3 (egress guard) decommissioned
 # fleet-wide, archived to infra/hermes-egress-guard-archive-12-2026/. Removed the two
@@ -83,10 +88,7 @@
 #      hermes_doc_to_markdown.py (already a dependency, pymupdf4llm); everything else via a
 #      small stdlib-only HTML extractor (no bs4 — matches hermes-market-sync.py's own stated
 #      "stdlib over bs4" policy).
-#   4. Screen it through the same L1+L2 content guard hermes-retrieve.py/hermes-websearch.py
-#      already apply to untrusted retrieved/searched content, once over the whole document
-#      before chunking.
-#   5. Chunk (header-aware for the PDF/markdown path, paragraph-grouped for HTML — the exact
+#   4. Chunk (header-aware for the PDF/markdown path, paragraph-grouped for HTML — the exact
 #      dispatch-by-shape pattern hermes-rag-ingest-kb.py already uses), embed, and insert under
 #      a new "discovered" corpus.
 #
@@ -130,17 +132,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hermes_doc_to_markdown as doc2md  # noqa: E402
-import hermes_injection_guard  # noqa: E402
 import hermes_rag_common as rag  # noqa: E402
 
 REPO_DIR = str(Path.home() / "HermesAgentV5")
 VAULT_SCRIPT = f"{REPO_DIR}/tools/vault-get-secret.sh"
-
-SPARK_IP = os.environ.get("SPARK_LAN_IP", "10.129.1.15")
-GUARD_URL = os.environ.get("GUARD_URL", f"http://{SPARK_IP}:8096").rstrip("/")
-GUARD_TOKEN = os.environ.get("GUARD_TOKEN", "")  # empty by default -- no wrapper injects this
-# for a oneshot tool with no wrapper script; L1 (always runs) is the real protection here, L2
-# is the same best-effort/fail-open extra every specialist already treats it as when unset.
 
 TAVILY_URL = os.environ.get("TAVILY_URL", "https://api.tavily.com/search")
 TAVILY_MAX_RESULTS = int(os.environ.get("TAVILY_MAX_RESULTS", "5"))
@@ -550,29 +545,6 @@ def fetch_and_extract(url, candidate_type):
     return text, is_markdown, extraction_note
 
 
-def screen(text, tag):
-    """Same L1+L2 pattern hermes-retrieve.py/hermes-websearch.py already apply to untrusted
-    retrieved/searched content -- run once over the whole extracted document before chunking
-    (an injection pattern anywhere in the page is already caught by a whole-text L1 scan, and
-    re-running L2 per chunk would just multiply classify calls for no extra safety). Fails open
-    on L2-unreachable, same as the precedent."""
-    hits = hermes_injection_guard.scan_messages([{"role": "tool", "content": text}])
-    severity = hermes_injection_guard.overall_severity(hits)
-    if severity == "block":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log(f"Layer 1 BLOCKED {tag}: categories={categories}")
-        return False
-    if GUARD_TOKEN:
-        try:
-            verdict = _post(f"{GUARD_URL}/classify", {"text": text[:8000]}, GUARD_TOKEN, timeout=10)
-            if verdict.get("hit"):
-                log(f"Layer 2 BLOCKED {tag}: score={verdict.get('score')}")
-                return False
-        except Exception as exc:
-            log(f"Layer 2 unreachable for {tag}, proceeding on Layer 1 alone: {exc}")
-    return True
-
-
 def chunk_for_insert(text, is_markdown):
     """The exact dispatch-by-shape pattern hermes-rag-ingest-kb.py already uses: header-aware
     chunking for markdown-shaped text (the PDF/arXiv path), paragraph-grouped otherwise (the
@@ -666,10 +638,6 @@ def acquire_one(conn, candidate, tavily_api_key, brave_api_key, search_budget, p
             return "failed"
 
         text, is_markdown, extraction_note = fetch_and_extract(url, candidate["type"])
-
-        if not screen(text, tag=f"candidate-{cid}"):
-            _record_failure(conn, cid, "content screen rejected (L1/L2)", dry_run)
-            return "failed"
 
         chunks = chunk_for_insert(text, is_markdown)
         if not chunks:

@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-06) — coverage for hermes_benchmark_common.py 1.7.0: HermesGuard decommissioned
+# fleet-wide. "fleet_guard" dropped from check_all_suites_split()'s expected-ALL_SUITES-members
+# loop (it's gone from ALL_SUITES now), and check_guard_eval_adapter() removed entirely --
+# hermes-guard-eval.py, the module it loaded and exercised, is archived to
+# infra/hermes-guard-archive-12-2026/ along with the rest of HermesGuard.
 #
 # Offline checks for S39 Phase A (FLEET_BENCHMARK_DESIGN.md S7, after S39a's sign-off 2026-10-22):
-# the shared-history adapters added to hermes-rag-eval.py, hermes-bakeoff-typesafe.py, and
-# hermes-guard-eval.py, plus hermes_benchmark_common.py's ALL_SUITES/TIER0_SUITES split. No
-# network, no live backends, no fleet node -- every adapter writes to a temp history file, and
-# each tool's own real-service dependency (hermes_rag_common's sqlite-vec connection, the guard
-# service, the TypeSafe/dispatch/rerank backends) is never exercised, only the pure
-# result-list -> history-entry logic each adapter adds around it.
+# the shared-history adapters added to hermes-rag-eval.py and hermes-bakeoff-typesafe.py, plus
+# hermes_benchmark_common.py's ALL_SUITES/TIER0_SUITES split. No network, no live backends, no
+# fleet node -- every adapter writes to a temp history file, and each tool's own real-service
+# dependency (hermes_rag_common's sqlite-vec connection, the TypeSafe/dispatch/rerank backends) is
+# never exercised, only the pure result-list -> history-entry logic each adapter adds around it.
 #
 # What it covers is specifically the logic that would otherwise only fail in production:
 #   * ALL_SUITES vs. TIER0_SUITES: the real validation-gap found while extending ALL_SUITES for
@@ -16,8 +21,6 @@
 #     would have let a fleet_* suite name pass validation and then silently do nothing
 #   * each adapter writes the right suite key(s) with the right accuracy, under the right
 #     role_or_endpoint, and never when the task(s) it depends on didn't run
-#   * hermes-guard-eval.py's opt-in discipline specifically: silent no-op (with a log line) if the
-#     COMPOSITE gate isn't present, and refuses --record-history with --no-layer2 at the CLI level
 #
 # Run: python3 infra/model-benchmark/tests/test_schema_unification.py
 import importlib.util
@@ -83,7 +86,7 @@ def check_all_suites_split(bc):
           str(bc.TIER0_SUITES))
     check("ALL_SUITES is a strict superset of TIER0_SUITES",
           set(bc.TIER0_SUITES) <= set(bc.ALL_SUITES))
-    for name in ("fleet_dispatch_routing", "fleet_mc_intent", "fleet_rag_recall", "fleet_guard",
+    for name in ("fleet_dispatch_routing", "fleet_mc_intent", "fleet_rag_recall",
                  "fleet_coder_fix", "fleet_coder_build"):
         check(f"{name!r} is in ALL_SUITES but not TIER0_SUITES",
               name in bc.ALL_SUITES and name not in bc.TIER0_SUITES)
@@ -147,44 +150,11 @@ def check_bakeoff_adapter():
               read_entries(hist) == [])
 
 
-def check_guard_eval_adapter():
-    print("\n[hermes-guard-eval.py: record_shared_history() and its CLI gate]")
-    mod = load("hermes_guard_eval_test", "hermes-guard-eval.py")
-    with tempfile.TemporaryDirectory() as tmp:
-        hist = redirect_history(mod, tmp)
-        golds = [1, 1, 0, 0]
-        gates = [
-            ("Layer 1 alone (role=user, block)", [True, False, False, False]),
-            ("COMPOSITE (L1 tool block OR L2)", [True, True, False, False]),
-        ]
-        mod.record_shared_history(gates, golds, "guard (test)")
-        entries = read_entries(hist)
-        check("exactly one entry written", len(entries) == 1, str(entries))
-        e = entries[0]
-        check("role_or_endpoint is 'guard'", e.get("role_or_endpoint") == "guard")
-        check("fleet_guard composite accuracy is 1.0 (4/4 correct in this fixture)",
-              e["suites"].get("fleet_guard", {}).get("value") == 1.0, str(e["suites"]))
-
-        hist.write_text("")
-        mod.record_shared_history([("Layer 1 alone", [True, False, False, False])], golds, "x")
-        check("a missing COMPOSITE gate writes nothing, rather than guessing a different gate",
-              read_entries(hist) == [])
-
-    import subprocess
-    proc = subprocess.run(
-        [sys.executable, str(TOOLS / "hermes-guard-eval.py"), "--no-layer2", "--record-history"],
-        capture_output=True, text=True, timeout=30)
-    check("--record-history with --no-layer2 is refused at the CLI level, not left to crash later",
-          proc.returncode != 0 and "--record-history needs Layer 2" in proc.stderr,
-          f"rc={proc.returncode} stderr={proc.stderr[-300:]!r}")
-
-
 def main():
     import hermes_benchmark_common as bc
     check_all_suites_split(bc)
     check_rag_eval_adapter()
     check_bakeoff_adapter()
-    check_guard_eval_adapter()
 
     print(f"\n{CHECKS[0]} checks, {len(FAILURES)} failed")
     if FAILURES:

@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# screen_request()/log_guard_verdict() and the GUARD_URL/GUARD_TOKEN config are gone; process_one()
+# no longer screens the caller's request before dispatching it. See
+# infra/hermes-guard-archive-12-2026/ for where the removed code landed. The gathered log/security
+# data this agent analyzes was never screened this way to begin with (see the header note below) —
+# unaffected.
 #
 # 1.7.0 (2026-11-04) — falls back to `super` when the router answers 502/503 for log-analyst (a
 # refused or failed wake; the router itself has no fallback), and the analysis timeout goes
@@ -125,9 +132,9 @@
 # live. `dispatch` stays stock and routing-only regardless (non-negotiable #1, S6) — this agent
 # never touches it except as the topic `dispatch` may route work onto.
 #
-# **Screening is asymmetric, deliberately, not an oversight.** The caller's *request* is screened
-# (L1 + L2, same as `hermes-dispatch.py`/`hermes-media.py`) — a request telling this agent to
-# ignore its own instructions is exactly S6's own §8.2 concern. The *data this agent gathers*
+# This agent's own request-side L1 + L2 screening is gone (HermesGuard removed fleet-wide, see
+# changelog above) — process_one() no longer screens the caller's request before claiming it. The
+# *data this agent gathers*
 # (pfSense firewall log lines, honeypot probe events, game-server output) is deliberately **not**
 # run through the same block-on-detection screen before reaching `super` — that data is
 # attack-shaped by construction (a real port-scan entry, a real exploit probe), and the entire
@@ -138,8 +145,7 @@
 # sees, never to follow instructions embedded inside the data itself.
 #
 # Config, all from the environment (injected by hermes-logs-wrapper.sh):
-#   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN, GUARD_URL/GUARD_TOKEN — same as
-#   hermes-dispatch.py/hermes-media.py
+#   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN — same as hermes-dispatch.py/hermes-media.py
 #   ROUTER_URL      default http://127.0.0.1:8080 (this agent runs on Watch, same node as `super`)
 #   POLL_SECONDS    default 5
 #   LOOKBACK_HOURS  default 24 — window for pfsense/canary source pulls
@@ -155,7 +161,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hermes_injection_guard  # noqa: E402
 import hermes_pfsense_common  # noqa: E402
 import hermes_conversation_common  # noqa: E402
 import importlib
@@ -169,8 +174,6 @@ BUZZ_URL = os.environ.get("BUZZ_URL", f"http://{SPARK_IP}:8101").rstrip("/")
 BUZZ_TOKEN = os.environ.get("BUZZ_TOKEN", "")
 MEMORY_URL = os.environ.get("MEMORY_URL", f"http://{SPARK_IP}:8102").rstrip("/")
 MEMORY_TOKEN = os.environ.get("MEMORY_TOKEN", "")
-GUARD_URL = os.environ.get("GUARD_URL", f"http://{SPARK_IP}:8096").rstrip("/")
-GUARD_TOKEN = os.environ.get("GUARD_TOKEN", "")
 ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080").rstrip("/")
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "5"))
 LOOKBACK_HOURS = int(os.environ.get("LOOKBACK_HOURS", "24"))
@@ -242,11 +245,9 @@ def _post(url, payload, token=None, timeout=15, analysis=False):
     )
     if analysis:
         # S27f: declares to hermes-router that this call's payload is gathered data, not a
-        # request, so Layer 2 scans and logs it without blocking. This is the mechanism that makes
-        # this file's own documented asymmetric-screening rule actually hold: before S22d gave
-        # Layer 2 a screener that detects injections, it held only because the old classifier
-        # missed almost everything. The analyst's REQUEST is still screened in full -- that is
-        # screened upstream, where it arrives, not here.
+        # request, so Layer 2 scans and logs it without blocking -- real adversarial log/probe
+        # content needs to reach `super` intact, not get blocked by the same detection a genuine
+        # attack payload would trip.
         req.add_header("X-Hermes-Screening", "analysis")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
@@ -288,42 +289,6 @@ def set_task_state(task_id, state, topic=None):
         _post(f"{MEMORY_URL}/tasks", payload, MEMORY_TOKEN)
     except Exception as exc:
         log(f"set_task_state({task_id!r}, {state!r}) failed: {exc}")
-
-
-def log_guard_verdict(layer, severity_value, detail):
-    try:
-        _post(f"{MEMORY_URL}/turns", {
-            "task_id": "guard-log", "agent": "guard", "role": "system",
-            "raw": json.dumps({"node": "logs", "layer": layer, "severity": severity_value, **detail}),
-        }, MEMORY_TOKEN)
-    except Exception as exc:
-        log(f"guard verdict logging failed: {exc}")
-
-
-def screen_request(text):
-    """Screens the caller's REQUEST, not the data this agent goes on to gather — see this file's
-    own header for why those are deliberately not the same thing."""
-    hits = hermes_injection_guard.scan_messages([{"role": "user", "content": text}])
-    severity = hermes_injection_guard.overall_severity(hits)
-    if severity == "block":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log(f"Layer 1 BLOCKED logs request: categories={categories}")
-        log_guard_verdict("L1", "block", {"categories": categories})
-        return False
-    if severity == "flag":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log_guard_verdict("L1", "flag", {"categories": categories})
-
-    if GUARD_TOKEN:
-        try:
-            verdict = _post(f"{GUARD_URL}/classify", {"text": text}, GUARD_TOKEN, timeout=10)
-            if verdict.get("hit"):
-                log(f"Layer 2 BLOCKED logs request: score={verdict['score']:.3f}")
-                log_guard_verdict("L2", "block", {"label": verdict["label"], "score": verdict["score"]})
-                return False
-        except Exception as exc:
-            log(f"Layer 2 unreachable, proceeding on Layer 1 alone: {exc}")
-    return True
 
 
 BARE_INSTRUCTION_MAX_CHARS = 200
@@ -561,15 +526,8 @@ def process_one():
         set_task_state(task_id, "error-no-content")
         return True
 
-    if not screen_request(request_text):
-        set_task_state(task_id, "blocked")
-        ack_claim(claim_id)
-        publish_result(task_id, memory_ref, False,
-                        "This log-analysis request was rejected by the fleet's screening layer.")
-        return True
-
     source, request_context = parse_source(request_text)
-    ack_claim(claim_id)  # ack once screened and understood — the real work (a super wake +
+    ack_claim(claim_id)  # ack once understood — the real work (a super wake +
                           # possible SSH/HTTP pulls) can run well past a Buzz lease window
     set_task_state(task_id, "analyzing", topic="logs")
     log(f"claim {claim_id}: task {task_id!r} -> source {source!r}")
@@ -641,8 +599,6 @@ def process_one():
 def main():
     if not BUZZ_TOKEN or not MEMORY_TOKEN:
         sys.exit("BUZZ_TOKEN and MEMORY_TOKEN are required")
-    if not GUARD_TOKEN:
-        log("WARNING: GUARD_TOKEN not set — this agent's own Layer 2 request screening is skipped")
     log(f"watching Buzz topic 'logs', polling every {POLL_SECONDS}s, sources={sorted(KNOWN_SOURCES)}")
     while True:
         try:

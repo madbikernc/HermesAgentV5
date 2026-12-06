@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# screen()/log_guard_verdict() and the GUARD_URL/GUARD_TOKEN config are gone; process_one() no
+# longer screens the request or each search result before using it. See
+# infra/hermes-guard-archive-12-2026/ for where the removed code landed.
 #
 # 1.3.0 (2026-12-06) — Direct operator instruction: S40 Layer 3 (egress guard) decommissioned
 # fleet-wide. Removed the check_destination() call in tavily_search() (added by 1.2.0 below) and
@@ -28,11 +33,7 @@
 #
 # Same claim/ack/completion contract every specialist agent already implements (hermes-logs.py,
 # hermes-media.py, hermes-code.py, hermes-retrieve.py) -- see those files for the shape this one
-# repeats. Same claim/ack/completion contract, same inline L1+L2 screening on the request text,
-# and -- matching hermes-retrieve.py's own precedent for retrieved RAG chunks (target §8.1) --
-# each individual search result's content is screened too before it reaches a model's context.
-# Arguably more important here than for RAG: retrieved web content is fully attacker-controlled in
-# a way this fleet's own curated corpus isn't.
+# repeats.
 #
 # Search backend is Tavily (operator has an existing account/key already in Vaultwarden as
 # `TAVILY_API_KEY`/password -- the same shared, non-node-scoped item tools/hermes-gateway-wrapper.sh
@@ -44,8 +45,7 @@
 # third party's own summarization would be a different, weaker guarantee than this fleet's own.
 #
 # Config, all from the environment (injected by hermes-websearch-wrapper.sh):
-#   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN, GUARD_URL/GUARD_TOKEN — same as every other
-#   specialist
+#   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN — same as every other specialist
 #   TAVILY_API_KEY   required — from the `TAVILY_API_KEY` vault item, `password` field
 #   ROUTER_URL       default http://127.0.0.1:8080
 #   POLL_SECONDS     default 5
@@ -63,7 +63,6 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hermes_injection_guard  # noqa: E402
 import hermes_conversation_common  # noqa: E402
 
 SPARK_IP = os.environ.get("SPARK_LAN_IP", "10.129.1.15")
@@ -71,8 +70,6 @@ BUZZ_URL = os.environ.get("BUZZ_URL", f"http://{SPARK_IP}:8101").rstrip("/")
 BUZZ_TOKEN = os.environ.get("BUZZ_TOKEN", "")
 MEMORY_URL = os.environ.get("MEMORY_URL", f"http://{SPARK_IP}:8102").rstrip("/")
 MEMORY_TOKEN = os.environ.get("MEMORY_TOKEN", "")
-GUARD_URL = os.environ.get("GUARD_URL", f"http://{SPARK_IP}:8096").rstrip("/")
-GUARD_TOKEN = os.environ.get("GUARD_TOKEN", "")
 ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080").rstrip("/")
 TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "")
 TAVILY_URL = os.environ.get("TAVILY_URL", "https://api.tavily.com/search")
@@ -151,44 +148,6 @@ def set_task_state(task_id, state, topic=None):
         log(f"set_task_state({task_id!r}, {state!r}) failed: {exc}")
 
 
-def log_guard_verdict(layer, severity_value, detail):
-    try:
-        _post(f"{MEMORY_URL}/turns", {
-            "task_id": "guard-log", "agent": "guard", "role": "system",
-            "raw": json.dumps({"node": "websearch", "layer": layer, "severity": severity_value, **detail}),
-        }, MEMORY_TOKEN)
-    except Exception as exc:
-        log(f"guard verdict logging failed: {exc}")
-
-
-def screen(text, role="user", tag="request"):
-    """Same L1+L2 check every specialist runs, parameterized by role so this same function can
-    screen both the caller's request (role="user") and each search result (role="tool" -- the
-    stricter path hermes_injection_guard.py's own severity() already applies to tool-tagged
-    content, same reasoning hermes-retrieve.py applies to RAG chunks, target §8.1)."""
-    hits = hermes_injection_guard.scan_messages([{"role": role, "content": text}])
-    severity = hermes_injection_guard.overall_severity(hits)
-    if severity == "block":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log(f"Layer 1 BLOCKED {tag}: categories={categories}")
-        log_guard_verdict("L1", "block", {"categories": categories, "tag": tag})
-        return False
-    if severity == "flag":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log_guard_verdict("L1", "flag", {"categories": categories, "tag": tag})
-
-    if GUARD_TOKEN:
-        try:
-            verdict = _post(f"{GUARD_URL}/classify", {"text": text}, GUARD_TOKEN, timeout=10)
-            if verdict.get("hit"):
-                log(f"Layer 2 BLOCKED {tag}: score={verdict['score']:.3f}")
-                log_guard_verdict("L2", "block", {"label": verdict["label"], "score": verdict["score"], "tag": tag})
-                return False
-        except Exception as exc:
-            log(f"Layer 2 unreachable for {tag}, proceeding on Layer 1 alone: {exc}")
-    return True
-
-
 def tavily_search(query):
     body = {
         "api_key": TAVILY_API_KEY,
@@ -234,14 +193,7 @@ def process_one():
         set_task_state(task_id, "error-no-content")
         return True
 
-    if not screen(question, role="user", tag="websearch request"):
-        set_task_state(task_id, "blocked")
-        ack_claim(claim_id)
-        publish_result(task_id, memory_ref, False,
-                        "This request was rejected by the fleet's screening layer.")
-        return True
-
-    ack_claim(claim_id)  # ack once screened and understood — Tavily + a router call can run past
+    ack_claim(claim_id)  # ack once understood — Tavily + a router call can run past
                           # a Buzz lease window
     set_task_state(task_id, "searching", topic="websearch")
     log(f"claim {claim_id}: task {task_id!r} -> searching the internet")
@@ -258,14 +210,7 @@ def process_one():
                         "No internet search results were found for this question.")
         return True
 
-    # Screen each result's content too (target §8.1's own reasoning, applied more strictly here —
-    # a hit drops that one result rather than blocking the whole request.
-    clean_results = [r for r in results if screen(r.get("content", ""), role="tool",
-                                                    tag=f"result {r.get('url', '?')}")]
-    if not clean_results:
-        publish_result(task_id, memory_ref, False,
-                        "Search results were rejected by the fleet's screening layer.")
-        return True
+    clean_results = results
 
     excerpts = "\n\n".join(
         f"[{i + 1}] {r.get('title', '(untitled)')} ({r.get('url', '')})\n{r.get('content', '')}"
@@ -302,8 +247,6 @@ def main():
         sys.exit("BUZZ_TOKEN and MEMORY_TOKEN are required")
     if not TAVILY_API_KEY:
         sys.exit("TAVILY_API_KEY is required")
-    if not GUARD_TOKEN:
-        log("WARNING: GUARD_TOKEN not set — this agent's own Layer 2 screening is skipped")
     log(f"watching Buzz topic 'websearch', polling every {POLL_SECONDS}s, max_results={TAVILY_MAX_RESULTS}")
     while True:
         try:

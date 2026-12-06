@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.1.1
+#
+# 1.1.1 (2026-12-06) — HermesGuard decommissioned fleet-wide: --gate's own help text example
+# ("e.g. fleet_guard") named a suite that no longer exists in ALL_SUITES -- swapped for
+# fleet_coder_fix. No behavior change: --gate already always passes --suite explicitly, with no
+# default of its own, so check_tier2_gate()'s dropped "fleet_guard" default needed no fix here.
 #
 # 1.1.0 (2026-10-22) — S39 Phase B: new --gate SUITE (with --model-id as candidate, --against as
 # incumbent) formalizes FLEET_BENCHMARK_DESIGN.md S9 rule 4's Tier 2 promotion gate -- prints
@@ -107,7 +112,7 @@ def main() -> int:
                                                             "(trend mode only, default 10)")
     parser.add_argument("--gate", default=None, metavar="SUITE",
                          help="S39 Phase B: check whether --model-id (the candidate) regresses "
-                              "--against (the incumbent) on this Tier 2 suite (e.g. fleet_guard). "
+                              "--against (the incumbent) on this Tier 2 suite (e.g. fleet_coder_fix). "
                               "Prints PASS/FAIL/NO DATA and exits 0/1/2 accordingly, per "
                               "FLEET_BENCHMARK_DESIGN.md S9 rule 4 -- a Tier 2 regression blocks "
                               "promotion regardless of any Tier 1 result.")

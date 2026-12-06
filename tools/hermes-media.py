@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# screen()/log_guard_verdict() and the GUARD_URL/GUARD_TOKEN config are gone; process_media_request()
+# no longer screens the prompt text before submitting a broker job. See
+# infra/hermes-guard-archive-12-2026/ for where the removed code landed. The image/video byte
+# screening hermes-render-worker.py does upstream, inside the broker's own render path, is a
+# separate stage and is unaffected.
 #
 # 1.3.0 (2026-09-27, HermesAgentV5 S19d, pre-node) — the `mesh` route, extending this agent's own
 # `media` topic rather than inventing a `fabricate` one (S19d). A request that explicitly asks for
@@ -62,9 +69,8 @@
 #
 # Screening: the actual image/video bytes are screened as early as physically possible — inside
 # `hermes-render-worker.py` itself (S10, same stage), on HomeD13, before the broker or Matrix
-# ever see the file. This agent additionally screens the *prompt text* (both layers, same as
-# `hermes-dispatch.py`) before ever submitting a broker job — nothing upstream of this process
-# screens Buzz traffic yet, same reasoning S6 already established for dispatch's own input.
+# ever see the file. This agent no longer additionally screens the *prompt text* — HermesGuard
+# (both layers) was removed fleet-wide, see changelog above.
 #
 # Still does not re-deliver the artifact itself for the human-facing copy: `hermes-broker.py`
 # already delivers every successful render (original and, since 1.1.0, any regenerated attempt)
@@ -81,7 +87,6 @@
 #   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN — required, same as hermes-dispatch.py
 #   BROKER_URL      default http://<SPARK_LAN_IP>:8100 (broker always lives on spark)
 #   BROKER_TOKEN    required
-#   GUARD_URL/GUARD_TOKEN — optional, same graceful-degradation as hermes-dispatch.py
 #   POLL_SECONDS    default 5
 #   JOB_POLL_SECONDS default 15 — how often an in-flight broker job's status is checked
 #   CLAIMANT        default "hermes-media"
@@ -104,7 +109,6 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hermes_injection_guard  # noqa: E402
 import hermes_conversation_common  # noqa: E402
 
 SPARK_IP = os.environ.get("SPARK_LAN_IP", "10.129.1.15")
@@ -114,8 +118,6 @@ MEMORY_URL = os.environ.get("MEMORY_URL", f"http://{SPARK_IP}:8102").rstrip("/")
 MEMORY_TOKEN = os.environ.get("MEMORY_TOKEN", "")
 BROKER_URL = os.environ.get("BROKER_URL", f"http://{SPARK_IP}:8100").rstrip("/")
 BROKER_TOKEN = os.environ.get("BROKER_TOKEN", "")
-GUARD_URL = os.environ.get("GUARD_URL", f"http://{SPARK_IP}:8096").rstrip("/")
-GUARD_TOKEN = os.environ.get("GUARD_TOKEN", "")
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "5"))
 JOB_POLL_SECONDS = int(os.environ.get("JOB_POLL_SECONDS", "15"))
 CLAIMANT = os.environ.get("CLAIMANT", "hermes-media")
@@ -223,40 +225,6 @@ def set_task_state(task_id, state, topic=None):
         _post(f"{MEMORY_URL}/tasks", payload, MEMORY_TOKEN)
     except Exception as exc:
         log(f"set_task_state({task_id!r}, {state!r}) failed: {exc}")
-
-
-def log_guard_verdict(layer, severity_value, detail):
-    try:
-        _post(f"{MEMORY_URL}/turns", {
-            "task_id": "guard-log", "agent": "guard", "role": "system",
-            "raw": json.dumps({"node": "media", "layer": layer, "severity": severity_value, **detail}),
-        }, MEMORY_TOKEN)
-    except Exception as exc:
-        log(f"guard verdict logging failed: {exc}")
-
-
-def screen(text):
-    hits = hermes_injection_guard.scan_messages([{"role": "user", "content": text}])
-    severity = hermes_injection_guard.overall_severity(hits)
-    if severity == "block":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log(f"Layer 1 BLOCKED media prompt: categories={categories}")
-        log_guard_verdict("L1", "block", {"categories": categories})
-        return False
-    if severity == "flag":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log_guard_verdict("L1", "flag", {"categories": categories})
-
-    if GUARD_TOKEN:
-        try:
-            verdict = _post(f"{GUARD_URL}/classify", {"text": text}, GUARD_TOKEN, timeout=10)
-            if verdict.get("hit"):
-                log(f"Layer 2 BLOCKED media prompt: score={verdict['score']:.3f}")
-                log_guard_verdict("L2", "block", {"label": verdict["label"], "score": verdict["score"]})
-                return False
-        except Exception as exc:
-            log(f"Layer 2 unreachable, proceeding on Layer 1 alone: {exc}")
-    return True
 
 
 def synthesize_prompt(prompt, history):
@@ -397,13 +365,6 @@ def process_media_request():
         set_task_state(task_id, "error-no-content")
         return True
 
-    if not screen(prompt):
-        set_task_state(task_id, "blocked")
-        ack_claim(claim_id)
-        publish_result(task_id, memory_ref, False,
-                        "This image/video request was rejected by the fleet's screening layer.")
-        return True
-
     conv_id = hermes_conversation_common.fetch_conv_id(MEMORY_URL, MEMORY_TOKEN, task_id, memory_ref)
     history = hermes_conversation_common.fetch_history(
         MEMORY_URL, MEMORY_TOKEN, conv_id, limit=ANSWER_HISTORY_TURNS) if conv_id else []
@@ -514,8 +475,6 @@ def evaluate_and_maybe_regenerate(task_id, prompt, job_id, status):
 def main():
     if not BUZZ_TOKEN or not MEMORY_TOKEN or not BROKER_TOKEN:
         sys.exit("BUZZ_TOKEN, MEMORY_TOKEN, and BROKER_TOKEN are all required")
-    if not GUARD_TOKEN:
-        log("WARNING: GUARD_TOKEN not set — this agent's own Layer 2 screening pass is skipped")
     log(f"watching Buzz topic 'media', polling every {POLL_SECONDS}s, "
         f"bridging to broker job type 'render' at {BROKER_URL}")
     while True:

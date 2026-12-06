@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 1.7.0
+#
+# 1.7.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# "fleet_guard"/"fleet_guard_latency" are gone from ALL_SUITES (hermes-guard-eval.py, their only
+# writer, is archived to infra/hermes-guard-archive-12-2026/) and check_tier2_gate()'s
+# suite parameter no longer defaults to "fleet_guard" -- there is no longer a privileged default
+# Tier 2 suite now that it's gone, so every caller must name one explicitly (the one real caller,
+# hermes-benchmark-compare.py's --gate, already always did).
 #
 # 1.6.0 (2026-10-27) — S46, direct operator request: find_similar_known(), a deterministic "is
 # this new scout candidate confidently the same underlying model, at a compatible quantization,
@@ -144,8 +151,8 @@ METRIC_PREFERENCE = {
 # matches, no error, no row written, no suite run. Found while extending ALL_SUITES for the
 # shared schema (S39 Phase A), not assumed. hermes-benchmark-model.py validates against this
 # narrower constant instead; every fleet_*/juiceshop/webgoat/vulnhunter suite is written by its
-# own dedicated tool (hermes-bakeoff-typesafe.py, hermes-rag-eval.py, hermes-guard-eval.py, and
-# whichever future tool builds each §6 suite), never by this one.
+# own dedicated tool (hermes-bakeoff-typesafe.py, hermes-rag-eval.py, and whichever future tool
+# builds each §6 suite), never by this one.
 TIER0_SUITES = ["mmlu_pro", "gpqa_diamond", "ifeval", "bfcl", "swebench"]
 
 ALL_SUITES = [
@@ -165,18 +172,20 @@ ALL_SUITES = [
     "fleet_log_analyst", "fleet_vision_judge", "fleet_muse_contract",
     "fleet_digest_faithfulness", "fleet_dualcoder_precision",
     "fleet_coder_fix", "fleet_coder_build",
-    # Tier 2 — existing (fleet_guard, from hermes-guard-eval.py's --record-history) + S28 (planned)
-    "fleet_guard", "juiceshop", "webgoat", "vulnhunter",
+    # Tier 2 — S28 (planned); fleet_guard (hermes-guard-eval.py's --record-history) was the only
+    # existing Tier 2 suite until HermesGuard's removal (2026-12-06) took it and its own writer
+    # tool with it.
+    "juiceshop", "webgoat", "vulnhunter",
     # Tier 3 — secondary-only, only ever populated for the roles FLEET_BENCHMARK_DESIGN.md S3 lists
     # as speed-in-scope; none of these suites exist yet either.
-    "fleet_dispatch_latency", "fleet_guard_latency", "fleet_muse_latency",
+    "fleet_dispatch_latency", "fleet_muse_latency",
     "fleet_rag_latency",
 ]
 # swebench excluded from the default set — confirmed blocked on current fleet hardware (no x86_64
 # Docker emulation, infra/model-benchmark/README.md §4). Still selectable explicitly via --suites;
 # run_swebench() fails fast with the real reason rather than silently doing nothing. None of the
 # Tier 1-3 fleet_* suites are in DEFAULT_SUITES either -- each is written by its own tool
-# (hermes-bakeoff-typesafe.py, hermes-rag-eval.py, hermes-guard-eval.py), never by
+# (hermes-bakeoff-typesafe.py, hermes-rag-eval.py), never by
 # hermes-benchmark-model.py's own --suites dispatch, which only ever runs Tier 0.
 DEFAULT_SUITES = ["mmlu_pro", "gpqa_diamond", "ifeval", "bfcl"]
 
@@ -706,12 +715,13 @@ def most_recent_prior(history: list, model_id: str, before_date: str | None = No
     return matches[-1] if matches else None
 
 
-def check_tier2_gate(history: list, candidate_id: str, incumbent_id: str, suite: str = "fleet_guard") -> dict:
+def check_tier2_gate(history: list, candidate_id: str, incumbent_id: str, suite: str) -> dict:
     """S39 Phase B (FLEET_BENCHMARK_DESIGN.md S9 rule 4), after S39a's sign-off: Tier 2 (security)
     is a GATE, never a score averaged into Tier 1 -- "a candidate that clears Tier 1 but regresses
     Tier 2 does not get promoted on Tier 1's strength alone." This is that check, generic over any
-    Tier 2 suite (fleet_guard today; juiceshop/webgoat/vulnhunter once S28 lands use the same
-    function, not a copy).
+    Tier 2 suite (juiceshop/webgoat/vulnhunter once S28 lands all use the same function, not a
+    copy). No default: fleet_guard, the one Tier 2 suite that existed when this was written, is
+    gone with HermesGuard (2026-12-06) -- there is no longer a privileged default to fall back to.
 
     Compares each model's MOST RECENT recorded run for `suite` (most_recent_prior() with
     before_date="9999", same "latest run" idiom print_side_by_side() already uses) -- any

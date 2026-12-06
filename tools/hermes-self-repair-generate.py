@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 1.8.0
+# Version: 1.9.0
+#
+# 1.9.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# screen()/log_guard_verdict() and the GUARD_URL/GUARD_TOKEN config are gone; process_one() no
+# longer screens an incoming task's raw text before processing it, and the intake_screened_l2
+# flag plus the X-Hermes-Screening request header it drove in call_model() are gone with it (the
+# router no longer has a Layer 2 classifier on the other end to interpret that header anyway).
+# This file is slated for full archival in the still-pending Self-Repair Pipeline decommission
+# (separate phase) — this edit only keeps it import-safe in the meantime, since
+# hermes_injection_guard.py moves to infra/hermes-guard-archive-12-2026/ in this same change. See
+# that directory for where the removed code landed.
 #
 # 1.8.0 (2026-11-20) — direct operator request, "tackle it" (the stale-claim gap flagged but not
 # built in 1.7.0's own fix, below). Buzz's claim/ack has no lease, unlike the broker's own leased
@@ -162,7 +172,7 @@
 # splitting generation from application in the stepped plan.
 #
 # Config, all from the environment (injected by hermes-self-repair-generate-wrapper.sh):
-#   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN, GUARD_URL/GUARD_TOKEN — same as hermes-dualcoder.py
+#   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN — same as hermes-dualcoder.py
 #   ROUTER_URL                  default http://127.0.0.1:8080
 #   POLL_SECONDS                default 5
 #   MODEL_TIMEOUT_SECONDS       default 1500 — same reasoning as hermes-dualcoder.py: a heavy
@@ -209,7 +219,6 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hermes_injection_guard  # noqa: E402
 import hermes_self_repair_notice as notice  # noqa: E402
 import hermes_self_repair_outcomes as outcomes  # noqa: E402
 _nous_judge = importlib.import_module("hermes-nous-judge")  # noqa: E402 -- hyphenated filename,
@@ -222,8 +231,6 @@ BUZZ_URL = os.environ.get("BUZZ_URL", f"http://{SPARK_IP}:8101").rstrip("/")
 BUZZ_TOKEN = os.environ.get("BUZZ_TOKEN", "")
 MEMORY_URL = os.environ.get("MEMORY_URL", f"http://{SPARK_IP}:8102").rstrip("/")
 MEMORY_TOKEN = os.environ.get("MEMORY_TOKEN", "")
-GUARD_URL = os.environ.get("GUARD_URL", f"http://{SPARK_IP}:8096").rstrip("/")
-GUARD_TOKEN = os.environ.get("GUARD_TOKEN", "")
 ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080").rstrip("/")
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "5"))
 MODEL_TIMEOUT_SECONDS = int(os.environ.get("MODEL_TIMEOUT_SECONDS", "1500"))
@@ -361,48 +368,6 @@ def set_task_state(task_id, state):
         log(f"set_task_state({task_id!r}, {state!r}) failed: {exc}")
 
 
-def log_guard_verdict(layer, severity_value, detail):
-    try:
-        _post(f"{MEMORY_URL}/turns", {
-            "task_id": "guard-log", "agent": "guard", "role": "system",
-            "raw": json.dumps({"node": "selfrepair", "layer": layer, "severity": severity_value, **detail}),
-        }, MEMORY_TOKEN)
-    except Exception as exc:
-        log(f"guard verdict logging failed: {exc}")
-
-
-def screen(text):
-    """False if blocked. Otherwise "l2" when this agent's own Layer 2 pass ran and passed, or
-    "l1-only" when it was skipped or unreachable -- both truthy."""
-    hits = hermes_injection_guard.scan_messages([{"role": "user", "content": text}])
-    severity = hermes_injection_guard.overall_severity(hits)
-    if severity == "block":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log(f"Layer 1 BLOCKED selfrepair request: categories={categories}")
-        log_guard_verdict("L1", "block", {"categories": categories})
-        return False
-    if severity == "flag":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log_guard_verdict("L1", "flag", {"categories": categories})
-
-    if GUARD_TOKEN:
-        try:
-            verdict = _post(f"{GUARD_URL}/classify", {"text": text}, GUARD_TOKEN, timeout=10)
-            if verdict.get("hit"):
-                log(f"Layer 2 BLOCKED selfrepair request: score={verdict['score']:.3f}")
-                log_guard_verdict("L2", "block", {"label": verdict["label"], "score": verdict["score"]})
-                return False
-            return "l2"
-        except Exception as exc:
-            log(f"Layer 2 unreachable, proceeding on Layer 1 alone: {exc}")
-    return "l1-only"
-
-
-# True while the task being processed passed this agent's own intake Layer 2 screen (see 1.3.0).
-# One task at a time in this process, so a module-level flag set per claim is enough.
-intake_screened_l2 = False
-
-
 def log_round(task_id, phase, round_num, actor, content):
     try:
         _post(f"{MEMORY_URL}/turns", {
@@ -489,11 +454,9 @@ def call_model(role, system_prompt, user_content, max_tokens):
         ],
         "max_tokens": max_tokens,
     }
-    headers = {"X-Hermes-Screening": "analysis"} if intake_screened_l2 else None
     for attempt in range(MODEL_RETRIES + 1):
         try:
-            result = _post(f"{ROUTER_URL}/v1/chat/completions", body, timeout=MODEL_TIMEOUT_SECONDS,
-                           headers=headers)
+            result = _post(f"{ROUTER_URL}/v1/chat/completions", body, timeout=MODEL_TIMEOUT_SECONDS)
             break
         except urllib.error.HTTPError as exc:
             if exc.code not in TRANSIENT_HTTP_CODES or attempt == MODEL_RETRIES:
@@ -931,8 +894,6 @@ def publish_result(task_id, memory_ref, outcome, message):
 
 
 def process_one():
-    global intake_screened_l2
-    intake_screened_l2 = False
     claim = claim_next("selfrepair")
     if not claim:
         return False
@@ -953,15 +914,6 @@ def process_one():
         set_task_state(task_id, "error-no-content")
         return True
 
-    verdict = screen(raw_text)
-    if not verdict:
-        set_task_state(task_id, "blocked")
-        ack_claim(claim_id)
-        publish_result(task_id, memory_ref, "blocked",
-                        "This request was rejected by the fleet's screening layer.")
-        return True
-
-    intake_screened_l2 = verdict == "l2"
     ack_claim(claim_id)  # ack immediately -- this can run many minutes across many router calls,
                           # same reasoning hermes-dualcoder.py's own header gives
 
@@ -1037,8 +989,6 @@ def process_one():
 def main():
     if not BUZZ_TOKEN or not MEMORY_TOKEN:
         sys.exit("BUZZ_TOKEN and MEMORY_TOKEN are required")
-    if not GUARD_TOKEN:
-        log("WARNING: GUARD_TOKEN not set — this agent's own Layer 2 screening is skipped")
     if not Path(SELF_REPAIR_READ_TOOL).exists():
         sys.exit(f"SELF_REPAIR_READ_TOOL not found: {SELF_REPAIR_READ_TOOL}")
     log(f"watching Buzz topic 'selfrepair', polling every {POLL_SECONDS}s, "

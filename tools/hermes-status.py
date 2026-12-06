@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.4.3
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# screen()/log_guard_verdict() and the GUARD_URL/GUARD_TOKEN config are gone; process_one() no
+# longer screens request text before dispatching it. See infra/hermes-guard-archive-12-2026/ for
+# where the removed code landed.
 #
 # 1.4.3 (2026-11-04) — the model report's closing line said "super/coder wake on demand". super has
 # been always-resident (Restart=always, no idle-sleep timer) since Stage 12; the on-demand roles
@@ -125,8 +130,7 @@
 # cross-context work.
 #
 # Config, all from the environment (injected by hermes-status-wrapper.sh):
-#   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN, GUARD_URL/GUARD_TOKEN — same as every other
-#   specialist
+#   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN — same as every other specialist
 #   POLL_SECONDS     default 5
 #   CLAIMANT         default "hermes-status"
 
@@ -142,7 +146,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hermes_injection_guard  # noqa: E402
 import importlib
 
 _fleet_health = importlib.import_module("hermes-fleet-health")
@@ -164,8 +167,6 @@ BUZZ_URL = os.environ.get("BUZZ_URL", f"http://{SPARK_IP}:8101").rstrip("/")
 BUZZ_TOKEN = os.environ.get("BUZZ_TOKEN", "")
 MEMORY_URL = os.environ.get("MEMORY_URL", f"http://{SPARK_IP}:8102").rstrip("/")
 MEMORY_TOKEN = os.environ.get("MEMORY_TOKEN", "")
-GUARD_URL = os.environ.get("GUARD_URL", f"http://{SPARK_IP}:8096").rstrip("/")
-GUARD_TOKEN = os.environ.get("GUARD_TOKEN", "")
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "5"))
 CLAIMANT = os.environ.get("CLAIMANT", "hermes-status")
 
@@ -303,40 +304,6 @@ def set_task_state(task_id, state, topic=None):
         _post(f"{MEMORY_URL}/tasks", payload, MEMORY_TOKEN)
     except Exception as exc:
         log(f"set_task_state({task_id!r}, {state!r}) failed: {exc}")
-
-
-def log_guard_verdict(layer, severity_value, detail):
-    try:
-        _post(f"{MEMORY_URL}/turns", {
-            "task_id": "guard-log", "agent": "guard", "role": "system",
-            "raw": json.dumps({"node": "status", "layer": layer, "severity": severity_value, **detail}),
-        }, MEMORY_TOKEN)
-    except Exception as exc:
-        log(f"guard verdict logging failed: {exc}")
-
-
-def screen(text):
-    hits = hermes_injection_guard.scan_messages([{"role": "user", "content": text}])
-    severity = hermes_injection_guard.overall_severity(hits)
-    if severity == "block":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log(f"Layer 1 BLOCKED status request: categories={categories}")
-        log_guard_verdict("L1", "block", {"categories": categories})
-        return False
-    if severity == "flag":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log_guard_verdict("L1", "flag", {"categories": categories})
-
-    if GUARD_TOKEN:
-        try:
-            verdict = _post(f"{GUARD_URL}/classify", {"text": text}, GUARD_TOKEN, timeout=10)
-            if verdict.get("hit"):
-                log(f"Layer 2 BLOCKED status request: score={verdict['score']:.3f}")
-                log_guard_verdict("L2", "block", {"label": verdict["label"], "score": verdict["score"]})
-                return False
-        except Exception as exc:
-            log(f"Layer 2 unreachable, proceeding on Layer 1 alone: {exc}")
-    return True
 
 
 def parse_source(text):
@@ -491,13 +458,6 @@ def process_one():
         set_task_state(task_id, "error-no-content")
         return True
 
-    if not screen(request_text):
-        set_task_state(task_id, "blocked")
-        ack_claim(claim_id)
-        publish_result(task_id, memory_ref, False,
-                        "This request was rejected by the fleet's screening layer.")
-        return True
-
     source, arg = parse_source(request_text)
     ack_claim(claim_id)  # ack once screened and understood — some of these checks (Generac's
                           # headless-browser login) can legitimately take up to 90s
@@ -541,8 +501,6 @@ def process_one():
 def main():
     if not BUZZ_TOKEN or not MEMORY_TOKEN:
         sys.exit("BUZZ_TOKEN and MEMORY_TOKEN are required")
-    if not GUARD_TOKEN:
-        log("WARNING: GUARD_TOKEN not set — this agent's own Layer 2 screening is skipped")
     log(f"watching Buzz topic 'status', polling every {POLL_SECONDS}s, "
         f"sources={sorted(STATUS_SOURCES) + ['fleethealth', 'canary', 'modelreport', 'botnet-intel']}")
     while True:

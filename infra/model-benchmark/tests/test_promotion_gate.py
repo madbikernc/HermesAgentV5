@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# check_tier2_gate()'s suite parameter no longer defaults to "fleet_guard" (that suite, and its
+# only writer hermes-guard-eval.py, are gone with HermesGuard), so every fixture/call in this file
+# that relied on the default now passes suite="juiceshop" explicitly, and the synthetic fixture
+# data uses "juiceshop" instead of the retired "fleet_guard" as its example suite name.
 #
 # Offline checks for S39 Phase B's formal Tier 2 promotion gate (FLEET_BENCHMARK_DESIGN.md S9
 # rule 4, after S39a's sign-off 2026-10-22): hermes_benchmark_common.check_tier2_gate() and
@@ -9,7 +15,7 @@
 # What it covers is specifically the logic that would otherwise only fail in production:
 #   * pass/fail/no-data verdicts, including the "no tolerance band" rule (any regression at all
 #     fails, even a tiny one) and that missing data is its own verdict, never a silent pass
-#   * check_tier2_gate() is generic over suite name, not hardcoded to fleet_guard
+#   * check_tier2_gate() is generic over suite name, not hardcoded to any one suite
 #   * print_gate()'s exit codes (0/1/2), since a promotion script would branch on those directly
 #   * --gate without --against is a clear CLI error, not a crash
 #
@@ -64,23 +70,23 @@ def main():
     print("\n[check_tier2_gate(): pass/fail/no-data, no tolerance band]")
     with tempfile.TemporaryDirectory() as tmp:
         hist = seed(bc, tmp, [
-            entry("incumbent", "fleet_guard", 0.900, "2026-10-01T00:00:00+00:00"),
-            entry("candidate-better", "fleet_guard", 0.950, "2026-10-02T00:00:00+00:00"),
-            entry("candidate-equal", "fleet_guard", 0.900, "2026-10-02T00:00:00+00:00"),
-            entry("candidate-worse", "fleet_guard", 0.899, "2026-10-02T00:00:00+00:00"),
+            entry("incumbent", "juiceshop", 0.900, "2026-10-01T00:00:00+00:00"),
+            entry("candidate-better", "juiceshop", 0.950, "2026-10-02T00:00:00+00:00"),
+            entry("candidate-equal", "juiceshop", 0.900, "2026-10-02T00:00:00+00:00"),
+            entry("candidate-worse", "juiceshop", 0.899, "2026-10-02T00:00:00+00:00"),
         ])
         check("strictly better than incumbent passes",
-              bc.check_tier2_gate(hist, "candidate-better", "incumbent")["verdict"] == "pass")
+              bc.check_tier2_gate(hist, "candidate-better", "incumbent", "juiceshop")["verdict"] == "pass")
         check("exactly equal to incumbent passes (>=, not >)",
-              bc.check_tier2_gate(hist, "candidate-equal", "incumbent")["verdict"] == "pass")
+              bc.check_tier2_gate(hist, "candidate-equal", "incumbent", "juiceshop")["verdict"] == "pass")
         check("even a tiny regression (0.001) fails -- no tolerance band",
-              bc.check_tier2_gate(hist, "candidate-worse", "incumbent")["verdict"] == "fail")
+              bc.check_tier2_gate(hist, "candidate-worse", "incumbent", "juiceshop")["verdict"] == "fail")
         check("a candidate with no recorded run at all is 'no-data', never a silent pass",
-              bc.check_tier2_gate(hist, "never-measured", "incumbent")["verdict"] == "no-data")
+              bc.check_tier2_gate(hist, "never-measured", "incumbent", "juiceshop")["verdict"] == "no-data")
         check("an incumbent with no recorded run is also 'no-data'",
-              bc.check_tier2_gate(hist, "candidate-better", "never-measured")["verdict"] == "no-data")
+              bc.check_tier2_gate(hist, "candidate-better", "never-measured", "juiceshop")["verdict"] == "no-data")
 
-        result = bc.check_tier2_gate(hist, "candidate-worse", "incumbent")
+        result = bc.check_tier2_gate(hist, "candidate-worse", "incumbent", "juiceshop")
         check("the result carries both real values for a human to read, not just the verdict",
               result["candidate_value"] == 0.899 and result["incumbent_value"] == 0.900, str(result))
 
@@ -90,26 +96,26 @@ def main():
             entry("incumbent", "vulnhunter", 0.70, "2026-10-01T00:00:00+00:00"),
             entry("candidate", "vulnhunter", 0.60, "2026-10-02T00:00:00+00:00"),
         ])
-        check("a non-fleet_guard Tier 2 suite (e.g. S28's vulnhunter) works the same way",
+        check("a different Tier 2 suite (e.g. S28's vulnhunter) works the same way",
               bc.check_tier2_gate(hist, "candidate", "incumbent", suite="vulnhunter")["verdict"] == "fail")
 
     print("\n[hermes-benchmark-compare.py: --gate exit codes]")
     cmp_mod = load("hermes_benchmark_compare_test", "hermes-benchmark-compare.py")
     with tempfile.TemporaryDirectory() as tmp:
         hist = seed(cmp_mod.bc, tmp, [
-            entry("incumbent", "fleet_guard", 0.900, "2026-10-01T00:00:00+00:00"),
-            entry("candidate-better", "fleet_guard", 0.950, "2026-10-02T00:00:00+00:00"),
-            entry("candidate-worse", "fleet_guard", 0.800, "2026-10-02T00:00:00+00:00"),
+            entry("incumbent", "juiceshop", 0.900, "2026-10-01T00:00:00+00:00"),
+            entry("candidate-better", "juiceshop", 0.950, "2026-10-02T00:00:00+00:00"),
+            entry("candidate-worse", "juiceshop", 0.800, "2026-10-02T00:00:00+00:00"),
         ])
         check("print_gate() exits 0 on pass",
-              cmp_mod.print_gate(hist, "candidate-better", "incumbent", "fleet_guard") == 0)
+              cmp_mod.print_gate(hist, "candidate-better", "incumbent", "juiceshop") == 0)
         check("print_gate() exits 1 on fail",
-              cmp_mod.print_gate(hist, "candidate-worse", "incumbent", "fleet_guard") == 1)
+              cmp_mod.print_gate(hist, "candidate-worse", "incumbent", "juiceshop") == 1)
         check("print_gate() exits 2 on no-data",
-              cmp_mod.print_gate(hist, "never-measured", "incumbent", "fleet_guard") == 2)
+              cmp_mod.print_gate(hist, "never-measured", "incumbent", "juiceshop") == 2)
 
     print("\n[hermes-benchmark-compare.py: --gate requires --against]")
-    sys.argv = ["hermes-benchmark-compare.py", "--model-id", "x", "--gate", "fleet_guard"]
+    sys.argv = ["hermes-benchmark-compare.py", "--model-id", "x", "--gate", "juiceshop"]
     try:
         cmp_mod.main()
         check("--gate without --against is a CLI error, not a silent no-op", False,

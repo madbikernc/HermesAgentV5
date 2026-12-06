@@ -1,5 +1,23 @@
 #!/usr/bin/env bash
-# Version: 3.3.0
+# Version: 3.4.0
+#
+# 3.4.0 (2026-12-06) — HermesGuard decommissioned fleet-wide: removed hermes-guard.service from
+# SPARK_SERVICES and its stale SERVICE_PATHS entry (tools/hermes-guard.py infra/hermes-guard/, both
+# now archived to infra/hermes-guard-archive-12-2026/). Found and fixed here, not just cosmetic:
+# hermes-router.service/-dispatch.service/-media.service's own SERVICE_PATHS entries each still
+# listed tools/hermes_injection_guard.py as a watched dependency even though none of the three
+# import it anymore -- left as-is, the automated --since/--to repo-sync restart path
+# (hermes-repo-sync.sh's autopull, every 5 minutes) would have treated this commit's own move of
+# that file as "touched" and restarted all three once, harmlessly, but every mapping would then
+# sit permanently stale (the path never exists at that location again, so it can never correctly
+# signal a real future dependency change). Not done here, deliberately: hermes-guard.service's own
+# live systemd unit on dgx-spark is untouched by this change -- removing it from this script does
+# not stop, disable, or uninstall it. The live teardown must happen on its own, sequenced BEFORE
+# this commit is pulled onto dgx-spark (matching how infra/hermes-scheduled-jobs-archive-12-2026/
+# DECOMMISSION_INDEX.md's own 4 jobs were handled), not after -- pulling first would leave
+# hermes-guard.service's unit file pointing at a tools/hermes-guard.py that has already moved,
+# and the very next automated restart (this script, repo-sync-triggered) would then fail to start
+# it outright, a real failure rather than the old router's merely-noisy fail-open alert.
 #
 # 3.3.0 (2026-11-16) — real bug fix, not comment-only: `muse` was demoted resident -> on-demand
 # the same day (`infra/hermes-muse/README.md` 1.2.0), and this script was still restarting it
@@ -100,7 +118,7 @@
 #     own autopull moves HEAD -- each node restarts itself, never a peer.
 #
 # Scope: the standing daemons the fleet actually depends on — Matrix, both nodes' resident model
-# backends, the broker/wake-worker, Buzz, hermes-memory, hermes-guard, both nodes' routers,
+# backends, the broker/wake-worker, Buzz, hermes-memory, both nodes' routers,
 # hermes-dispatch, hermes-presenter, hermes-media — plus HomeD13's render workers.
 # Deliberately does NOT touch the periodic timers (RAG ingest, news digest, usage/pfsense reports,
 # backups, canary/game-server monitors, etc.) — those are one-shot jobs, not services a restart
@@ -171,11 +189,10 @@ declare -A SERVICE_PATHS=(
   [hermes-model-wake-worker.service]="tools/hermes-model-wake-worker.py infra/hermes-router/"
   [hermes-buzz.service]="tools/hermes-buzz.py tools/hermes-buzz-wrapper.sh infra/hermes-buzz/"
   [hermes-memory.service]="tools/hermes-memory.py infra/hermes-memory/"
-  [hermes-guard.service]="tools/hermes-guard.py infra/hermes-guard/"
-  [hermes-router.service]="tools/hermes-router.py tools/hermes-router-wrapper.sh tools/hermes_alert_common.py tools/hermes_egress_guard.py tools/hermes_injection_guard.py tools/hermes_usage_log.py infra/hermes-router/"
-  [hermes-dispatch.service]="tools/hermes-dispatch.py tools/hermes_injection_guard.py tools/hermes_conversation_common.py infra/hermes-dispatch/"
+  [hermes-router.service]="tools/hermes-router.py tools/hermes-router-wrapper.sh tools/hermes_alert_common.py tools/hermes_egress_guard.py tools/hermes_usage_log.py infra/hermes-router/"
+  [hermes-dispatch.service]="tools/hermes-dispatch.py tools/hermes_conversation_common.py infra/hermes-dispatch/"
   [hermes-presenter.service]="tools/hermes-presenter.py tools/hermes_conversation_common.py infra/hermes-presenter/"
-  [hermes-media.service]="tools/hermes-media.py tools/hermes_injection_guard.py tools/hermes_conversation_common.py infra/hermes-media/"
+  [hermes-media.service]="tools/hermes-media.py tools/hermes_conversation_common.py infra/hermes-media/"
   [llama-omni.service]="infra/hermes-omni/"
   [llama-muse.service]="infra/hermes-muse/"
 )
@@ -210,9 +227,11 @@ service_touched() {
 # Spark services, in the order they actually depend on each other: Matrix first (presenter/broker
 # post to it) -> dispatch's own resident backend -> the broker (needs the LUKS-container mount) ->
 # the wake worker (needs the broker) -> Buzz and hermes-memory (everything downstream needs both
-# up) -> guard -> spark's own router (proxies to every model backend) -> hermes-dispatch (needs
-# Buzz/memory/guard/router) -> hermes-presenter (needs Buzz/memory/dispatch/Matrix). `super` and
-# `coder` are restarted only if already active, handled separately below.
+# up) -> spark's own router (proxies to every model backend) -> hermes-dispatch (needs
+# Buzz/memory/router) -> hermes-presenter (needs Buzz/memory/dispatch/Matrix). `super` and
+# `coder` are restarted only if already active, handled separately below. hermes-guard.service is
+# no longer listed here -- HermesGuard was decommissioned fleet-wide 2026-12-06, see
+# infra/hermes-guard-archive-12-2026/DECOMMISSION_INDEX.md.
 SPARK_SERVICES=(
   continuwuity.service
   llama-dispatch.service
@@ -220,14 +239,13 @@ SPARK_SERVICES=(
   hermes-model-wake-worker.service
   hermes-buzz.service
   hermes-memory.service
-  hermes-guard.service
   hermes-router.service
   hermes-dispatch.service
   hermes-presenter.service
 )
 
 # spark-2 services, same dependency-order logic: omni (vision/audio, always resident) -> spark-2's
-# own router -> hermes-media (S10, needs Watch's Buzz/memory/broker/guard). Restarted over SSH via
+# own router -> hermes-media (S10, needs Watch's Buzz/memory/broker). Restarted over SSH via
 # the plain `spark2` alias (pmoney, S1's node-to-node key) — every one of these runs as
 # User=pmoney (confirmed live), so no sudo/elevated grant is needed at all. `muse` was
 # always-resident when this list was last written (3.2.1) but was demoted to on-demand

@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.5.0
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-06) — coverage for 2.1.0: HermesGuard decommissioned fleet-wide. Removed the
+# "a screen-rejected document never reaches chunks/vec_chunks" block -- it monkeypatched
+# `acq.hermes_injection_guard.overall_severity`, an attribute that no longer exists now that the
+# import is gone, and the rejection behavior it tested no longer exists either. No replacement:
+# acquire_one() has no content-screening step left to cover.
 #
 # 1.5.0 (2026-12-06) — coverage for 2.0.0: egress guard decommissioned fleet-wide. The
 # check_destination() stub is gone (the calls it stubbed no longer exist); every
@@ -47,9 +53,9 @@
 # of _migrate_discovery_acquisition_columns() against actual pre-existing data), the two free
 # URL-resolution regexes, content-type-sniffed dispatch (PDF vs HTML) independent of a
 # candidate's own `type`, the unconditional book/podcast "about-page" annotation, Tavily-budget
-# throttling (never counted as a failed attempt), attempt-cap exhaustion, a screen-rejected
-# document never reaching chunks/vec_chunks, idempotent re-acquisition after a simulated
-# mid-run crash, and that --dry-run writes nothing to the database.
+# throttling (never counted as a failed attempt), attempt-cap exhaustion, idempotent
+# re-acquisition after a simulated mid-run crash, and that --dry-run writes nothing to the
+# database.
 import importlib.util
 import sqlite3
 import sys
@@ -344,27 +350,6 @@ def main():
     remaining_after = acq.select_for_acquisition(conn3, 10)
     check("after MAX_ACQUIRE_ATTEMPTS failures, the candidate is no longer selected",
           not any(c["id"] == bad_cid for c in remaining_after), remaining_after)
-
-    print("\n[a screen-rejected document never reaches chunks/vec_chunks]")
-    conn4 = make_conn()
-    reject_cid = insert_candidate(conn4, title="Rejected Doc", source_citation="https://example.com/r")
-    acq.fetch_public_url = lambda *a, **kw: acq.FetchResult(
-        "https://example.com/r", 200, "text/html", b"<p>benign text</p>")
-    real_overall_severity = acq.hermes_injection_guard.overall_severity
-    acq.hermes_injection_guard.overall_severity = lambda hits: "block"
-    try:
-        cand = acq.select_for_acquisition(conn4, 10)[0]
-        outcome = acq.acquire_one(conn4, cand, "", "", [0], PERIOD, True, False)
-        check("outcome is 'failed' when the content screen rejects", outcome == "failed", outcome)
-        n_chunks = conn4.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-        check("zero chunks rows written on a screen rejection", n_chunks == 0, n_chunks)
-        attempts = conn4.execute(
-            "SELECT acquire_attempts, acquire_error FROM discovery_candidates WHERE id=?",
-            (reject_cid,)).fetchone()
-        check("acquire_attempts incremented and acquire_error set",
-              attempts[0] == 1 and "screen" in (attempts[1] or ""), attempts)
-    finally:
-        acq.hermes_injection_guard.overall_severity = real_overall_severity
 
     print("\n[idempotent re-acquire after a simulated mid-run crash]")
     conn5 = make_conn()

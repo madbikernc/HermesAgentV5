@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-06) — coverage for hermes-latency-eval.py 1.2.0: HermesGuard decommissioned
+# fleet-wide. Dropped the ("guard", "fleet_guard_latency") case from main()'s end-to-end
+# per-role suite-key loop -- "guard" is no longer a valid --role choice and fleet_guard_latency
+# no longer exists in ALL_SUITES.
 #
 # Offline checks for S39 Phase D's Tier 3 interactive-latency harness (FLEET_BENCHMARK_DESIGN.md
 # S6.6, after S39a's sign-off 2026-10-22). "Offline" here means no external network and no real
@@ -217,7 +222,6 @@ def main():
     try:
         endpoint4 = f"http://127.0.0.1:{port4}/v1"
         for role, expected_key in [("dispatch", "fleet_dispatch_latency"),
-                                    ("guard", "fleet_guard_latency"),
                                     ("muse", "fleet_muse_latency"),
                                     ("rag_synthesis", "fleet_rag_latency_synthesis")]:
             with tempfile.TemporaryDirectory() as tmp:

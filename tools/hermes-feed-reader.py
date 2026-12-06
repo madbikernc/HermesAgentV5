@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide. This
+# file only ever used Layer 1 (decision 2 below, now historical) — the hermes_injection_guard.scan()
+# call, the guard_hits/categories tagging threaded through ingest_entry()/process_feed()/main(), and
+# the "[layer1: ...]" citation suffix are all gone. Entries are no longer scanned or tagged at all;
+# rag.sanitize_llm_input() (a separate, pre-existing utility, not part of HermesGuard) still runs on
+# every entry's text. See infra/hermes-guard-archive-12-2026/ for where the removed code landed.
 #
 # hermes-feed-reader — S26. Pulls the public AI/security RSS and Atom feeds listed in
 # infra/hermes-feed-reader/feeds.yaml and ingests each new entry into the existing RAG store, so
@@ -32,17 +39,16 @@
 #    schema is the structural backstop. Per-feed run bookkeeping still goes to discovery_state via
 #    rag.get_state/set_state, for observability rather than for correctness.
 #
-# 2. A LAYER-1 INJECTION SCAN RUNS AT INGEST, AND TAGS RATHER THAN DROPS.
-#    §5.1 orders S22 (fixing the Layer-2 screener, which the Clef bake-off measured missing 14 of
-#    18 injections) before S26. S26 was built first, on direct instruction, so this is the
-#    mitigation that is actually available: every entry is scanned with
-#    hermes_injection_guard.scan() — a pure local regex pass, no network, no model — and any hit is
-#    recorded in the chunk's own citation as "[layer1: <categories>]".
-#    It deliberately does NOT drop the entry. Half of these feeds are security publications whose
-#    legitimate articles quote attack strings verbatim; Krebs writing about a prompt-injection
-#    campaign would be exactly the article worth surfacing, and dropping it would be the wrong
-#    failure. Tagging makes the content legible to whatever reads it later without pretending this
-#    file can adjudicate it. The run summary counts the hits.
+# 2. (historical — removed 2026-12-06, see the 1.1.0 changelog entry above) A LAYER-1 INJECTION
+#    SCAN RAN AT INGEST, AND TAGGED RATHER THAN DROPPED. §5.1 orders S22 (fixing the Layer-2
+#    screener, which the Clef bake-off measured missing 14 of 18 injections) before S26. S26 was
+#    built first, on direct instruction, so this was the mitigation that was actually available:
+#    every entry was scanned with hermes_injection_guard.scan() — a pure local regex pass, no
+#    network, no model — and any hit was recorded in the chunk's own citation as
+#    "[layer1: <categories>]". It deliberately did not drop the entry — half of these feeds are
+#    security publications whose legitimate articles quote attack strings verbatim; Krebs writing
+#    about a prompt-injection campaign would be exactly the article worth surfacing, and dropping
+#    it would have been the wrong failure.
 #
 # 3. CONFIDENCE AND SOURCE TAGS LIVE IN corpus/source_path/citation, BECAUSE THE SCHEMA HAS NO
 #    TAG COLUMNS. S26b says to tag entries `source=feed-reader`, the feed's category, and
@@ -103,7 +109,6 @@ REPO_DIR = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 
 import hermes_rag_common as rag  # noqa: E402
-import hermes_injection_guard as guard  # noqa: E402
 
 CORPUS = "feeds"
 CONFIDENCE = "high"
@@ -285,7 +290,7 @@ def already_ingested(conn, source_path):
     return row is not None
 
 
-def build_citation(feed, entry, guard_hits):
+def build_citation(feed, entry):
     bits = [f"{feed['name']} ({feed['category']}, confidence={CONFIDENCE})"]
     if entry.get("title"):
         bits.append(entry["title"][:200])
@@ -293,33 +298,28 @@ def build_citation(feed, entry, guard_hits):
         bits.append(entry["published"][:10])
     if entry.get("link"):
         bits.append(entry["link"])
-    if guard_hits:
-        bits.append(f"[layer1: {','.join(sorted(guard_hits))}]")
     return " — ".join(bits)
 
 
 def ingest_entry(conn, feed, entry, dry_run):
-    """Returns (chunks_written, guard_categories). Entry text is sanitized before anything else
-    touches it, then scanned; see header decision 2 for why a hit tags rather than drops."""
+    """Returns chunks_written. Entry text is sanitized before anything else touches it."""
     source_path = f"{feed['category']}/{feed['slug']}/{entry_key(entry)}"
     if already_ingested(conn, source_path):
-        return 0, set()
+        return 0
 
     raw_text = "\n\n".join(p for p in (entry.get("title"), entry.get("summary")) if p)
     text = rag.sanitize_llm_input(raw_text, max_len=20000)
     if not text.strip():
-        return 0, set()
+        return 0
 
-    hits = guard.scan(text)
-    categories = set(hits)
-    citation = build_citation(feed, entry, categories)
+    citation = build_citation(feed, entry)
     section = (entry.get("title") or feed["name"])[:200]
 
     # group_blocks() is a generator; materialized because the count is needed twice (the dry-run
     # return and the write loop) and consuming it once would silently yield nothing the second time.
     blocks = list(rag.group_blocks(text.split("\n\n"), MAX_CHUNK_CHARS, sep="\n\n"))
     if dry_run:
-        return len(blocks), categories
+        return len(blocks)
 
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     for idx, block in enumerate(blocks):
@@ -340,43 +340,41 @@ def ingest_entry(conn, feed, entry, dry_run):
         (CORPUS, source_path, rag.content_hash(text), now),
     )
     conn.commit()
-    return len(blocks), categories
+    return len(blocks)
 
 
 def process_feed(conn, feed, budget, dry_run):
-    """One feed. Never raises: returns (chunks, entries_seen, new_entries, guard_cats, error)."""
+    """One feed. Never raises: returns (chunks, entries_seen, new_entries, error)."""
     try:
         body = fetch(feed["url"])
     except (urllib.error.URLError, urllib.error.HTTPError, OSError) as exc:
-        return 0, 0, 0, set(), f"fetch failed: {type(exc).__name__}: {exc}"
+        return 0, 0, 0, f"fetch failed: {type(exc).__name__}: {exc}"
     try:
         entries = parse_feed(body)
     except ET.ParseError as exc:
-        return 0, 0, 0, set(), f"not parseable as RSS or Atom: {exc}"
+        return 0, 0, 0, f"not parseable as RSS or Atom: {exc}"
     if not entries:
-        return 0, 0, 0, set(), "no entries found (feed shape changed?)"
+        return 0, 0, 0, "no entries found (feed shape changed?)"
 
     # Newest first so a throttled run takes the most recent, not whatever the feed lists first.
     entries.sort(key=lambda e: e.get("published") or "", reverse=True)
     considered = entries[:MAX_ENTRIES_PER_FEED]
 
     chunks = new_entries = 0
-    all_cats = set()
     for entry in considered:
         if chunks >= budget:
             break
         try:
-            written, cats = ingest_entry(conn, feed, entry, dry_run)
+            written = ingest_entry(conn, feed, entry, dry_run)
         except RuntimeError as exc:          # rag.embed() raises this when the embedder is down
-            return chunks, len(entries), new_entries, all_cats, f"embedder unavailable: {exc}"
+            return chunks, len(entries), new_entries, f"embedder unavailable: {exc}"
         except Exception as exc:            # one malformed entry must not lose the rest of the feed
             log(f"  {feed['slug']}: entry skipped ({type(exc).__name__}: {exc})")
             continue
         if written:
             new_entries += 1
             chunks += written
-            all_cats |= cats
-    return chunks, len(entries), new_entries, all_cats, None
+    return chunks, len(entries), new_entries, None
 
 
 # ── failure reporting ─────────────────────────────────────────────────────
@@ -444,7 +442,7 @@ def main():
 
     conn = rag.connect(readonly=False)
     budget = MAX_CHUNKS_PER_RUN
-    failures, summary, skipped, guard_total = [], [], [], {}
+    failures, summary, skipped = [], [], []
     total_chunks = total_new = 0
 
     # Rotate where the pass starts, so a run that hits the global ceiling does not starve the same
@@ -468,12 +466,10 @@ def main():
                 f"(MAX_CHUNKS_PER_RUN={MAX_CHUNKS_PER_RUN}); it leads the next run")
             skipped.append(feed["slug"])
             continue
-        chunks, seen, new, cats, error = process_feed(conn, feed, budget, args.dry_run)
+        chunks, seen, new, error = process_feed(conn, feed, budget, args.dry_run)
         budget -= chunks
         total_chunks += chunks
         total_new += new
-        for c in cats:
-            guard_total[c] = guard_total.get(c, 0) + 1
         if error:
             failures.append((feed["name"], error))
             summary.append(f"{feed['slug']}: FAILED — {error}")
@@ -481,8 +477,7 @@ def main():
             continue
         throttled = " (throttled)" if seen > MAX_ENTRIES_PER_FEED else ""
         summary.append(f"{feed['slug']}: {new} new of {seen} listed{throttled}, {chunks} chunk(s)")
-        log(f"{feed['slug']}: {new} new of {seen} listed{throttled}, {chunks} chunk(s)"
-            + (f", layer1 hits: {','.join(sorted(cats))}" if cats else ""))
+        log(f"{feed['slug']}: {new} new of {seen} listed{throttled}, {chunks} chunk(s)")
         if not args.dry_run:
             rag.set_state(conn, f"feedreader:{feed['slug']}:last_run",
                           datetime.datetime.now(datetime.timezone.utc).isoformat())
@@ -502,9 +497,6 @@ def main():
         f"{total_chunks} chunk(s) across {len(feeds)} feed(s); "
         f"{len(failures)} failure(s), {len(skipped)} skipped for budget; "
         f"budget left {max(budget, 0)}")
-    if guard_total:
-        log("layer-1 scan hits (tagged in the citation, not dropped — see header decision 2): "
-            + ", ".join(f"{k}={v}" for k, v in sorted(guard_total.items())))
     if failures and not args.dry_run:
         send_failure_email(failures, summary)
     return 0

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# screen()/log_guard_verdict() and the GUARD_URL/GUARD_TOKEN config are gone; process_new_claim()
+# no longer screens request text before dispatching it. See infra/hermes-guard-archive-12-2026/
+# for where the removed code landed.
 #
 # hermes-probe — chat access to tools/hermes-node-probe.py's real network node investigation
 # (hostnames, MAC/vendor, OS fingerprint, full port/service scan via nmap). Owns the new Buzz
@@ -38,8 +43,7 @@
 # restart rare in practice, and re-running the probe costs nothing but time.
 #
 # Config, all from the environment (injected by hermes-probe-wrapper.sh):
-#   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN, GUARD_URL/GUARD_TOKEN — same as every other
-#   specialist
+#   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN — same as every other specialist
 #   POLL_SECONDS          default 5
 #   PROBE_TIMEOUT_SECONDS  default 2100 (35 min) — outer safety net above hermes-node-probe.py's
 #                        own internal 1800s (30 min) nmap budget; a probe still running past this
@@ -62,7 +66,6 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hermes_injection_guard  # noqa: E402
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 PY = "/usr/bin/python3"
@@ -72,8 +75,6 @@ BUZZ_URL = os.environ.get("BUZZ_URL", f"http://{SPARK_IP}:8101").rstrip("/")
 BUZZ_TOKEN = os.environ.get("BUZZ_TOKEN", "")
 MEMORY_URL = os.environ.get("MEMORY_URL", f"http://{SPARK_IP}:8102").rstrip("/")
 MEMORY_TOKEN = os.environ.get("MEMORY_TOKEN", "")
-GUARD_URL = os.environ.get("GUARD_URL", f"http://{SPARK_IP}:8096").rstrip("/")
-GUARD_TOKEN = os.environ.get("GUARD_TOKEN", "")
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "5"))
 PROBE_TIMEOUT_SECONDS = int(os.environ.get("PROBE_TIMEOUT_SECONDS", "2100"))
 MAX_CONCURRENT_PROBES = int(os.environ.get("MAX_CONCURRENT_PROBES", "1"))
@@ -141,40 +142,6 @@ def set_task_state(task_id, state, topic=None):
         log(f"set_task_state({task_id!r}, {state!r}) failed: {exc}")
 
 
-def log_guard_verdict(layer, severity_value, detail):
-    try:
-        _post(f"{MEMORY_URL}/turns", {
-            "task_id": "guard-log", "agent": "guard", "role": "system",
-            "raw": json.dumps({"node": "probe", "layer": layer, "severity": severity_value, **detail}),
-        }, MEMORY_TOKEN)
-    except Exception as exc:
-        log(f"guard verdict logging failed: {exc}")
-
-
-def screen(text):
-    hits = hermes_injection_guard.scan_messages([{"role": "user", "content": text}])
-    severity = hermes_injection_guard.overall_severity(hits)
-    if severity == "block":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log(f"Layer 1 BLOCKED probe request: categories={categories}")
-        log_guard_verdict("L1", "block", {"categories": categories})
-        return False
-    if severity == "flag":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log_guard_verdict("L1", "flag", {"categories": categories})
-
-    if GUARD_TOKEN:
-        try:
-            verdict = _post(f"{GUARD_URL}/classify", {"text": text}, GUARD_TOKEN, timeout=10)
-            if verdict.get("hit"):
-                log(f"Layer 2 BLOCKED probe request: score={verdict['score']:.3f}")
-                log_guard_verdict("L2", "block", {"label": verdict["label"], "score": verdict["score"]})
-                return False
-        except Exception as exc:
-            log(f"Layer 2 unreachable, proceeding on Layer 1 alone: {exc}")
-    return True
-
-
 def publish_result(task_id, memory_ref, ok, message):
     turn = _post(f"{MEMORY_URL}/turns", {
         "task_id": task_id, "agent": "probe", "role": "assistant",
@@ -233,13 +200,6 @@ def process_new_claim(in_flight):
         log(f"claim {claim_id}: task {task_id!r} has no raw text — acking and dropping")
         ack_claim(claim_id)
         set_task_state(task_id, "error-no-content")
-        return True
-
-    if not screen(request_text):
-        set_task_state(task_id, "blocked")
-        ack_claim(claim_id)
-        publish_result(task_id, memory_ref, False,
-                        "This request was rejected by the fleet's screening layer.")
         return True
 
     m = IP_RE.search(request_text)
@@ -331,8 +291,6 @@ def _cleanup(job):
 def main():
     if not BUZZ_TOKEN or not MEMORY_TOKEN:
         sys.exit("BUZZ_TOKEN and MEMORY_TOKEN are required")
-    if not GUARD_TOKEN:
-        log("WARNING: GUARD_TOKEN not set — this agent's own Layer 2 screening is skipped")
     log(f"watching Buzz topic 'probe', polling every {POLL_SECONDS}s, "
         f"max {MAX_CONCURRENT_PROBES} concurrent, timeout {PROBE_TIMEOUT_SECONDS}s")
 

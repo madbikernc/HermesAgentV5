@@ -1,5 +1,24 @@
 #!/usr/bin/env python3
-# Version: 2.25.0
+# Version: 2.26.0
+#
+# 2.26.0 (2026-12-06) — coverage for hermes-fleetops-ui.py 2.32.0: HermesGuard decommissioned
+# fleet-wide. check_system_status() no longer feeds a "guard" key into the fleet-health snapshot
+# fixture or asserts "Injection guard" figures render -- that panel is gone, see
+# infra/hermes-guard-archive-12-2026/. Also found and fixed here, unrelated to HermesGuard: every
+# check_*() that called load_gate() expecting it to succeed (check_backlog(), check_gate_contract(),
+# check_multiselect(), check_decide_unavailable(), check_published()) was crashing or silently
+# skipping its own assertions, because hermes-model-scout-gate.py was archived by the 2026-12-06
+# scheduled-jobs decommission (Phase A) and load_gate() against the real file can never succeed
+# again. check_backlog() crashed outright (ValueError, substring not found) before main() ever
+# reached check_system_status() or anything after it -- this suite could not complete a run at
+# all until that was fixed. Each now injects FakeGate directly instead of relying on a real
+# import; check_gate_contract() additionally drops the three assertions that compared the real
+# module's shape to FakeGate's (gate.TRANSITIONS, hasattr(...), gate.AGENT), since there is no
+# longer a real module to compare against, keeping only the fail-closed assertion plus the
+# legal_actions()/rendering-mechanics coverage against FakeGate. Not fixed here (pre-existing,
+# out of scope, confirmed unrelated to any of the above): check_write_surface()'s six-routes
+# check and check_minecraft()/check_minecraft_control()/check_minecraft_history() still fail/crash
+# from the 2026-12-05 botworld decommission, exactly as the 2.25.0 entry below already flagged.
 #
 # 2.25.0 (2026-12-06) — coverage for hermes-fleetops-ui.py 2.31.0: egress guard decommissioned
 # fleet-wide. Removed check_egress_blocks() entirely (read_egress_blocks()/render_egress_blocks()
@@ -430,9 +449,11 @@ def check_backlog(ui, tmp):
           ui.split_task_id("something-else") == ("", "something-else"))
 
     print("\n[rendering the backlog]")
-    # The buttons come from the gate's table, so it must be loaded for this render to be
-    # meaningful. With no gate the page correctly shows none, checked in check_gate_contract().
-    ui.load_gate()
+    # hermes-model-scout-gate.py is archived (Phase A, 2026-12-06) -- load_gate() against the real
+    # file now always fails closed, so FakeGate stands in directly here. This still exercises the
+    # generic rendering mechanics (legal transitions, CSRF, confirm dialogs) for real; the
+    # fail-closed behavior itself is checked in check_gate_contract().
+    ui.GATE = FakeGate({})
     html = ui.render_backlog()
     check("the empty advisory is called out rather than left blank",
           "none recorded" in html)
@@ -884,25 +905,19 @@ class FakeGate:
 
 
 def check_gate_contract(ui):
-    print(NL + "[the decision rules belong to the gate, not to this page]")
-    # Two routes to one decision must not be able to disagree about what the decision means, so
-    # the UI imports the gate rather than restating its table. This asserts the import contract --
-    # the fragile part -- against the real file.
+    print(NL + "[the real gate module is archived -- decide fails closed, not silently]")
+    # hermes-model-scout-gate.py was archived fleet-wide by the 2026-12-06 scheduled-jobs
+    # decommission (model-scout itself was decommissioned, see infra/
+    # hermes-scheduled-jobs-archive-12-2026/). load_gate() against the real file can therefore
+    # never succeed again -- this asserts that absence is reported, not swallowed. The rendering/
+    # decision mechanics below are still live code, just now permanently unreachable in
+    # production, so they're exercised here against FakeGate directly rather than a real import.
     gate = ui.load_gate()
-    check("the real gate module imports cleanly", gate is not None, ui.GATE_IMPORT_ERROR)
-    if gate is None:
-        return
-    check("and the UI uses the gate's table verbatim",
-          gate.TRANSITIONS == FakeGate.TRANSITIONS, str(gate.TRANSITIONS))
-    check("every attribute the UI calls on it exists",
-          all(hasattr(gate, a) for a in ("fetch_task", "set_task_state", "write_turn",
-                                         "candidate_facts", "approval_reply", "AGENT",
-                                         "send_room_message")))
-    check("the gate's own agent name is what the UI filters tasks by",
-          gate.AGENT == "model-scout", gate.AGENT)
+    check("the archived gate module correctly fails closed, not silently",
+          gate is None and bool(ui.GATE_IMPORT_ERROR), ui.GATE_IMPORT_ERROR)
 
     print(NL + "[a row only offers transitions that are legal from its state]")
-    ui.GATE = gate
+    ui.GATE = FakeGate({})
     check("proposed offers benchmark, defer and reject",
           sorted(ui.legal_actions("proposed")) == ["benchmark", "defer", "reject"],
           str(sorted(ui.legal_actions("proposed"))))
@@ -918,7 +933,6 @@ def check_gate_contract(ui):
     ui.GATE = None
     check("with no gate imported, no action is offered at all",
           ui.legal_actions("proposed") == [])
-    ui.GATE = gate
 
 
 def check_csrf(ui):
@@ -1046,8 +1060,7 @@ def check_attribution(ui):
 
 def check_multiselect(ui):
     print(NL + "[multi-select: one action over many candidates]")
-    gate = ui.load_gate()
-    ui.GATE = gate
+    ui.GATE = FakeGate({})
     # state="all", not the default -- the default view hides the fixture's rejected row (and
     # thus its "override" checkbox), checked on its own in check_backlog(). Multi-select itself
     # needs that third, differently-legal row in view to be exercised meaningfully.
@@ -1195,7 +1208,6 @@ def check_published(ui):
           "<img" not in ui.size_note({"size_source": "<img src=x>"}))
 
     print(NL + "[the column reaches the rendered table]")
-    ui.load_gate()
     html = ui.render_backlog()
     check("the backlog has a published column", ">published<" in html)
 
@@ -1754,9 +1766,6 @@ def check_system_status(ui, tmp):
         ],
         "broker": {"reachable": True, "error": None, "total": 120, "done": 110, "dead": 3,
                    "dead_recent": 1, "in_flight": 6},
-        "guard": {"block": 2, "flag": 5, "per_node": {
-            "spark": {"reachable": True, "block": 1, "flag": 3, "categories": {"pii": 2}},
-            "spark-2": {"reachable": False, "error": "exit 28"}}},
         "inter_node_comms": [
             {"name": "Spark -> HomeD13 SSH", "ok": True, "detail": "ok"},
             {"name": "Spark's own NAS2 mount", "ok": False, "detail": "not mounted"}],
@@ -1777,8 +1786,6 @@ def check_system_status(ui, tmp):
         check("a hostile issue string is escaped, not rendered as markup",
               "<script>steal()</script>" not in html and "&lt;script&gt;" in html, html)
         check("broker figures appear", "120" in html and "6" in html, html)
-        check("per-node guard figures and an unavailable node both appear",
-              "pii=2" in html and "unavailable" in html, html)
         check("inter-node comms render OK/FAIL", "FAIL" in html and "not mounted" in html, html)
 
         print(NL + "[the assembled page carries the section, and the route is registered]")
@@ -2059,7 +2066,7 @@ def check_decide_unavailable(ui):
     # MEMORY_TOKEN with `|| true`, that fetch failed, and the page then rendered decide buttons
     # for five days that could not work. main() logged DISABLED at startup; the page said nothing.
     # The operator found it by clicking and getting five failures.
-    gate = ui.load_gate()
+    gate = FakeGate({})
     ui.GATE = gate
     real_token = ui.MEMORY_TOKEN
 

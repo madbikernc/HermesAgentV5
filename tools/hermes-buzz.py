@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 2.0.25
+# Version: 2.0.26
+#
+# 2.0.26 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# `screen` removed from `KNOWN_AGENTS`/`KNOWN_TOPICS` -- hermes-screen.py (its only publisher and
+# subscriber) is itself HermesGuard exposed as a Buzz service, decommissioned alongside the rest
+# of HermesGuard; nothing publishes as `screen` or claims that topic any longer. Same removal
+# shape 2.0.25 below used for the botworld topics.
 #
 # 2.0.25 (2026-12-05) — botworld decommission: removed the `mc-{babs,amy,mark,luke,mayor,bob,
 # nell,wade,dale}` and `minecraft-triage` entries from `KNOWN_AGENTS`, and the `minecraft`/
@@ -252,12 +258,12 @@ MAX_BODY = 64 * 1024  # generous for a chat-shaped message, bounded
 # KNOWN_AGENTS: who may publish. `dispatch` added S6, `presenter` S7, `media` S10 — each
 # publishes pointer envelopes/results as itself. Added proactively this time: S6 found the hard
 # way that forgetting a new sender identity here crashes its caller.
-KNOWN_AGENTS = {"sintra", "amy", "dispatch", "presenter", "media", "logs", "retrieve", "code", "screen", "websearch", "status", "probe", "reolink", "dualcoder", "node-baseline", "gameadmin", "selfrepair", "operator"}
+KNOWN_AGENTS = {"sintra", "amy", "dispatch", "presenter", "media", "logs", "retrieve", "code", "websearch", "status", "probe", "reolink", "dualcoder", "node-baseline", "gameadmin", "selfrepair", "operator"}
 # KNOWN_TOPICS: what may be published to. The two persona names (so today's 1:1 traffic keeps
 # working unchanged) plus target §4.4's internal topic set plus `results` (§10.1). Most of these
 # have no subscriber yet — same ahead-of-the-consumer posture as hermes-memory's `tasks` table.
 KNOWN_TOPICS = KNOWN_AGENTS | {
-    "dispatch", "retrieve", "screen", "logs", "code", "vision", "media", "train", "results",
+    "dispatch", "retrieve", "logs", "code", "vision", "media", "train", "results",
     "websearch", "status", "probe", "reolink", "dualcoder",
 }
 

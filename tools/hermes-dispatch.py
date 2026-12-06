@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-# Version: 1.4.6
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-06) — Follow-on to 1.5.0 below: tools/hermes-screen.py (the `screen` Buzz topic's
+# only subscriber) is itself HermesGuard exposed as an on-demand classification service -- once
+# hermes_injection_guard.py archives, it has nothing left to wrap. Decommissioned alongside it:
+# `screen` removed from VALID_TARGETS/TOPIC_DESCRIPTIONS (same pattern 1.4.3 used to remove
+# `nest`), so routing can never again send a live request to a topic with no subscriber to claim
+# it. hermes-screen.py/-wrapper.sh/its systemd unit archived to infra/hermes-guard-archive-12-2026/.
+#
+# 1.5.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# screen()/log_guard_verdict() and the GUARD_URL/GUARD_TOKEN config are gone; process_one() no
+# longer screens the raw task text before routing it. See infra/hermes-guard-archive-12-2026/ for
+# where the removed code landed. Unrelated to, and does not touch, the `screen` Buzz topic/
+# VALID_TARGETS entry below (tools/hermes-screen.py) — same word, different thing.
 #
 # 1.4.6 (2026-09-06) — added `gameadmin` to VALID_TARGETS/TOPIC_DESCRIPTIONS: new Buzz topic for
 # tools/hermes-game-admin.py, direct operator request to make Minecraft/Zomboid admin actions
@@ -132,15 +145,13 @@
 #      simply reclaimable) and hermes-memory's `tasks` table. Kill this process at any point and
 #      a fresh instance resumes correctly with zero handoff logic of its own.
 #
-# Screens its own input before routing on it (target §8.2: injectable routing is the highest-
-# leverage compromise in this architecture) — both layers, the same two hermes-router.py already
-# runs for direct chat-completion callers, applied here because nothing upstream of this process
-# does yet (hermes-presenter.py, S7, is the eventual real ingress).
+# No longer screens its own input before routing on it — HermesGuard (target §8.2's original
+# motivation) was removed fleet-wide, see changelog above.
 #
 # Ahead of its own consumer, same precedent S2/S3 already set: nothing publishes to the `dispatch`
 # Buzz topic in production yet (that's S7's presenter and S8's cutover). This process is complete
 # and independently verifiable today regardless — publish a pointer message to `dispatch`
-# manually and it will screen, route, and publish onward correctly.
+# manually and it will route and publish onward correctly.
 #
 # Config, all from the environment (injected by hermes-dispatch-wrapper.sh):
 #   BUZZ_URL        default http://<SPARK_LAN_IP>:8101
@@ -155,9 +166,6 @@
 #                   no bearer-auth of its own, unlike every other service here). Point this
 #                   straight at the `dispatch` role's own llama-server port instead, e.g.
 #                   http://10.129.1.15:8097/v1/chat/completions.
-#   GUARD_URL       default http://<SPARK_LAN_IP>:8096
-#   GUARD_TOKEN     optional — if unset, Layer 2 is skipped for dispatch's own screening pass,
-#                   same graceful-degradation hermes-router.py already follows
 #   POLL_SECONDS    default 5 — Buzz is pull-based; no push mechanism exists
 #   CLAIMANT        default "hermes-dispatch" — set to something else (e.g. "hermes-dispatch-standby")
 #                   for a promoted standby instance, so its heartbeat writes and Buzz claims are
@@ -175,7 +183,6 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hermes_injection_guard  # noqa: E402
 import hermes_conversation_common  # noqa: E402
 
 SPARK_IP = os.environ.get("SPARK_LAN_IP", "10.129.1.15")
@@ -185,8 +192,6 @@ MEMORY_URL = os.environ.get("MEMORY_URL", f"http://{SPARK_IP}:8102").rstrip("/")
 MEMORY_TOKEN = os.environ.get("MEMORY_TOKEN", "")
 ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080").rstrip("/")
 DISPATCH_CHAT_URL = os.environ.get("DISPATCH_CHAT_URL", f"{ROUTER_URL}/v1/chat/completions")
-GUARD_URL = os.environ.get("GUARD_URL", f"http://{SPARK_IP}:8096").rstrip("/")
-GUARD_TOKEN = os.environ.get("GUARD_TOKEN", "")
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "5"))
 CLAIMANT = os.environ.get("CLAIMANT", "hermes-dispatch")
 HEARTBEAT_INTERVAL_SECONDS = int(os.environ.get("HEARTBEAT_INTERVAL_SECONDS", "30"))
@@ -194,7 +199,7 @@ ROUTING_HISTORY_TURNS = int(os.environ.get("ROUTING_HISTORY_TURNS", "6"))
 
 # Target §4.4's internal topic set, minus `dispatch` itself and `results` (a destination
 # specialists publish completion to, never something the dispatcher routes fresh work into).
-VALID_TARGETS = {"retrieve", "screen", "logs", "code", "vision", "media", "train", "status", "probe", "reolink", "dualcoder", "gameadmin"}
+VALID_TARGETS = {"retrieve", "logs", "code", "vision", "media", "train", "status", "probe", "reolink", "dualcoder", "gameadmin"}
 
 # One-line, accurate descriptions per topic -- added 2026-08-31 after a real, confirmed
 # misroute: "check for griefing on the zomboid server" went to `status` instead of `logs`,
@@ -207,7 +212,6 @@ VALID_TARGETS = {"retrieve", "screen", "logs", "code", "vision", "media", "train
 # is a better-informed routing decision, not more duplicated capability.
 TOPIC_DESCRIPTIONS = {
     "retrieve": "search the fleet's own knowledge base (RAG) for an answer with citations",
-    "screen": "classify one specific piece of text as malicious/safe on demand",
     "logs": "analyze security/log data for patterns or issues -- pfsense firewall logs, canary "
             "honeypot events, a full aggregated fleet-health report, Minecraft/Zomboid "
             "admin/connection/PvP logs for griefing or abuse, or raw pasted log text",
@@ -319,44 +323,6 @@ def set_task_state(task_id, agent, state, topic=None, memory_ref=None):
         log(f"set_task_state({task_id!r}, {state!r}) failed: {exc}")
 
 
-def log_guard_verdict(layer, severity_value, detail):
-    try:
-        _post(f"{MEMORY_URL}/turns", {
-            "task_id": "guard-log", "agent": "guard", "role": "system",
-            "raw": json.dumps({"node": "dispatch", "layer": layer, "severity": severity_value, **detail}),
-        }, MEMORY_TOKEN)
-    except Exception as exc:
-        log(f"guard verdict logging failed: {exc}")
-
-
-def screen(text):
-    """Both layers, same verdicts hermes-router.py already enforces for direct callers. Returns
-    True if the text is clean enough to route on, False if it should be rejected."""
-    hits = hermes_injection_guard.scan_messages([{"role": "user", "content": text}])
-    severity = hermes_injection_guard.overall_severity(hits)
-    if severity == "block":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log(f"Layer 1 BLOCKED dispatch input: categories={categories}")
-        log_guard_verdict("L1", "block", {"categories": categories})
-        return False
-    if severity == "flag":
-        categories = sorted({cat for r in hits for cat in r["hits"]})
-        log(f"Layer 1 flagged dispatch input (continuing to Layer 2): categories={categories}")
-        log_guard_verdict("L1", "flag", {"categories": categories})
-
-    if GUARD_TOKEN:
-        try:
-            verdict = _post(f"{GUARD_URL}/classify", {"text": text}, GUARD_TOKEN, timeout=10)
-            if verdict.get("hit"):
-                log(f"Layer 2 BLOCKED dispatch input: score={verdict['score']:.3f}")
-                log_guard_verdict("L2", "block", {"label": verdict["label"], "score": verdict["score"]})
-                return False
-        except Exception as exc:
-            log(f"Layer 2 unreachable, proceeding on Layer 1 alone: {exc}")
-
-    return True
-
-
 def choose_topic(text, history=None):
     """Calls the stock `dispatch` role via hermes-router.py, same call shape any other role
     caller uses. Returns a validated topic name, or None if the model's reply doesn't parse to
@@ -404,12 +370,6 @@ def process_one():
         log(f"claim {claim_id}: task {task_id!r} has no raw text in hermes-memory — acking and dropping")
         ack_claim(claim_id)
         set_task_state(task_id, "dispatch", "error-no-content")
-        return True
-
-    if not screen(raw_text):
-        log(f"claim {claim_id}: task {task_id!r} rejected by screening")
-        set_task_state(task_id, "dispatch", "blocked")
-        ack_claim(claim_id)
         return True
 
     conv_id = hermes_conversation_common.fetch_conv_id(MEMORY_URL, MEMORY_TOKEN, task_id, memory_ref)
@@ -462,8 +422,6 @@ def main():
         sys.exit("BUZZ_TOKEN is required")
     if not MEMORY_TOKEN:
         sys.exit("MEMORY_TOKEN is required")
-    if not GUARD_TOKEN:
-        log("WARNING: GUARD_TOKEN not set — dispatch's own Layer 2 screening pass is skipped")
     log(f"watching Buzz topics 'dispatch' and 'results', polling every {POLL_SECONDS}s, "
         f"routing among {sorted(VALID_TARGETS)}")
     last_heartbeat = 0.0
@@ -476,8 +434,8 @@ def main():
             did_work = process_one()
             did_work = process_results() or did_work
         except Exception as exc:
-            # A single bad HTTP response (Buzz, hermes-memory, hermes-guard, or the router
-            # itself) must never take the whole daemon down — real crash found live during S6
+            # A single bad HTTP response (Buzz, hermes-memory, or the router itself) must never
+            # take the whole daemon down — real crash found live during S6
             # verification: publish() raised an uncaught HTTPError and systemd had to restart
             # the whole process, losing the claim's own in-progress handling instead of just
             # that one operation. The claim this iteration was working on simply times out its

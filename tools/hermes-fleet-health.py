@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.7.1
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
+# guard_status() and ROUTER_SSH_HOST (only ever used by it) are gone, along with the "guard" key
+# in build_report()'s returned dict, its contribution to the Degraded threshold, and the
+# "[Injection Guard — last 24h]" block in render_text() — hermes-router.py 4.0.0 removed the
+# /guard/stats endpoint this polled. See infra/hermes-guard-archive-12-2026/ for where the removed
+# router-side code landed.
 #
 # 1.7.1 (2026-10-28) — real self-reinforcing false-Critical loop found live: main() exited 1 on
 # a Critical report, which systemd marks a failed unit; hermes-node-health.py's "Failed units
@@ -104,17 +111,6 @@ REPO_DIR = "/home/pmoney/HermesAgentV5"
 VAULT_GET = f"{REPO_DIR}/tools/vault-get-secret.sh"
 
 BROKER_URL = "http://10.129.1.15:8100"
-# hermes-router.py's ROUTER_BIND defaults to 127.0.0.1 on both nodes, deliberately — it has no
-# bearer-auth of its own (IMPLEMENTATION_PLAN.md S12), so it's never meant to be LAN-reachable.
-# spark's router is reached locally (this script always runs on spark, as pmoney). spark-2's
-# CANNOT be reached over the LAN for the same reason its own port is loopback-only there too —
-# curling its LAN IP just times out (confirmed live, 2026-08-30, exit 28 every time). Reached
-# instead via SSH (pmoney's own `Host spark2` alias, ~/.ssh/spark2_access) running curl against
-# spark-2's own loopback, same shape collect_remote_ssh() already uses for Amy's node-health
-# report -- this file's original ROUTER_URLS entry for spark-2 assumed LAN-reachability that
-# was never actually true, unexercised since guard_status() was first written (1.4.0's own
-# changelog already flagged it as "not yet exercised against a live router").
-ROUTER_SSH_HOST = "spark2"
 EMAIL_TO = "notifications@canislupisnc.net"
 EMAIL_TO_NAME = "Fleet Notifications"
 
@@ -242,33 +238,6 @@ def broker_status():
     }
 
 
-def guard_status():
-    """Injection-guard block/flag counts from each node's own router, last 24h
-    (window is fixed server-side by hermes_injection_guard.recent_counts's
-    default). A curl failure on one node degrades that node's entry only —
-    it must not be conflated with an actual block, and must not silently
-    zero out the other node's real counts."""
-    per_node = {}
-    for node, cmd in (
-        ("spark", ["curl", "-s", "-m", "5", "http://127.0.0.1:8080/guard/stats"]),
-        ("spark-2", ["ssh", "-o", "ConnectTimeout=8", ROUTER_SSH_HOST,
-                     "curl -s -m 5 http://127.0.0.1:8080/guard/stats"]),
-    ):
-        out, err, rc = run(cmd)
-        if rc != 0 or not out.strip():
-            per_node[node] = {"reachable": False, "error": err.strip() or f"exit {rc}"}
-            continue
-        try:
-            per_node[node] = {"reachable": True, **json.loads(out)}
-        except json.JSONDecodeError as e:
-            per_node[node] = {"reachable": False, "error": f"unparseable output: {e}"}
-    return {
-        "per_node": per_node,
-        "block": sum(n.get("block", 0) for n in per_node.values() if n.get("reachable")),
-        "flag": sum(n.get("flag", 0) for n in per_node.values() if n.get("reachable")),
-    }
-
-
 def inter_node_comms():
     """Spark <-> HomeD13 specifically, distinct from each report's own generic
     network section — this is the one link the whole render pipeline depends on."""
@@ -291,7 +260,6 @@ def build_report():
             identity_results.append(collect_remote_ssh(t))
 
     broker = broker_status()
-    guard = guard_status()
     comms = inter_node_comms()
 
     statuses = [r["report"]["summary"]["overall_status"] for r in identity_results if r["reachable"]]
@@ -300,7 +268,7 @@ def build_report():
 
     if unreachable or comms_failed or "Critical" in statuses or not broker["reachable"]:
         fleet_status = "Critical"
-    elif "Degraded" in statuses or broker.get("dead_recent", 0) > 0 or guard["block"] > 0:
+    elif "Degraded" in statuses or broker.get("dead_recent", 0) > 0:
         fleet_status = "Degraded"
     elif statuses:
         fleet_status = "Healthy"
@@ -312,7 +280,6 @@ def build_report():
         "fleet_status": fleet_status,
         "identities": identity_results,
         "broker": broker,
-        "guard": guard,
         "inter_node_comms": comms,
     }
 
@@ -344,20 +311,6 @@ def render_text(fleet):
                       f"({b['dead_recent']} in the last 24h), {b['in_flight']} in flight")
     else:
         lines.append(f"[Broker] UNREACHABLE — {b['error']}")
-    lines.append("")
-    g = fleet["guard"]
-    lines.append(f"[Injection Guard — last 24h] {g['block']} blocked, {g['flag']} flagged, "
-                  f"across {len(g['per_node'])} node(s)")
-    for node, stats in g["per_node"].items():
-        if not stats.get("reachable"):
-            lines.append(f"    [{node}] stats unavailable — {stats.get('error')}")
-            continue
-        lines.append(f"    [{node}] {stats['block']} blocked, {stats['flag']} flagged")
-        if stats.get("categories"):
-            cats = ", ".join(f"{k}={v}" for k, v in sorted(stats["categories"].items()))
-            lines.append(f"        categories: {cats}")
-        for b in stats.get("recent_blocks", [])[:5]:
-            lines.append(f"        blocked {b['ts']}: roles={b['roles']} categories={b['categories']}")
     lines.append("")
     lines.append("[Inter-node comms]")
     for c in fleet["inter_node_comms"]:
