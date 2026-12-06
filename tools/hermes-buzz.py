@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 2.0.26
+# Version: 2.0.27
+#
+# 2.0.27 (2026-12-06) — Self-Repair Pipeline decommissioned fleet-wide (Phase C of the same
+# 3-phase decommission 2.0.26 below is Phase B of). Removed `selfrepair`, `operator` from
+# `KNOWN_AGENTS` -- both were added in 2.0.24 solely for this pipeline (`selfrepair` as
+# hermes-self-repair-generate.py's claim/publish identity, `operator` as
+# hermes-self-repair-submit.py's submission identity), confirmed via grep that no other live
+# tool uses either identity. See infra/hermes-self-repair-archive-12-2026/DECOMMISSION_INDEX.md.
+# Found after the governing commits (0eab5df/5977cf4) via the same grep-before-trusting-the-plan
+# sweep that caught 0eab5df's own staging bug -- a real gap this phase's plan never named,
+# landing in a follow-up commit rather than amending.
 #
 # 2.0.26 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
 # `screen` removed from `KNOWN_AGENTS`/`KNOWN_TOPICS` -- hermes-screen.py (its only publisher and
@@ -258,7 +268,7 @@ MAX_BODY = 64 * 1024  # generous for a chat-shaped message, bounded
 # KNOWN_AGENTS: who may publish. `dispatch` added S6, `presenter` S7, `media` S10 — each
 # publishes pointer envelopes/results as itself. Added proactively this time: S6 found the hard
 # way that forgetting a new sender identity here crashes its caller.
-KNOWN_AGENTS = {"sintra", "amy", "dispatch", "presenter", "media", "logs", "retrieve", "code", "websearch", "status", "probe", "reolink", "dualcoder", "node-baseline", "gameadmin", "selfrepair", "operator"}
+KNOWN_AGENTS = {"sintra", "amy", "dispatch", "presenter", "media", "logs", "retrieve", "code", "websearch", "status", "probe", "reolink", "dualcoder", "node-baseline", "gameadmin"}
 # KNOWN_TOPICS: what may be published to. The two persona names (so today's 1:1 traffic keeps
 # working unchanged) plus target §4.4's internal topic set plus `results` (§10.1). Most of these
 # have no subscriber yet — same ahead-of-the-consumer posture as hermes-memory's `tasks` table.

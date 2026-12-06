@@ -1,6 +1,6 @@
 # hermes-remediate — recreate checklist
 
-**Version:** 1.1.1
+**Version:** 1.2.0
 
 Broker-mediated self-remediation for Sintra and Amy (direct request, 2026-08-21, following a Stage 8
 near-miss where a Buzz watcher went quiet with no way to tell "transient" from "stuck" apart without
@@ -93,15 +93,24 @@ Three more pieces complete the system this infra supports, all direct requests:
   approval reply, get the other identity to peer-review the actual diff over Buzz, *then* apply
   locally and log it). Referenced from both `DesignFiles/*/SOUL.md`'s Capabilities section.
 - **`tools/hermes-self-repair-reminder.py`** + `hermes-self-repair-reminder.timer` (daily, 08:00) —
-  reads both identities' `~/.hermes/self-repair-index.md` (Sintra's locally, Amy's over SSH, same
-  pattern `hermes-fleet-health.py` already uses) and, if either has content, emails
-  `notifications@canislupisnc.net` and posts to FleetOps with the real current entries. Read-only —
-  clearing a reviewed entry is a human action; this script never writes or deletes.
+  read both identities' `~/.hermes/self-repair-index.md` (Sintra's locally, Amy's over SSH, same
+  pattern `hermes-fleet-health.py` already uses) and, if either had content, emailed
+  `notifications@canislupisnc.net` and posted to FleetOps with the real current entries. Read-only —
+  clearing a reviewed entry was a human action; this script never wrote or deleted. **Archived
+  2026-12-06** (the script's own 1.1.0 header already recorded it as stopped-not-fixed since S13 —
+  neither identity's gateway has run the skill that writes these index files since S8, so this
+  reminder could only ever re-report stale or empty content): swept into
+  `infra/hermes-self-repair-archive-12-2026/` alongside the unrelated, much larger generate/
+  draft/apply/verify/promote pipeline it happens to share a name with, since both its script and
+  these two unit files were already fully inactive/disabled on `dgx-spark` and had no other live
+  dependent. The rest of this page — the hourly status exchange, `skills/self-remediate/SKILL.md`'s
+  Tier 1/Tier 2 decision tree, `hermes-remediate.sh` itself — is unaffected and stays live.
 
 ## Revision History
 
 | Version | Date | Change |
 |---|---|---|
+| 1.2.0 | 2026-12-06 | Archived `tools/hermes-self-repair-reminder.py` + its two unit files to `infra/hermes-self-repair-archive-12-2026/` -- found, while Phase C of an unrelated 3-phase decommission was archiving the much larger self-repair generate/apply/promote pipeline, that this reminder shares its name but not its code or design, and was already permanently dead (stopped since S13, per the script's own header) with no live dependent. The rest of Stage 10 described below is unaffected. |
 | 1.1.1 | 2026-08-30 | HermesAgentV5 consolidation: Usage-example paths repointed from HermesAgentV4 to HermesAgentV5. |
 | 1.0.0 | 2026-08-21 | Initial version. Built as the first piece of the cross-node health/remediation system (direct request); found and fixed a real pre-existing bug in `hermes-broker.py` along the way (see above) before this feature could work correctly at all. |
 | 1.1.0 | 2026-08-21 | Added the rest of Stage 10: the hourly status-exchange trigger (distinct from the softer 4-hourly check-in), `skills/self-remediate/SKILL.md` (the Tier 1/Tier 2 decision tree, including the peer-review-before-apply step), and the daily self-repair-index reminder. |
