@@ -1,6 +1,6 @@
 # hermes-router (V4) — recreate checklist
 
-**Version:** 1.9.0
+**Version:** 1.10.0
 
 Ordered steps to stand up `hermes-router` under HermesAgentV5's target topology
 (`IMPLEMENTATION_PLAN.md` §4, §6 Stage 2): capability endpoints reachable by either persona
@@ -62,7 +62,7 @@ Spark's live rules match this block as of 2026-11-04: the legacy `8088` (`nano`,
 `8090,8091` (nothing on spark serves them) rules for spark-2 and HomeD13 were removed, and `8098`
 was added so spark-2's router can reach `log-analyst`.
 
-## 1a. One named LAN host reaching the router's own `:8080` directly
+## 1a. Named LAN hosts reaching the router's own `:8080` directly
 
 Direct operator request (2026-12-05): let `10.129.1.10` call either node's OpenAI-compatible
 endpoint directly (`http://<node LAN IP>:8080/v1/chat/completions`, `/v1/models`, `/health`).
@@ -73,6 +73,9 @@ every LAN device, not just this one host, unauthenticated access to pick its own
 to self-exempt from Layer 2 screening via `X-Hermes-Screening: analysis`. Narrowed instead to the
 one host named above.
 
+Second direct operator request (2026-12-06): add HomeNUC (`10.129.1.11`) to the same allowlist, on
+both nodes — same shape, one more named host, not a broadening of the policy above.
+
 On a node already installed from an older copy of `hermes-router-spark(2).service` (without
 `ROUTER_BIND`), patch the live unit in place rather than re-copying it wholesale, so any local
 drift in the live file (e.g. spark's own `VAULT_NODE=sintra` line) isn't lost:
@@ -81,6 +84,7 @@ drift in the live file (e.g. spark's own `VAULT_NODE=sintra` line) isn't lost:
 # On each node — add ROUTER_BIND once, right after the existing Environment="HERMES_NODE=..." line:
 sudo sed -i '/Environment="HERMES_NODE=/a Environment="ROUTER_BIND=0.0.0.0"' /etc/systemd/system/hermes-router.service
 sudo ufw allow proto tcp from 10.129.1.10 to any port 8080 comment 'hermes-router API, narrow LAN opening'
+sudo ufw allow proto tcp from 10.129.1.11 to any port 8080 comment 'hermes-router API, HomeNUC'
 sudo systemctl daemon-reload && sudo systemctl restart hermes-router
 curl http://<node LAN IP>:8080/health   # confirm it answers on the LAN IP, not just 127.0.0.1
 ```
@@ -88,9 +92,11 @@ curl http://<node LAN IP>:8080/health   # confirm it answers on the LAN IP, not 
 A fresh install via §2's `cp` already gets `ROUTER_BIND=0.0.0.0` for free — it's in both committed
 unit files now.
 
-**Status: done on spark (2026-12-05, live-verified — loopback and `10.129.1.15:8080` both answer
-`/health`). Pending on spark-2 — unreachable at the time (ping and SSH both timing out, live, from
-spark itself), unrelated to this change.** Apply the same steps there once it's back.
+**Status: done on both nodes.** spark: `10.129.1.10` done 2026-12-05; `10.129.1.11` (HomeNUC) added
+2026-12-06. spark-2: both hosts' `ufw` rules added and `ROUTER_BIND=0.0.0.0` patched into the live
+unit 2026-12-06 — it had been unreachable on 2026-12-05 (ping/SSH timing out from spark), closing
+that gap for `10.129.1.10` as well as adding HomeNUC. Live-verified from HomeNUC itself against
+both `10.129.1.15:8080/health` and `10.129.1.17:8080/health` after the spark-2 restart.
 
 ## 2. Both nodes — install the router
 
@@ -251,6 +257,7 @@ broker code change, same as Phase 30c's own addition of the `embed` type.
 
 | Version | Date | Change |
 |---|---|---|
+| 1.10.0 | 2026-12-06 | Direct operator request: added HomeNUC (`10.129.1.11`) to §1a's named-host allowlist on both nodes, and closed the spark-2 gap §1a's own 1.9.0 entry had left pending (`ROUTER_BIND=0.0.0.0` patched into the live unit, `10.129.1.10`'s `ufw` rule finally added there too, not just HomeNUC's) — spark-2 was reachable this time, unlike 2026-12-05. Live-verified end to end from HomeNUC against both `10.129.1.15:8080/health` and `10.129.1.17:8080/health`. Benchmark-evaluation call: not needed — this is a firewall/bind config change to an existing endpoint, not a new skill, tool, or capability. |
 | 1.9.0 | 2026-12-05 | New §1a: direct operator request to let one named LAN host (`10.129.1.10`) call the router's own `:8080` directly as an OpenAI-compatible endpoint, rather than the full `10.129.1.0/24` (rejected — `:8080` has no bearer auth, so that would hand every LAN device the same unauthenticated role/prompt choice and Layer-2 self-exemption this port already grants same-node callers). `ROUTER_BIND=0.0.0.0` + a single-host ufw rule, done and live-verified on spark; spark-2 pending, it was unreachable (ping/SSH timing out from spark itself) at the time. See `hermes-router.py` 2.25.0 and `hermes-router-wrapper.sh` 2.4.0 for the corrected loopback-only comments this invalidated. |
 | 1.8.0 | 2026-11-19 | `omni` demoted resident -> on-demand (direct operator request, S39 self-repair coding-capability follow-up): spark-2 had no free headroom for a larger `coder` candidate (45.9GiB) while every backend stayed pinned resident/undisplaceable. §0's role table, §3a's install block (new `hermes-omni-idle-sleep` pair), and §5's verify checklist all updated. `coder` itself promoted to Qwen3-Coder-Next-UD-Q4_K_M in the same pass — see `infra/model-benchmark/spark2-candidate-results.md` Phase 7 and `infra/hermes-coder/start-coder.sh`'s own header. |
 | 1.7.0 | 2026-11-16 | New role `reflector` added (HermesAgentV6 `IMPLEMENTATION_PLAN.md` GLM-5.3-Flash Paradigm A, Phase 2): GLM-5.3-Flash-Q2-DGX-Spark on `spark-2`, port 8093, on-demand, a GEPA reflection backend only — see `infra/hermes-reflector/README.md`. §0's role table, §1's ufw rule (8093 added to the spark-to-spark-2 block), §3a's install block and idle-sleep pair, and §5's verify checklist all updated. Flagged plainly: this role's idle-sleep timer is installed for fleet-convention completeness but never actually fires, since the GEPA harness calls it by direct `--endpoint` rather than through this router. |
