@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-# Version: 3.0.0
+# Version: 3.0.1
+#
+# 3.0.1 (2026-12-06) - Real bug, found live through PiG the same day 3.0.0 shipped: a streaming
+# tool-call response could fail client-side with "malformed server-sent event JSON". Root cause:
+# the streaming relay below did a raw `read(4096)`-then-write-as-one-chunk-frame relay with no
+# regard for SSE line boundaries, so a "data: {...}" line could get split across two HTTP
+# chunk-encoding frames at an arbitrary byte offset -- legal HTTP, but PiG's own SSE client
+# apparently parses per inbound chunk rather than buffering a continuous stream, and broke on the
+# split. This path was unreachable for tool-calling responses before 3.0.0 (Tier B buffered the
+# whole body and wrote it as one frame instead), so today is the first time it was ever
+# exercised that way. Fixed by buffering to the last complete line before each chunk-frame write,
+# flushing any remainder once upstream signals EOF -- verified against a captured real multi-line
+# tool_calls SSE stream that this no longer writes a frame mid-line. Patch, not minor: a
+# bug fix to this version's own new behavior, not a new capability.
 #
 # 3.0.0 (2026-12-06) - Direct operator instruction: decommissioned S40 Layer 3 (egress/tool-call
 # guard) fleet-wide. Removed Tier B entirely from this file -- the `wants_tools` buffered-response
@@ -994,14 +1007,31 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header(header, value)
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
+                # Buffer up to the last complete line before writing an HTTP chunk frame -- a
+                # raw `read(4096)` relay (what this was before) can split one SSE "data: {...}"
+                # line across two separate chunk-encoding frames at an arbitrary byte offset.
+                # That's legal HTTP (a compliant client reassembles the de-chunked byte stream
+                # before parsing SSE lines from it), but it broke a real client (PiG) that
+                # apparently parses per inbound chunk -- found live, 2026-12-06, once Tier B's
+                # removal put every streaming tool-call response on this path for the first time
+                # (Tier B used to buffer the whole body and write it as one frame, which never
+                # split a line; the underlying relay logic here is otherwise unchanged).
+                buf = b""
                 while True:
-                    chunk = upstream.read(4096)
-                    if not chunk:
+                    data = upstream.read(4096)
+                    if not data:
                         break
                     if ttfb_ms is None:
                         ttfb_ms = int((time.monotonic() - start) * 1000)
-                    response_chunks.append(chunk)
-                    self.wfile.write(b"%x\r\n%b\r\n" % (len(chunk), chunk))
+                    response_chunks.append(data)
+                    buf += data
+                    split = buf.rfind(b"\n")
+                    if split == -1:
+                        continue
+                    send, buf = buf[:split + 1], buf[split + 1:]
+                    self.wfile.write(b"%x\r\n%b\r\n" % (len(send), send))
+                if buf:
+                    self.wfile.write(b"%x\r\n%b\r\n" % (len(buf), buf))
                 self.wfile.write(b"0\r\n\r\n")
             self._log_usage(role, "ok", start, ttfb_ms, prompt_chars, b"".join(response_chunks))
         except urllib.error.HTTPError as exc:
