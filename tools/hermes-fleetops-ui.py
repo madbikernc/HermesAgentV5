@@ -1,5 +1,22 @@
 #!/usr/bin/env python3
-# Version: 2.32.0
+# Version: 3.0.0
+#
+# 3.0.0 (2026-12-06) — Major, reverses live write-path behavior: the Self-Repair Pipeline is
+# decommissioned fleet-wide, direct operator instruction. Removed the entire `/selfrepair` tab --
+# nav entry, SELFREPAIR_GATE/load_selfrepair_gate() (the fail-closed import of
+# hermes-self-repair-promote-gate.py, now archived), read_selfrepair_tasks(),
+# selfrepair_decide_unavailable()/selfrepair_legal_actions()/apply_selfrepair_decision()/
+# apply_selfrepair_decisions(), selfrepair_bulk_bar(), diff_preview(), render_selfrepair(),
+# SELFREPAIR_FUNNEL_DAYS/SELFREPAIR_EFFECT_DAYS/selfrepair_funnel()/selfrepair_effect()/
+# render_selfrepair_funnel() (the "Is it working?" section), page_selfrepair(), the
+# `/selfrepair`/`/selfrepair/decide` ROUTES entries, MAX_SELFREPAIR_ROWS, SELFREPAIR_ACTION_LABELS,
+# the `hermes_self_repair_domains`/`hermes_self_repair_outcomes` imports, and `/selfrepair/decide`
+# from DECIDE_REDIRECT_BASE and do_POST's route tuple -- do_POST's own `apply_fn` ternary collapses
+# to unconditionally `apply_decisions` now that `/backlog/decide` is the only task_id/apply_fn-
+# shaped route left. `main()`'s startup banner drops the `load_selfrepair_gate()` call and its
+# `/selfrepair/decide [armed|DISABLED]` mention. See
+# infra/hermes-self-repair-archive-12-2026/DECOMMISSION_INDEX.md for where the removed code landed
+# and the live-teardown record.
 #
 # 2.32.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
 # render_system_status()'s "Injection guard — last 24h" table is gone, along with both cosmetic
@@ -416,8 +433,8 @@
 # ── SCOPE ──
 #
 # Read-only reports, plus a small number of deliberately narrow write routes: the model-scout
-# backlog's decide buttons, the market watchlist's add form, (S48) the self-repair tab's decide
-# buttons, the Budget tab's per-row fix, (2.26.0) the Minecraft tab's per-bot Stop/Start/Restart,
+# backlog's decide buttons, the market watchlist's add form, the Budget tab's per-row fix,
+# (2.26.0) the Minecraft tab's per-bot Stop/Start/Restart,
 # and (2.27.0) that same tab's on-demand "last 500 actions" fetch. Each is its own route under the
 # one do_POST handler, gated by its own imported transition table where one exists — never a
 # shared write surface two features could disagree through.
@@ -545,12 +562,6 @@ TOPICS_FILE = REPO / "infra" / "hermes-news-digest" / "topics.yaml"
 sys.path.insert(0, str(TOOLS))
 import hermes_market_common as market_common  # noqa: E402
 import hermes_benchmark_common as bc  # noqa: E402
-# FLEET_SELFREPAIR_DESIGN.md §4.1 -- a plain stdlib-only config reader (no write capability, no
-# privileged transition table), the same character of dependency hermes_market_common.py/
-# hermes_benchmark_common.py already are here. Unlike the model-scout/self-repair GATE modules
-# below, there is no fail-closed load_gate()-style import for this one.
-import hermes_self_repair_domains as sr_domains  # noqa: E402
-import hermes_self_repair_outcomes as sr_outcomes  # noqa: E402
 import hermes_finance_common as finance_common  # noqa: E402
 
 NAS_HISTORY = Path("/mnt/nas2-hermes-backup/Private/Hermes/Benchmarks/history.jsonl")
@@ -600,37 +611,6 @@ def load_gate():
         GATE_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
         log(f"decide buttons disabled — could not import the scout gate: {GATE_IMPORT_ERROR}")
     return GATE
-
-
-# FLEET_SELFREPAIR_DESIGN.md §4.8's own instance of the exact same house rule: the /selfrepair
-# tab's one write route imports hermes-self-repair-promote-gate.py's TRANSITIONS/fetch_task/
-# set_task_state/write_turn/fetch_applied_sha rather than restating them, and fails closed (no
-# buttons rendered) if that import fails, for the same reason load_gate() above does.
-SELFREPAIR_GATE = None
-SELFREPAIR_GATE_IMPORT_ERROR = ""
-
-
-def load_selfrepair_gate():
-    global SELFREPAIR_GATE, SELFREPAIR_GATE_IMPORT_ERROR
-    import importlib.util
-    path = TOOLS / "hermes-self-repair-promote-gate.py"
-    try:
-        spec = importlib.util.spec_from_file_location("selfrepairgate", path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["selfrepairgate"] = mod
-        spec.loader.exec_module(mod)
-        for attr in ("TRANSITIONS", "fetch_task", "set_task_state", "write_turn",
-                     "fetch_applied_sha"):
-            if not hasattr(mod, attr):
-                raise AttributeError(f"hermes-self-repair-promote-gate.py has no {attr!r}")
-        SELFREPAIR_GATE = mod
-        SELFREPAIR_GATE_IMPORT_ERROR = ""
-    except Exception as exc:
-        SELFREPAIR_GATE = None
-        SELFREPAIR_GATE_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
-        log(f"self-repair decide buttons disabled — could not import the promote gate: "
-            f"{SELFREPAIR_GATE_IMPORT_ERROR}")
-    return SELFREPAIR_GATE
 
 
 # What each action is called on its button, and whether it deserves a confirmation prompt. The
@@ -707,17 +687,7 @@ MAX_HIGHLIGHT_ROWS = 100
 MAX_RECOMMENDATION_ROWS = 400
 MAX_MARKET_ROWS = 400
 MAX_TAG_PROPOSAL_ROWS = 400
-MAX_SELFREPAIR_ROWS = 400
 
-# Self-repair's own two verbs (disjoint from model-scout's, per hermes-self-repair-promote-gate.py's
-# own "Verbs, and why they are disjoint" comment) -- "implement" is the label §4.8 itself specifies
-# ("Checking a box and clicking 'implement' does exactly what replying `promote <id>` ... does
-# today"), kept separate from ACTION_LABELS above rather than merged into it, since the two button
-# bars belong to two independently-reasoned-about gates.
-SELFREPAIR_ACTION_LABELS = {
-    "promote": ("implement", True),
-    "skip": ("skip", False),
-}
 # A decide POST's body: one `task_id=` field per selected row, plus the CSRF token and the
 # action. 400 rows (MAX_BACKLOG_ROWS) of `task_id=scout:<role>:<model>` is comfortably under
 # this -- see do_POST's own comment for why it must never be raised without also keeping the
@@ -817,7 +787,7 @@ NAV = [("/", "Home"), ("/backlog", "Benchmark backlog"), ("/models", "Models &am
        ("/benchmarks", "Benchmark results"), ("/highlights", "Topic highlights"),
        ("/recommendations", "Recommendations"),
        ("/market", "Market Watch"), ("/status", "System status and health"),
-       ("/selfrepair", "Self-repair"), ("/budget", "Budget")]
+       ("/budget", "Budget")]
 
 
 def log(msg):
@@ -948,7 +918,7 @@ def shell(title, body, subtitle=""):
             f"<header><h1>hermes-fleetops</h1><nav>{nav}</nav>"
             f"<span style=\"color:var(--dim);margin-left:auto\">{esc(subtitle)}</span></header>"
             f"<main>{body}</main>"
-            f"<footer>Reports are read-only. The backlog's, self-repair's, the market "
+            f"<footer>Reports are read-only. The backlog's, the market "
             f"watchlist's and the budget tab's decide/add/classify buttons are this page's only "
             f"write routes; starting and stopping services stays an SSH + systemctl action. "
             f"Rendered {esc(datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}.</footer>"
@@ -1540,370 +1510,6 @@ def page_backlog(query=None):
         render_backlog_recommended)
     body += section("Model benchmark backlog", "", lambda: render_backlog(state_filter))
     return shell("Benchmark backlog", body)
-
-
-# ── S48: self-repair review/PR surface (FLEET_SELFREPAIR_DESIGN.md §4.8) ────────────────────────
-
-def read_selfrepair_tasks(state_filter="verified"):
-    """Every self-repair task, read the same way read_backlog() reads model-scout's -- hermes-
-    memory's /tasks is POST-only, confirmed when this page's backlog was first built, so this
-    table's own schema (tools/hermes-self-repair-list.py, built alongside this route) is the only
-    way to ask "which tasks". Self-repair tasks carry no single stable owner agent the way model-
-    scout's do -- each phase stamps its own agent when it writes state -- so `agent LIKE
-    'selfrepair%'` is the filter, not an exact match; no other producer in this fleet uses an agent
-    value starting with "selfrepair" (confirmed by reading every self-repair component's own
-    set_task_state()).
-
-    `state_filter`: "verified" (default -- what actually has a pending decision), "all", or any
-    other exact state. Unlike the backlog's own filter there is no "terminal state" to default-hide
-    here: self-repair states are a short, mostly-non-repeating pipeline, not an ever-growing log."""
-    conn = ro_sqlite(MEMORY_DB)
-    try:
-        where = ["agent LIKE 'selfrepair%'"]
-        params = []
-        if state_filter and state_filter != "all":
-            where.append("state = ?")
-            params.append(state_filter)
-        clause = " AND ".join(where)
-        total = conn.execute(f"SELECT count(*) FROM tasks WHERE {clause}", params).fetchone()[0]
-        state_counts = dict(conn.execute(
-            "SELECT state, count(*) FROM tasks WHERE agent LIKE 'selfrepair%' "
-            "GROUP BY state").fetchall())
-        tasks = conn.execute(
-            f"SELECT id, state, updated_at FROM tasks WHERE {clause} "
-            f"ORDER BY updated_at DESC LIMIT ?", params + [MAX_SELFREPAIR_ROWS]).fetchall()
-        detail = {}
-        for t in tasks:
-            rows = conn.execute(
-                "SELECT raw FROM turns WHERE task_id=? ORDER BY id ASC", (t["id"],)).fetchall()
-            d = {"path": None, "problem": None, "round_count": 0, "diff": None,
-                 "pr_url": None, "review": None}
-            for row in rows:
-                try:
-                    payload = json.loads(row["raw"] or "{}")
-                except (ValueError, TypeError):
-                    continue
-                if not isinstance(payload, dict):
-                    continue
-                if d["path"] is None and payload.get("path"):
-                    d["path"] = payload["path"]
-                    d["problem"] = payload.get("problem")
-                phase = payload.get("phase")
-                if phase in ("review", "third-party-review", "security-review"):
-                    d["round_count"] += 1
-                elif phase == "diff":
-                    d["diff"] = payload.get("content")
-                elif phase == "pr-opened":
-                    d["pr_url"] = payload.get("pr_url")
-                elif phase == "daily-review":
-                    d["review"] = payload  # latest wins -- one per PR per day, by design (§4.7)
-            domain = sr_domains.domain_for_path(d["path"]) if d["path"] else None
-            d["domain"] = domain.get("name") if domain else "unregistered"
-            detail[t["id"]] = d
-        return [dict(t) for t in tasks], detail, total, state_counts
-    finally:
-        conn.close()
-
-
-def selfrepair_decide_unavailable():
-    """Mirrors decide_unavailable() exactly, for the self-repair gate instead of the scout one."""
-    if not SELFREPAIR_GATE:
-        return (f"the self-repair promote gate module could not be imported, so this page will "
-                f"not guess at the transition rules ({SELFREPAIR_GATE_IMPORT_ERROR})")
-    if not MEMORY_TOKEN:
-        return ("this service has no MEMORY_TOKEN, so it cannot write to hermes-memory. Its "
-                "wrapper fetches that credential best-effort; a restart re-fetches it")
-    return ""
-
-
-def selfrepair_legal_actions(state):
-    if not SELFREPAIR_GATE:
-        return []
-    return [a for a, (legal_from, _to) in SELFREPAIR_GATE.TRANSITIONS.items()
-            if state in legal_from]
-
-
-def apply_selfrepair_decision(task_id, action, who=""):
-    """One guarded transition, the self-repair equivalent of apply_decision() above. No agent-
-    ownership check (self-repair tasks have no stable owner to check against, see
-    read_selfrepair_tasks()'s own header) -- eligibility is state alone, exactly what
-    hermes-self-repair-promote-gate.py's own handle_command() already checks."""
-    if not SELFREPAIR_GATE:
-        return "nogate"
-    if not MEMORY_TOKEN:
-        log(f"self-repair decide refused for {task_id!r}: no MEMORY_TOKEN, so no write is possible")
-        return "notoken"
-    if action not in SELFREPAIR_GATE.TRANSITIONS:
-        log(f"self-repair decide refused for {task_id!r}: unknown action {action!r}")
-        return "badaction"
-    try:
-        task = SELFREPAIR_GATE.fetch_task(task_id)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            log(f"self-repair decide: no such task {task_id!r}")
-            return "nosuch"
-        if exc.code in (401, 403):
-            log(f"self-repair decide: hermes-memory refused the lookup of {task_id!r} as "
-                f"unauthorized (HTTP {exc.code}) — MEMORY_TOKEN missing or wrong")
-            return "unauthorized"
-        log(f"self-repair decide: task lookup for {task_id!r} failed with HTTP {exc.code}")
-        return "readfail"
-    except Exception as exc:
-        log(f"self-repair decide: task lookup for {task_id!r} failed: {type(exc).__name__}: {exc}")
-        return "readfail"
-    if not task:
-        log(f"self-repair decide: hermes-memory returned nothing for {task_id!r}")
-        return "nosuch"
-
-    state = task.get("state")
-    legal_from, new_state = SELFREPAIR_GATE.TRANSITIONS[action]
-    if state not in legal_from:
-        log(f"self-repair decide: {action!r} is not legal for {task_id!r} from state {state!r} "
-            f"(legal from {sorted(legal_from)})")
-        return "stale"
-
-    if action == "promote":
-        sha = SELFREPAIR_GATE.fetch_applied_sha(task_id)
-        if not sha:
-            log(f"self-repair decide: {task_id!r} has no recorded applied-commit sha — refusing")
-            return "readfail"
-
-    if not SELFREPAIR_GATE.set_task_state(task_id, new_state):
-        log(f"self-repair decide: hermes-memory rejected the state write for {task_id!r} "
-            f"({state} -> {new_state})")
-        return "writefail"
-    whom = f" by {who}" if who else ""
-    SELFREPAIR_GATE.write_turn(task_id, {
-        "phase": "transition", "action": action, "from": state, "to": new_state,
-        "decided_by": "fleetops-ui", "decided_by_user": who, "at": time.time(),
-        "summary": f"{task_id}: {state} -> {new_state} by \"{action}\" (fleetops-ui{whom})",
-    })
-    log(f"{task_id}: {state} -> {new_state} ({action}) via fleetops-ui{whom}")
-    sr_outcomes.record("decided", task_id=task_id, action=action, by="fleetops-ui", from_state=state)
-    # Announce it where the Matrix path would have, same as apply_decision() above -- non-fatal,
-    # since a Matrix outage must not undo a transition already written.
-    try:
-        SELFREPAIR_GATE.send_room_message(
-            f"[self-repair] {task_id}: {state} -> {new_state} (\"{action}\"), decided in "
-            f"hermes-fleetops-ui{whom} rather than by reply here.")
-    except Exception as exc:
-        log(f"FleetOps notice failed for {task_id} (transition already applied): {exc}")
-    return "ok"
-
-
-def apply_selfrepair_decisions(task_ids, action, who=""):
-    counts = Counter()
-    if not task_ids:
-        counts["none"] += 1
-        return counts
-    for task_id in task_ids:
-        counts[apply_selfrepair_decision(task_id, action, who)] += 1
-    return counts
-
-
-def selfrepair_bulk_bar():
-    buttons = []
-    for act in ("promote", "skip"):
-        label, confirm = SELFREPAIR_ACTION_LABELS.get(act, (act, True))
-        attrs = 'data-needs-selection'
-        if confirm:
-            attrs += (f' data-confirm="{esc(label)} {{n}} task(s)?\n\nWritten to hermes-memory and '
-                      f'announced in FleetOps."')
-        buttons.append(f'<button type="submit" name="action" value="{esc(act)}" {attrs}>'
-                       f'{esc(label)} selected</button>')
-    return ('<p style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0">'
-            '<button type="button" data-select="all">select all</button>'
-            '<button type="button" data-select="none">select none</button>'
-            '<span class="note" style="margin:0"><b data-count>0</b> selected</span>'
-            '<span style="flex:1"></span>' + "".join(buttons) + '</p>')
-
-
-def diff_preview(diff_text):
-    if not diff_text:
-        return '<span class="empty">no diff recorded</span>'
-    return f'<details><summary>diff</summary><pre class="mono">{esc(diff_text)}</pre></details>'
-
-
-def render_selfrepair(state_filter="verified"):
-    blocked = selfrepair_decide_unavailable()
-    tasks, detail, total, state_counts = read_selfrepair_tasks(state_filter)
-    summary = " · ".join(f'<span class="pill s-{esc(k)}">{esc(k)} {v:,}</span>'
-                         for k, v in sorted(state_counts.items()))
-    sopts = [f'<option value="verified"{" selected" if state_filter == "verified" else ""}>'
-             f'verified (awaiting a decision)</option>',
-             f'<option value="all"{" selected" if state_filter == "all" else ""}>'
-             f'(every state)</option>']
-    for s in sorted(state_counts):
-        if s == "verified":
-            continue
-        sel = " selected" if s == state_filter else ""
-        sopts.append(f'<option value="{esc(s)}"{sel}>{esc(s)} only</option>')
-    filter_form = (f'<form method="get"><select name="state">{"".join(sopts)}</select> '
-                   f'<button type="submit">show</button></form>')
-    rows = []
-    for t in tasks:
-        d = detail.get(t["id"], {})
-        state = t["state"] or "?"
-        legal = [] if blocked else selfrepair_legal_actions(state)
-        pick = (f'<input type="checkbox" name="task_id" value="{esc(t["id"])}" '
-                f'aria-label="select {esc(t["id"])}">' if legal and SELFREPAIR_GATE
-                else '<span class="empty">—</span>')
-        pr_cell = (f'<a href="{esc(d.get("pr_url"))}">PR</a>' if d.get("pr_url")
-                   else '<span class="empty">none</span>')
-        review = d.get("review") or {}
-        review_cell = (f'{esc(review.get("recommendation", ""))}'
-                       f'<br><span class="note" style="margin:0">{esc(review.get("reasoning", ""))}</span>'
-                       if review else '<span class="empty">not yet reviewed</span>')
-        problem = (d.get("problem") or "")
-        problem_cell = esc(problem[:200] + ("…" if len(problem) > 200 else ""))
-        rows.append([
-            pick,
-            f'<span class="pill s-{esc(state)}">{esc(state)}</span>',
-            esc(d.get("domain") or "unregistered"),
-            f'<span class="mono">{esc(d.get("path") or "")}</span>',
-            problem_cell,
-            f"{d.get('round_count', 0)}",
-            diff_preview(d.get("diff")),
-            pr_cell,
-            review_cell,
-            esc(when(t["updated_at"])),
-        ])
-    if not blocked:
-        note = (f'{summary}<br>Showing {len(rows)} of {total:,} matching this filter, capped at '
-                f'{MAX_SELFREPAIR_ROWS}. Deciding here writes the same transition, through the '
-                f'same code, as replying <span class="mono">promote|skip &lt;id&gt;</span> in '
-                f'FleetOps — and is announced there too, tagged <span class="mono">fleetops-ui'
-                f'</span>. This is the registered-PR mechanism\'s own review surface (§4.6-4.7); '
-                f'merging a PR does not itself promote anything yet.')
-    else:
-        note = (f'{summary}<br>Showing {len(rows)} of {total:,} matching this filter, capped at '
-                f'{MAX_SELFREPAIR_ROWS}. <b>Decide buttons are unavailable</b> and are not '
-                f'rendered, because {esc(blocked)}. The reports on this page are unaffected.')
-    body = f'<p class="note">{note}</p>' + table(
-        ["", "state", "domain", "path", "problem", "rounds", "diff", "PR", "daily review",
-         "updated"], rows)
-    if blocked:
-        return (filter_form + '<p class="err"><b>Decide is unavailable.</b> ' + esc(blocked) +
-                '</p>' + body)
-    bar = selfrepair_bulk_bar()
-    return (filter_form +
-            f'<form method="post" action="/selfrepair/decide" data-decide>'
-            f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
-            f'{bar}{body}{bar}</form>')
-
-
-SELFREPAIR_FUNNEL_DAYS = 30
-SELFREPAIR_EFFECT_DAYS = 7
-
-
-def selfrepair_funnel(events):
-    """Counts for the "Is it working?" funnel from outcome-log events (pure, offline-testable)."""
-    f = {"seen": 0, "submitted_fix": 0, "submitted_test": 0, "generated": {}, "verified_ok": 0,
-         "verified_failed": 0, "failed_checks": {}, "incomplete": 0, "reverted": 0,
-         "promote": 0, "skip": 0, "skip_reasons": {}, "recurring": 0}
-    for e in events:
-        kind = e.get("event")
-        if kind == "seen":
-            n = e.get("count") or 1
-            f["seen"] += n
-            if not e.get("submitted"):
-                reason = re.sub(r"\d+", "N", (e.get("reason") or "")[:70])
-                f["skip_reasons"][reason] = f["skip_reasons"].get(reason, 0) + n
-        elif kind == "recurring":
-            f["recurring"] += 1
-        elif kind == "submitted":
-            f["submitted_test" if e.get("role") == "test" else "submitted_fix"] += 1
-        elif kind == "generated":
-            out = e.get("outcome") or "?"
-            f["generated"][out] = f["generated"].get(out, 0) + 1
-        elif kind == "verified":
-            if e.get("ok"):
-                f["verified_ok"] += 1
-            else:
-                f["verified_failed"] += 1
-                check = (e.get("failed") or "?").split(":")[0][:60]
-                f["failed_checks"][check] = f["failed_checks"].get(check, 0) + 1
-        elif kind == "incomplete":
-            f["incomplete"] += 1
-        elif kind == "reverted":
-            f["reverted"] += 1
-        elif kind == "decided" and e.get("action") in ("promote", "skip"):
-            f[e["action"]] += 1
-    return f
-
-
-def selfrepair_effect(events, now=None, days=SELFREPAIR_EFFECT_DAYS):
-    """For each fix approved for promotion: its incident's occurrences in the `days` before the
-    approval and in the `days` after it (or since, if fewer have passed). Pure."""
-    now = time.time() if now is None else now
-    window = days * 86400
-    signature_of = {e["task_id"]: e.get("signature") for e in events
-                    if e.get("event") == "submitted" and e.get("task_id")}
-    rows = []
-    for e in events:
-        if e.get("event") != "decided" or e.get("action") != "promote":
-            continue
-        sig = signature_of.get(e.get("task_id"))
-        if not sig:
-            continue
-        at = e["ts"]
-        seen = [(x["ts"], x.get("count") or 1) for x in events if x.get("event") == "seen" and x.get("signature") == sig]
-        before = sum(n for t, n in seen if at - window <= t < at)
-        after = sum(n for t, n in seen if at <= t < at + window)
-        rows.append({"task_id": e["task_id"], "signature": sig, "approved_at": at,
-                     "before": before, "after": after, "days_after": min(days, (now - at) / 86400)})
-    return rows
-
-
-def render_selfrepair_funnel():
-    events = sr_outcomes.read(time.time() - SELFREPAIR_FUNNEL_DAYS * 86400)
-    if not events:
-        return ('<p class="empty">No outcomes recorded yet. The outcome log started '
-                '2026-11-13; it fills as findings arrive.</p>')
-    f = selfrepair_funnel(events)
-    gen = ", ".join(f"{esc(k)} {v:,}" for k, v in sorted(f["generated"].items())) or "none"
-    checks = ", ".join(f"{esc(k)} {v:,}" for k, v in sorted(f["failed_checks"].items(), key=lambda kv: -kv[1])[:4])
-    skips = ", ".join(f"{esc(k)} {v:,}" for k, v in sorted(f["skip_reasons"].items(), key=lambda kv: -kv[1])[:4])
-    rows = [
-        ["findings seen", f"{f['seen']:,}", skips and f"not submitted: {skips}"],
-        ["fixes submitted", f"{f['submitted_fix']:,}", ""],
-        ["generation results", f"{sum(f['generated'].values()):,}", gen],
-        ["verification passed", f"{f['verified_ok']:,}", ""],
-        ["verification failed", f"{f['verified_failed']:,}", checks],
-        ["tests submitted (after their fix verified)", f"{f['submitted_test']:,}", ""],
-        ["fixes left incomplete (their test failed)", f"{f['incomplete']:,}", ""],
-        ["failed commits reverted", f"{f['reverted']:,}", ""],
-        ["approved for promotion / declined", f"{f['promote']:,} / {f['skip']:,}", ""],
-        ["promoted fixes whose incident came back", f"{f['recurring']:,}", ""],
-    ]
-    body = table(["last 30 days", "count", "detail"], rows)
-    effect = selfrepair_effect(events)
-    if effect:
-        erows = [[f'<span class="mono">{esc(r["task_id"])}</span>', esc(r["signature"]),
-                  esc(when(r["approved_at"])), f"{r['before']:,}",
-                  f"{r['after']:,} in {r['days_after']:.1f} days"] for r in effect]
-        body += table(["task", "incident", "approved", f"seen {SELFREPAIR_EFFECT_DAYS}d before",
-                       "seen since"], erows)
-    else:
-        body += '<p class="empty">No fix approved for promotion yet, so no before/after to show.</p>'
-    return body
-
-
-def page_selfrepair(query=None):
-    query = query or {}
-    state_filter = (query.get("state") or ["verified"])[0]
-    body = results_banner(query)
-    domains = sr_domains.load_domains()
-    dom_note = ("No domains are registered yet — every task below is "
-                 "<span class=\"mono\">unregistered</span>. This is the expected starting state "
-                 "(FLEET_SELFREPAIR_DESIGN.md §8.2): the registry/PR/review/UI pieces are built to "
-                 "work with zero domains before any is added." if not domains else
-                 f"{len(domains)} domain(s) registered: " +
-                 ", ".join(esc(d.get("name", "?")) for d in domains) + ".")
-    body += section("Is it working?", "From the self-repair outcome log: what each stage did, "
-                    "and whether an approved fix made its incident rarer.", render_selfrepair_funnel)
-    body += section("Self-repair tasks", dom_note, lambda: render_selfrepair(state_filter))
-    return shell("Self-repair", body)
 
 
 # ── S21c: models and usage ────────────────────────────────────────────────────────────────────
@@ -3501,13 +3107,12 @@ ROUTES = {
     "/market/history": page_market_history,
     "/market/company": page_market_company,
     "/status": page_system_status,
-    "/selfrepair": page_selfrepair,
     "/budget": page_budget,
 }
 
 # Where a decide POST redirects back to -- keyed by the decide path itself, so do_POST's tail
 # dispatch needs no path-specific branching beyond picking the right apply_* function.
-DECIDE_REDIRECT_BASE = {"/backlog/decide": "/backlog", "/selfrepair/decide": "/selfrepair"}
+DECIDE_REDIRECT_BASE = {"/backlog/decide": "/backlog"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3575,25 +3180,21 @@ class Handler(BaseHTTPRequestHandler):
                                            f'{esc(type(exc).__name__)}: {esc(exc)}</div>'))
 
     def do_POST(self):
-        """This service's only four write routes.
+        """This service's only three write routes.
 
         A GET never changes state — every write arrives here as a form POST, so a link, a
         prefetch or a crawler cannot decide anything, add a monitored ticker, or fix a budget
-        category. Body-length cap and CSRF check are shared by all four routes below; only the
-        field names and the action taken differ. /selfrepair/decide (S48,
-        FLEET_SELFREPAIR_DESIGN.md §4.8) is the third, added alongside /backlog/decide rather
-        than merged into it — two independently-reasoned-about gates (model-scout's, self-
-        repair's own) stay two routes, the same way their own TRANSITIONS tables stay two
-        separate dicts. /budget/classify (direct operator request) is the fourth, and the first
-        shaped as one form per row rather than a bulk checkbox-select over same-shaped rows —
-        each transaction's fix is independent, so it gets its own route branch below rather than
-        being forced into the task_id/apply_fn shape the other three share."""
+        category. Body-length cap and CSRF check are shared by all three routes below; only the
+        field names and the action taken differ. /budget/classify (direct operator request) is
+        the odd one out, and the first shaped as one form per row rather than a bulk
+        checkbox-select over same-shaped rows — each transaction's fix is independent, so it gets
+        its own route branch below rather than being forced into the task_id/apply_fn shape the
+        other two share."""
         parsed = urllib.parse.urlparse(self.path)
         if not self._authed():
             return
         path = parsed.path.rstrip("/")
-        if path not in ("/backlog/decide", "/market/monitor/add", "/selfrepair/decide",
-                        "/budget/classify"):
+        if path not in ("/backlog/decide", "/market/monitor/add", "/budget/classify"):
             self._send(404, shell("Not found", '<p class="empty">No such route.</p>'))
             return
         try:
@@ -3674,12 +3275,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # Several task_id fields, one action -- multi-select posts the same shape as a single row.
-        # /backlog/decide and /selfrepair/decide share this exact shape, differing only in which
-        # gate-backed apply function actually runs the transition.
         task_ids = [i for i in (form.get("task_id") or []) if i]
         action = (form.get("action") or [""])[0]
         who = tailnet_identity(self.headers)
-        apply_fn = apply_decisions if path == "/backlog/decide" else apply_selfrepair_decisions
+        apply_fn = apply_decisions
         # Log the request before acting on it. On 2026-10-16 the journal held only a 303 for two
         # failed decides, so neither the action nor the candidates could be recovered afterwards
         # and the operator's selection could not be replayed.
@@ -3714,11 +3313,9 @@ def main():
         # once at startup rather than letting every decide fail with a vague write error.
         log("WARNING: no MEMORY_TOKEN — the reports work, the decide buttons will not")
     load_gate()
-    load_selfrepair_gate()
     log(f"listening on {BIND}:{PORT} "
         f"(reports read-only; write routes /backlog/decide "
-        f"[{'armed' if GATE and MEMORY_TOKEN else 'DISABLED'}], /selfrepair/decide "
-        f"[{'armed' if SELFREPAIR_GATE and MEMORY_TOKEN else 'DISABLED'}], /budget/classify "
+        f"[{'armed' if GATE and MEMORY_TOKEN else 'DISABLED'}], /budget/classify "
         f"[armed -- finance.db, no MEMORY_TOKEN needed])")
     ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
 
