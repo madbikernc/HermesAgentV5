@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-# Version: 2.7.0
+# Version: 2.8.0
+#
+# 2.8.0 (2026-12-06) — S40 Layer 3 (egress guard) decommissioned fleet-wide: removed the
+# "memory-turns:egress-block" domain entirely -- handle_egress_guard_denial() and every helper
+# exclusive to it (build_egress_problem(), resolve_caller_path(), egress_cooldown_active()/
+# record_egress_submission(), task_is_active()/fetch_task_state_or_none()/ACTIVE_TASK_STATES/
+# UNKNOWN_TASK_STATE), its HANDLERS entry, and its EGRESS_GUARD_OWN_MODULE/
+# EGRESS_COOLDOWN_SECONDS/SELF_REPAIR_READ_TOOL config (the last of these had no other caller).
+# tools/hermes_egress_guard.py itself is archived to infra/hermes-egress-guard-archive-12-2026/,
+# so this domain's own detection source (`_record_denial()`'s writes to hermes-memory's `turns`
+# table) no longer exists either -- removing the domain isn't just cleanup, there is nothing left
+# to detect. HANDLERS is now empty; domains.json's own "egress-guard" entry (domain #2) is
+# removed the same way domain #1 (minecraft-ops) was on 2026-12-05 (see its own `_comment`). The
+# generic dispatch loop/bootstrap/budget machinery this domain shared with the already-removed
+# minecraft-ops domain (submit_task(), SOURCE_POLLERS, poll_once()'s own domain iteration) is
+# unaffected -- it degrades gracefully with zero domains registered, exactly as 2.7.0 already
+# proved it does with one.
 #
 # 2.7.0 (2026-12-05) — botworld decommission: removed the "buzz:minecraft-ops" domain entirely --
 # handle_minecraft_bots_buzz() and every helper exclusive to it (parse_triage_body/
@@ -141,7 +157,9 @@
 # iterates every domain whose switch is on (hermes_self_repair_domains.domain_switch_on()), looks
 # up a poller by that domain's own detection_source SCHEME (SOURCE_POLLERS, keyed by the text
 # before the first `:` — "buzz", "memory-turns"), and that poller looks up a handler by the domain's
-# full detection_source string (HANDLERS). One concrete instance exists today:
+# full detection_source string (HANDLERS). No concrete instance exists today — both domains built
+# against this bridge have since been fully decommissioned, HANDLERS is empty, and domains.json
+# registers nothing:
 #
 #   - "buzz:minecraft-ops" (domain #1, minecraft-bots) was removed 2026-12-05 as part of the
 #     Minecraft botworld decommission: handle_minecraft_bots_buzz() and every helper exclusive to
@@ -149,21 +167,24 @@
 #     resolution call, the fix+test "completeness" linking, OOM/process-exit deferral, the
 #     seen/outage logging) are gone, along with the ROUTER_URL/MIN_SEVERITY/SIGNATURE_*/
 #     MAX_FILE_CHARS/SWEEP_SECONDS/OOM_GROUP_SECONDS/PROCESS_EXIT_DEFER_SECONDS/SEEN_LOG_SECONDS/
-#     OUTAGE_NOTICE_SECONDS config they existed only to support. The generic dispatch loop
-#     (poll_once()'s own "unhandled detection_source — skipping, not guessing" branch) degrades
-#     gracefully if this domain is still switched on in domains.json; disabling it there is a
-#     separate, not-yet-done step, out of this file's own scope.
-#   - "memory-turns:egress-block" (domain #2, egress-guard): tools/hermes_egress_guard.py's own
-#     `_record_denial()` already writes a structured (caller/attempted/reason) turn per denial —
-#     handle_egress_guard_denial() needs no model guess at all, since `caller` already names the
-#     real offending script's basename. Resolved to a real repo path by trying the read tool's own
-#     `read` operation across every allowlisted prefix; a caller that resolves to nothing real, or
-#     to tools/hermes_egress_guard.py itself (this mechanism must never generate a task asking to
-#     change the security control that reported the denial), is refused, not guessed at. This
-#     domain registers no completeness rule (§4.3's own "a domain with no rule beyond Step 4's
-#     baseline simply registers none") — one task, no link, per finding.
+#     OUTAGE_NOTICE_SECONDS config they existed only to support.
+#   - "memory-turns:egress-block" (domain #2, egress-guard) was removed 2026-12-06 as part of the
+#     S40 Layer 3 (egress guard) fleet-wide decommission: handle_egress_guard_denial() and every
+#     helper exclusive to it (build_egress_problem(), resolve_caller_path(),
+#     egress_cooldown_active()/record_egress_submission(), task_is_active()/
+#     fetch_task_state_or_none()) are gone, along with the EGRESS_GUARD_OWN_MODULE/
+#     EGRESS_COOLDOWN_SECONDS/SELF_REPAIR_READ_TOOL config they existed only to support. Its own
+#     detection source stopped being written the same date tools/hermes_egress_guard.py's
+#     `_record_denial()` was archived, so removing the domain is not just cleanup -- there is
+#     nothing left for it to detect.
 #
-# A future third domain with a still-differently-shaped detection source registers its own entry in
+# Both removals left domains.json's own entry removed too (see that file's `_comment` for each),
+# unlike domain #1's own removal here, which left that step open at the time -- closed for both by
+# the time domain #2 was removed. The generic dispatch loop (poll_once()'s own "unhandled
+# detection_source — skipping, not guessing" branch, or simply nothing to iterate) degrades
+# gracefully with zero domains registered.
+#
+# Any future domain with a still-differently-shaped detection source registers its own entry in
 # SOURCE_POLLERS (if the shape is new) and HANDLERS (always) — this file's own poll_once() does not
 # change for that either. If a third domain's own shape ever again breaks that, FLEET_SELFREPAIR_
 # DESIGN.md §8.4's check has done its job a second time.
@@ -179,20 +200,11 @@
 # Config:
 #   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN   required, same as every other self-repair piece
 #   MEMORY_DB                   default /mnt/hermes-data/memory/memory.db -- direct read-only
-#                               sqlite access for the memory-turns source poller (same reason
-#                               hermes-fleetops-ui.py's own read_egress_blocks() uses it: no cheap
-#                               live route for "turns after id N" otherwise)
-#   SELF_REPAIR_READ_TOOL       default ~/HermesAgentV5/tools/hermes-self-repair-read.py -- used
-#                               (as a subprocess, never imported) for its `read` operation, to
-#                               validate a path before ever trusting it
+#                               sqlite access for the memory-turns source poller: no cheap live
+#                               route for "turns after id N" otherwise
 #   POLL_SECONDS                default 20 -- how often each on-switch domain's source is polled
 #   MAX_SUBMISSIONS_PER_POLL    default 3 -- a per-cycle safety valve shared by every source, not
 #                               §6's own still-open "daily action cap" question
-#   EGRESS_COOLDOWN_SECONDS     default 3600 -- egress-guard only; a caller with an actively-
-#                               progressing task already submitted for it is never given a second
-#                               one, and even once it concludes, a new one waits out the rest of
-#                               this window (1.1.0/2.1.0's bootstrap/budget protections cover the
-#                               cross-domain burst case; this covers one caller looping on its own)
 #   BRIDGE_STATE_DIR            default ~/.hermes/state/selfrepair-bridge -- durable cursor per
 #                               source so a restart never re-processes old findings, and a source
 #                               with no cursor yet is seeded at its current tip, never replayed
@@ -202,7 +214,6 @@ import json
 import os
 import re
 import sqlite3
-import subprocess
 import sys
 import time
 import urllib.error
@@ -220,11 +231,8 @@ BUZZ_TOKEN = os.environ.get("BUZZ_TOKEN", "")
 MEMORY_URL = os.environ.get("MEMORY_URL", f"http://{SPARK_IP}:8102").rstrip("/")
 MEMORY_TOKEN = os.environ.get("MEMORY_TOKEN", "")
 MEMORY_DB = os.environ.get("MEMORY_DB", "/mnt/hermes-data/memory/memory.db")
-SELF_REPAIR_READ_TOOL = os.environ.get(
-    "SELF_REPAIR_READ_TOOL", str(Path.home() / "HermesAgentV5" / "tools" / "hermes-self-repair-read.py"))
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "20"))
 MAX_SUBMISSIONS_PER_POLL = int(os.environ.get("MAX_SUBMISSIONS_PER_POLL", "3"))
-EGRESS_COOLDOWN_SECONDS = int(os.environ.get("EGRESS_COOLDOWN_SECONDS", "3600"))
 now_fn = time.time  # the offline tests replace this
 STATE_DIR = Path(os.environ.get(
     "BRIDGE_STATE_DIR", str(Path.home() / ".hermes" / "state" / "selfrepair-bridge")))
@@ -235,7 +243,6 @@ BRIDGE_AGENT = "selfrepair-bridge"
 # work. hermes-memory's own "agent" field (BRIDGE_AGENT above) is unconstrained free text, so that
 # one IS its own honest, distinct identity.
 BUZZ_FROM = "selfrepair"
-EGRESS_GUARD_OWN_MODULE = "hermes_egress_guard.py"
 
 
 class BudgetExhausted(Exception):
@@ -290,46 +297,6 @@ def save_state(state):
     (STATE_DIR / "state.json").write_text(json.dumps(state))
 
 
-def build_egress_problem(payload):
-    caller = payload.get("caller") or "(unknown caller)"
-    attempted = payload.get("attempted") or "(unknown destination)"
-    reason = payload.get("reason") or "(no reason recorded)"
-    return (
-        f"hermes-egress-guard denied an outbound call from {caller} to {attempted} "
-        f"(reason: {reason}). Fix {caller}'s OWN behavior so it no longer needs this destination, "
-        f"or (only if the destination is genuinely required for this script's real job) register "
-        f"it correctly in the egress guard's tool registry via the normal registry process -- "
-        f"NEVER weaken, bypass, or special-case tools/hermes_egress_guard.py itself to stop "
-        f"denying this. This incident is a security control doing its job; the fix belongs in the "
-        f"caller, not the gate."
-    )
-
-
-# --- Network-touching glue (not offline-tested; see this file's own header) ---------------------
-
-def resolve_caller_path(caller):
-    """No model call -- `caller` already names the real offending script's own basename
-    (tools/hermes_egress_guard.py's own check_destination() docstring). Tried against every
-    allowlisted top-level prefix via the read tool's own `read` operation, the same
-    exists-and-is-allowlisted check every other self-repair path already goes through; the first
-    prefix where that succeeds wins. Returns None (never a guess) if none do, or if the only match
-    is the egress guard's own module -- this mechanism must never generate a task asking to change
-    the security control that reported the denial."""
-    if not caller or "/" in caller or caller in ("", ".", ".."):
-        return None
-    if caller == EGRESS_GUARD_OWN_MODULE or caller == EGRESS_GUARD_OWN_MODULE.replace("_", "-"):
-        return None
-    for prefix in ("tools", "services", "skills", "agents"):
-        candidate = f"{prefix}/{caller}"
-        proc = subprocess.run(
-            [sys.executable, SELF_REPAIR_READ_TOOL, "read", candidate],
-            capture_output=True, text=True, timeout=30,
-        )
-        if proc.returncode == 0:
-            return candidate
-    return None
-
-
 def task_exists(task_id):
     try:
         _get(f"{MEMORY_URL}/tasks/{task_id}", MEMORY_TOKEN)
@@ -357,93 +324,7 @@ def submit_task(path, problem):
     return task_id
 
 
-ACTIVE_TASK_STATES = {
-    "drafting", "third-party-review", "static-scan", "security-review",
-    "security-meta-review", "done", "verified", "awaiting-completeness",
-    "promotion-approved",
-}
-UNKNOWN_TASK_STATE = "__unknown__"  # lookup failed -- treated as active, the conservative direction
-
-
-def task_is_active(state):
-    """True if a task in this state is still actively progressing toward a human decision (or
-    its state couldn't be determined at all -- fetch_task_state_or_none()'s own sentinel, treated
-    as active so a transient hermes-memory outage doesn't cause a flood of duplicate submissions;
-    EGRESS_COOLDOWN_SECONDS is the backstop for that case, not this function). False for every
-    concluded state (blocked/error/unresolved/dead/verify-failed/promotion-declined/promoted/
-    anything else not recognized as active) -- a concluded task releases the cooldown immediately,
-    no reason to keep waiting once a human has decided or the pipeline has already given up."""
-    if state is None:
-        return False
-    if state == UNKNOWN_TASK_STATE:
-        return True
-    if state in ACTIVE_TASK_STATES:
-        return True
-    return state.startswith("review-round-")
-
-
-def fetch_task_state_or_none(task_id):
-    try:
-        return _get(f"{MEMORY_URL}/tasks/{task_id}", MEMORY_TOKEN).get("state")
-    except Exception:
-        return UNKNOWN_TASK_STATE
-
-
-def egress_cooldown_active(caller, state, now):
-    """Returns True if a new egress-guard submission for `caller` should be SKIPPED -- only when
-    BOTH the prior task submitted for this caller is still actively progressing AND fewer than
-    EGRESS_COOLDOWN_SECONDS have passed since it was submitted. Either condition alone ends the
-    cooldown (see task_is_active()'s own docstring for why)."""
-    record = (state.get("egress_cooldown") or {}).get(caller)
-    if not record:
-        return False
-    if now - record.get("submitted_at", 0) >= EGRESS_COOLDOWN_SECONDS:
-        return False
-    return task_is_active(fetch_task_state_or_none(record.get("task_id")))
-
-
-def record_egress_submission(state, caller, task_id, now):
-    state.setdefault("egress_cooldown", {})[caller] = {"task_id": task_id, "submitted_at": now}
-    save_state(state)
-
-
-def handle_egress_guard_denial(finding, domain, budget, state):
-    payload = finding.get("payload", {})
-    caller = payload.get("caller")
-    if not caller:
-        log("skipping egress denial: no caller in payload")
-        return
-
-    now = time.time()
-    if egress_cooldown_active(caller, state, now):
-        log(f"skipping egress denial from {caller!r}: a task for this caller is already active "
-            f"or was submitted too recently (EGRESS_COOLDOWN_SECONDS={EGRESS_COOLDOWN_SECONDS})")
-        return
-
-    if budget["remaining"] <= 0:
-        raise BudgetExhausted()
-
-    fix_path = resolve_caller_path(caller)
-    if not fix_path:
-        log(f"skipping egress denial: caller {caller!r} did not resolve to a real, allowlisted, "
-            f"non-egress-guard path")
-        return
-
-    problem = build_egress_problem(payload)
-    try:
-        fix_task_id = submit_task(fix_path, problem)
-    except Exception as exc:
-        log(f"submission failed: {exc}")
-        return
-    budget["remaining"] -= 1
-    record_egress_submission(state, caller, fix_task_id, now)
-    log(f"submitted task {fix_task_id} ({fix_path}) for domain {domain.get('name')!r} "
-        f"({budget['remaining']} submission(s) left this poll cycle)")
-
-
-HANDLERS = {
-    "memory-turns:egress-block": handle_egress_guard_denial,
-}
+HANDLERS = {}
 
 
 # --- "buzz" source poller (Buzz topic, seq-ordered) ----------------------------------------------

@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
+#
+# 1.3.0 (2026-12-06) — Direct operator instruction: S40 Layer 3 (egress guard) decommissioned
+# fleet-wide. Removed the check_destination()/EgressDenied guard blocks in ssh_run() and
+# pull_bundle() (added by 1.1.0 below) and the now-unused hermes_egress_guard import. Both
+# functions call straight through to ssh/scp again, same as before 1.1.0. Archived to
+# infra/hermes-egress-guard-archive-12-2026/, not deleted.
 #
 # 1.2.0 (2026-10-18) — S40 Phase B consolidation (design doc §8.2): matrix_notice() and
 # send_email_digest() now delegate to hermes_alert_common.py instead of rolling their own
@@ -87,7 +93,6 @@ REPO_DIR = Path(__file__).resolve().parent.parent
 VAULT_SCRIPT = str(REPO_DIR / "tools" / "vault-get-secret.sh")
 
 sys.path.insert(0, str(REPO_DIR / "tools"))
-import hermes_egress_guard  # noqa: E402
 import hermes_alert_common  # noqa: E402
 
 SSH_HOST = "linodemercury"
@@ -131,10 +136,6 @@ def run(cmd, timeout=60):
 
 
 def ssh_run(remote_cmd, timeout=60):
-    try:
-        hermes_egress_guard.check_destination(SSH_HOST, "hermes-linodemercury-watch.py")  # S40 Layer 3
-    except hermes_egress_guard.EgressDenied as exc:
-        return "", -1, str(exc)
     return run(["ssh", "-o", "ConnectTimeout=10", SSH_HOST, remote_cmd], timeout=timeout)
 
 
@@ -210,11 +211,6 @@ def list_remote_bundles():
 
 
 def pull_bundle(remote_path, dest_dir):
-    try:
-        hermes_egress_guard.check_destination(SSH_HOST, "hermes-linodemercury-watch.py")  # S40 Layer 3
-    except hermes_egress_guard.EgressDenied as exc:
-        print(f"[hermes-linodemercury-watch] {exc}", file=sys.stderr)
-        return None
     out, rc, err = run(["scp", "-q", f"{SSH_HOST}:{remote_path}", str(dest_dir)], timeout=120)
     if rc != 0:
         return None

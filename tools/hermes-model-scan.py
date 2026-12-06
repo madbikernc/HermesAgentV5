@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-06) — Direct operator instruction: S40 Layer 3 (egress guard) decommissioned
+# fleet-wide. Removed the check_destination() call in the HF Hub fetch helper (added by 1.6.0
+# below) and the now-unused hermes_egress_guard import. Archived to
+# infra/hermes-egress-guard-archive-12-2026/, not deleted.
 #
 # 1.7.0 (2026-10-18) — S40 Phase B consolidation (design doc §8.2): send_email() now delegates to
 # hermes_alert_common.py instead of rolling its own password fetch/SMTP -- this file's own
@@ -117,7 +122,6 @@ import requests
 
 TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
-import hermes_egress_guard  # noqa: E402
 import hermes_alert_common  # noqa: E402
 
 HF_API = "https://huggingface.co/api/models"
@@ -247,7 +251,6 @@ def _hf_get(params, timeout=30, attempts=4):
     can now brush HF's rate limit on the listing calls alone. Without backoff
     a 429 on one tag silently empties that whole category — the same class of
     quiet partial failure the expand[] bugs above already caused once."""
-    hermes_egress_guard.check_destination(HF_API, "hermes-model-scan.py")  # S40 Layer 3
     delay = 5.0
     last = None
     for attempt in range(attempts):

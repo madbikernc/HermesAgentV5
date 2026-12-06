@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 2.0.0
+#
+# 2.0.0 (2026-12-06) — Direct operator instruction: S40 Layer 3 (egress guard) decommissioned
+# fleet-wide, archived to infra/hermes-egress-guard-archive-12-2026/. Removed the two
+# check_destination() calls (tavily_resolve()/brave_resolve(), a fixed-known-destination policy
+# check this file no longer needs). fetch_public_url() is different -- real SSRF-safety for
+# fetching an arbitrary URL extracted from untrusted content, the only one of its kind in the
+# fleet -- so, direct operator decision, it's INLINED here instead of removed: this file now
+# carries its own copy of UnsafeFetchTarget/TooManyRedirects/_assert_public_fetch_target/
+# fetch_public_url, no longer imports hermes_egress_guard at all. Behavior unchanged for every
+# real call site; only the dependency moved.
 #
 # 1.1.0 (2026-12-04) — direct operator request: the operator's real Tavily plan is 1,000 API
 # credits/month, not an unlimited resource the old TAVILY_RESOLVE_PER_RUN=12 throttle was
@@ -64,11 +74,11 @@
 #      (TAVILY_RESOLVE_PER_RUN) -- hermes-websearch.py's own header documents a "never
 #      automatic, never first-resort" search philosophy this background use is in real tension
 #      with, hence the deliberately small default rather than clearing the backlog fast.
-#   2. Fetch it through hermes_egress_guard.fetch_public_url() (1.3.0) -- never a raw urllib
-#      call. The candidate's title/URL ultimately originates from untrusted, LLM-extracted
-#      third-party content (podcast transcripts, news articles), so this goes through the new
-#      SSRF-safe primitive built specifically for this, not the registry-based
-#      check_destination() (wrong tool for an arbitrary, previously-unknown destination).
+#   2. Fetch it through this file's own fetch_public_url() -- never a raw urllib call. The
+#      candidate's title/URL ultimately originates from untrusted, LLM-extracted third-party
+#      content (podcast transcripts, news articles), so this goes through an SSRF-safe
+#      primitive built specifically for that (1.2.0; inlined locally since 2.0.0 -- see that
+#      function's own header comment).
 #   3. Extract real text: a PDF (an arXiv paper, or anything else that resolves to one) via
 #      hermes_doc_to_markdown.py (already a dependency, pymupdf4llm); everything else via a
 #      small stdlib-only HTML extractor (no bs4 — matches hermes-market-sync.py's own stated
@@ -103,24 +113,25 @@ vec_chunks).
 """
 import argparse
 import datetime
+import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
+from collections import namedtuple
 from html.parser import HTMLParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hermes_doc_to_markdown as doc2md  # noqa: E402
-import hermes_egress_guard  # noqa: E402
 import hermes_injection_guard  # noqa: E402
 import hermes_rag_common as rag  # noqa: E402
-
-CALLER = "hermes-rag-discovery-acquire.py"
 
 REPO_DIR = str(Path.home() / "HermesAgentV5")
 VAULT_SCRIPT = f"{REPO_DIR}/tools/vault-get-secret.sh"
@@ -166,6 +177,102 @@ USER_AGENT = ("Mozilla/5.0 (compatible; HermesRAGAcquire/1.0; "
 
 VALID_TYPES = {"book", "paper", "podcast", "article", "site", "other"}
 ABOUT_PAGE_TYPES = {"book", "podcast"}
+
+# ── SSRF-safe fetch of an arbitrary, previously-unknown public URL ────────────────────────────
+#
+# Inlined here (2026-12-06), not imported from hermes_egress_guard.py (decommissioned/archived to
+# infra/hermes-egress-guard-archive-12-2026/ -- that module's Layer 3 destination-allowlist
+# policy is fleet-wide removed). This is NOT that policy: it's basic SSRF safety for fetching a
+# URL that originates from untrusted, LLM-extracted third-party content (a search result, a
+# scraped title) -- the resolved target must be a real public internet address, never
+# private/loopback/link-local/cloud-metadata/fleet-internal, with every redirect hop
+# re-validated before being followed. This file is the only one in the fleet that fetches an
+# arbitrary, previously-unknown URL at all; every other real external call site has a fixed,
+# known destination and needs no equivalent.
+_INTERNAL_NETWORKS = [
+    ipaddress.ip_network("10.129.1.0/24"),    # control plane
+    ipaddress.ip_network("10.129.9.0/30"),    # data plane (bond-fabric0)
+    ipaddress.ip_network("10.129.10.0/30"),   # RDMA plane
+    ipaddress.ip_network("100.64.0.0/10"),    # tailscale tailnet (CGNAT range)
+    ipaddress.ip_network("127.0.0.0/8"),      # loopback -- this same host, not a plane
+]
+
+FetchResult = namedtuple("FetchResult", ["final_url", "status", "content_type", "body"])
+
+
+class UnsafeFetchTarget(Exception):
+    """Raised when a resolved fetch target is not a legitimate public internet address."""
+
+
+class TooManyRedirects(Exception):
+    """Raised when a redirect chain exceeds max_redirects -- a loop-safety limit."""
+
+
+def _fetch_host(url):
+    return urllib.parse.urlparse(url).hostname
+
+
+def _assert_public_fetch_target(url):
+    """Raises UnsafeFetchTarget unless `url` is a real, globally-routable http(s) target. Checks
+    every resolved address, not just the first. Known, accepted residual risk: a DNS-rebinding
+    TOCTOU between this check and the real connection a moment later is not closed -- fine for
+    this file's real threat model (untrusted input is an extracted title/search result, not an
+    attacker with live DNS control timed to this one fetch)."""
+    scheme = urllib.parse.urlparse(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        raise UnsafeFetchTarget(f"unsupported scheme {scheme!r} in {url!r}")
+    host = _fetch_host(url)
+    if not host:
+        raise UnsafeFetchTarget(f"could not parse a destination host out of {url!r}")
+    try:
+        candidates = [ipaddress.ip_address(host)]
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError as exc:
+            raise UnsafeFetchTarget(f"could not resolve host {host!r}: {exc}") from exc
+        candidates = {ipaddress.ip_address(info[4][0]) for info in infos}
+    for ip in candidates:
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
+                or ip.is_reserved or ip.is_unspecified
+                or any(ip in net for net in _INTERNAL_NETWORKS)):
+            raise UnsafeFetchTarget(f"{host!r} resolves to non-public address {ip}")
+
+
+class _NoFollowRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Turns every 3xx into a raised HTTPError instead of urllib's default silent auto-follow --
+    fetch_public_url()'s own redirect loop re-validates each hop's Location before connecting to
+    it, closing the classic redirect-based SSRF bypass."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def fetch_public_url(url, timeout=30, max_bytes=5_000_000, max_redirects=5, headers=None):
+    """The actual outbound fetch for an arbitrary, previously-unknown public URL. Re-validates
+    every redirect hop before following it. Raises UnsafeFetchTarget on an unsafe target or an
+    oversized response, TooManyRedirects past `max_redirects`, or lets a non-redirect
+    HTTPError/URLError propagate as-is."""
+    opener = urllib.request.build_opener(_NoFollowRedirectHandler)
+    current = url
+    for _ in range(max_redirects + 1):
+        _assert_public_fetch_target(current)
+        req = urllib.request.Request(current, headers=headers or {})
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                body = resp.read(max_bytes + 1)
+                if len(body) > max_bytes:
+                    raise UnsafeFetchTarget(f"response from {current!r} exceeded {max_bytes} bytes")
+                return FetchResult(current, resp.status, resp.headers.get("Content-Type", ""), body)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (301, 302, 303, 307, 308):
+                location = exc.headers.get("Location")
+                if not location:
+                    raise UnsafeFetchTarget(f"redirect from {current!r} with no Location header") from exc
+                current = urllib.parse.urljoin(current, location)
+                continue
+            raise
+    raise TooManyRedirects(f"exceeded {max_redirects} redirects starting from {url!r}")
 
 ARXIV_ABS_RE = re.compile(r"^https?://arxiv\.org/abs/([^/?#]+)", re.I)
 CITATION_URL_RE = re.compile(r"https?://\S+")
@@ -325,10 +432,8 @@ def html_to_text(html):
 def tavily_resolve(title, candidate_type, api_key):
     """Local duplicate of hermes-websearch.py's own tavily_search() shape -- duplicated rather
     than imported, same hyphenated-filename convention every other cross-tool reuse in this
-    project already follows. check_destination() covers only this fixed, known Tavily
-    destination; the actual webpage/PDF this resolves to goes through fetch_public_url()
-    instead (see that function's own docstring for why)."""
-    hermes_egress_guard.check_destination(TAVILY_URL, CALLER)
+    project already follows. The actual webpage/PDF this resolves to goes through
+    fetch_public_url() above instead (see that function's own docstring for why)."""
     hint = {"book": "book", "podcast": "podcast episode", "paper": "research paper"}.get(candidate_type, "")
     query = f"{title} {hint}".strip()
     body = {
@@ -345,12 +450,9 @@ def tavily_resolve(title, candidate_type, api_key):
 
 def brave_resolve(title, candidate_type, api_key):
     """Second resolver (1.1.0), used only once this month's tracked Tavily usage has reached
-    TAVILY_MONTHLY_BUDGET -- see resolve_url(). Same check_destination()-then-fetch_public_url()
-    split as tavily_resolve(): this call only covers the Brave search itself (a fixed, known
-    destination); the actual page it resolves to still goes through fetch_public_url(). Brave's
-    Web Search API is a GET with the key in a header, not a JSON POST body like Tavily's, so
-    this can't share tavily_resolve()'s _post() helper."""
-    hermes_egress_guard.check_destination(BRAVE_URL, CALLER)
+    TAVILY_MONTHLY_BUDGET -- see resolve_url(). The page this resolves to still goes through
+    fetch_public_url() above. Brave's Web Search API is a GET with the key in a header, not a
+    JSON POST body like Tavily's, so this can't share tavily_resolve()'s _post() helper."""
     hint = {"book": "book", "podcast": "podcast episode", "paper": "research paper"}.get(candidate_type, "")
     query = f"{title} {hint}".strip()
     url = f"{BRAVE_URL}?q={urllib.parse.quote(query)}&count={BRAVE_MAX_RESULTS}"
@@ -421,8 +523,8 @@ def fetch_and_extract(url, candidate_type):
     as a `paper` can resolve to an HTML page)."""
     arxiv_pdf = arxiv_pdf_url_if_match(url)
     fetch_url = arxiv_pdf or url
-    result = hermes_egress_guard.fetch_public_url(
-        fetch_url, CALLER, timeout=FETCH_TIMEOUT, max_bytes=MAX_FETCH_BYTES,
+    result = fetch_public_url(
+        fetch_url, timeout=FETCH_TIMEOUT, max_bytes=MAX_FETCH_BYTES,
         max_redirects=MAX_REDIRECTS,
         headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/pdf,*/*"},
     )

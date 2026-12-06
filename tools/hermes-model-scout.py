@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.5.0
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-06) — Direct operator instruction: S40 Layer 3 (egress guard) decommissioned
+# fleet-wide. Removed the check_destination() call in publisher_claim() (added by 1.3.0 below)
+# and the now-unused hermes_egress_guard import. Archived to
+# infra/hermes-egress-guard-archive-12-2026/, not deleted.
 #
 # 1.5.0 (2026-10-27) — S46, direct operator request: propose() now checks a new candidate against
 # already-`TERMINAL_OR_HELD` scout candidates for the same role (new known_candidates_for_role())
@@ -180,7 +185,6 @@ watch = _load_sibling("hermes_model_watch", "hermes-model-watch.py")
 
 sys.path.insert(0, str(TOOLS))
 import hermes_benchmark_common as bc  # noqa: E402  (underscored, imports normally)
-import hermes_egress_guard  # noqa: E402
 
 
 # ── ids ───────────────────────────────────────────────────────────────────
@@ -589,7 +593,6 @@ def publisher_claim(model_id):
     try:
         url = (f"https://huggingface.co/api/models/{urllib.parse.quote(model_id)}"
                f"?expand%5B%5D=cardData&expand%5B%5D=safetensors&expand%5B%5D=pipeline_tag")
-        hermes_egress_guard.check_destination(url, "hermes-model-scout.py")  # S40 Layer 3
         with urllib.request.urlopen(url, timeout=25) as r:
             info = json.loads(r.read().decode())
     except Exception as exc:

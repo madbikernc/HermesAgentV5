@@ -1,8 +1,13 @@
 # Firmament Layer 3 — Tool-Call & Egress Guard: Target Design
 
-**Version:** 1.4.0
+**Version:** 1.5.0
 
-**Status:** All four phases executed, 2026-10-18 (§10). `tools/hermes_egress_guard.py` (Tier A) and
+**Status: Decommissioned fleet-wide, 2026-12-06 — see §10's new Phase F.** This document and
+every file it specified are archived here
+(`infra/hermes-egress-guard-archive-12-2026/`); the summary below describes the system as it
+stood while live, kept as the accurate historical record.
+
+**Status (while live):** All four phases executed, 2026-10-18 (§10). `tools/hermes_egress_guard.py` (Tier A) and
 `infra/firmament-tool-registry.yaml` exist; the five real call sites §5 named (plus two more real ones
 found while wrapping them, §3's revision note below) call `check_destination()` before reaching their
 destination, and every deny path now also runs §8's Matrix+email+record pipeline. Three real duplicate
@@ -418,6 +423,20 @@ defense-in-depth alongside this application-layer guard — no egress-firewall p
 fleet today (every existing ufw rule found is inbound), so this would be new infrastructure on top of new
 infrastructure; `[PROPOSED]` to treat it as optional, a Phase E, independent of whether Phases A-D ship.
 
+- **Phase F — decommissioned fleet-wide. Executed 2026-12-06, direct operator instruction.**
+  Every real call site's `check_destination()` wrap (Tier A) and `hermes-router.py`'s Tier B
+  tripwire were removed in place (each file's own Revision History records exactly what); this
+  design doc, `tools/hermes_egress_guard.py`, `infra/firmament-tool-registry.yaml`, and both
+  offline test suites were archived here, not deleted. One narrower exception, direct operator
+  decision: `fetch_public_url()` (S48's SSRF-safety for fetching an arbitrary, previously-unknown
+  URL) was inlined locally into `hermes-rag-discovery-acquire.py` rather than removed outright —
+  that is a different protection than Tier A/B's destination-policy enforcement, and that file is
+  the only one in the fleet that fetches an arbitrary URL at all. `hermes-self-repair-bridge.py`'s
+  "memory-turns:egress-block" domain (built in Phase D's own wake as the genericity acceptance
+  check's real second domain) was removed too, along with its `domains.json` entry — its
+  detection source stopped being written the same date. See
+  `infra/hermes-egress-guard-archive-12-2026/DECOMMISSION_INDEX.md` for the full map.
+
 ---
 
 ## Revision History
@@ -429,3 +448,4 @@ infrastructure; `[PROPOSED]` to treat it as optional, a Phase E, independent of 
 | 1.2.0 | 2026-10-18 | **Phase B executed** (§8, §10), except the report-page record's live verification. `check_destination()` now runs the Matrix+email report pipeline itself on every deny path, with a single in-flight recursion guard for the one real loop this creates (a registry-load failure denies the hi-pri email's own destination too). `hermes_alert_common.send_email()` gained `priority="critical"` (subject prefix + `Importance`/`X-Priority` headers) and now returns `True`/`False`. Corrected §8.2's "three duplicate implementations" claim after actually counting: a fleet-wide sweep found 24 independent `smtplib` users and 11 independent `matrix_notice()`s, not 3, and neither `hermes-fleet-health.py` nor `hermes-model-scout.py` (the two §8.2 originally named) turned out to have its own — the three real, in-scope duplicates were the ones Phase A's own wrapping had already touched (`hermes-model-scan.py`, `hermes-model-watch.py`, `hermes-linodemercury-watch.py`'s `send_email`s, plus that last file's own `matrix_notice`), now consolidated onto `hermes_alert_common.py`. The other ~20/~10 duplicates are recorded as an explicit, separate, out-of-scope finding, same shape as 1.1.0's external-destination survey. Extended the offline test suite (33 → 43 checks) to cover the report pipeline, the recursion guard, and the new `send_email()` behavior; the `hermes-memory` write itself (`_record_denial()`) is unit-tested but not exercised against a live `hermes-memory` instance. |
 | 1.3.0 | 2026-10-18 | **Phase C executed** (§8.4, §10). Added `/egress-blocks` to `hermes-fleetops-ui.py`, modeled on `/recommendations` as planned. Correction: §8.4's own planned gate (land `hermes-memory`'s `/turns` `since` filter, or build a truncation flag, before this page could be trusted) turned out moot, not satisfied by either option — `/recommendations` and `/backlog` never call the capped HTTP API at all, they read `hermes-memory`'s SQLite file directly via a read-only connection, and `/egress-blocks` does the same. S33's 500-row cap lives only in the HTTP JSON layer, so a direct SQL `COUNT(*)` gives an exact total with no prerequisite stage needed. S33 itself remains open as its own stage — `hermes-guard-report.py` still calls the capped endpoint and would still benefit from that fix; this finding only closes Phase C's own gate, not S33. Extended the offline test suite (`infra/hermes-fleetops-ui/tests/test_fleetops_ui.py`, 226 → 234 checks) covering ordering, an honest true-total, escaping, and a malformed/empty `raw` row degrading instead of crashing the page. |
 | 1.4.0 | 2026-10-18 | **Phase D executed** (§7 Tier B, §10) — all four phases now done. Found while building it that the router's own live chunk-by-chunk relay makes a passive post-hoc scan unable to actually "strip the tool call... fail closed" as originally written, since bytes are already gone by the time a full response exists to scan — fixed by gating a buffered/validate-then-relay path on `tools`/`functions` being present in the *request*, not by scanning every response; real traffic (which never sets either) takes the exact unchanged streaming path, paying nothing for a condition that cannot occur today. Added `hermes-router.py`'s `extract_tool_calls()` (plain JSON and OpenAI's own SSE delta-accumulation shape, reconstructed by index) and `check_tool_calls()`, plus `hermes_egress_guard.py`'s `check_tool_call()`/`is_registered_function()`/`report_denial()`. Verified live, not assumed: every real invocation denies today, because the tool's own name is the caller identity for Tier A's `check_destination()` and no registry row lists a function name among its own `allowed_callers` yet — asserted by a new offline suite (`infra/hermes-router/tests/test_tier_b.py`, 12 checks), not left as a claim. Named a real, stated limitation in the host/URL heuristic (misses a bare single-label hostname with no TLD shape) rather than silently treating it as complete. |
+| 1.5.0 | 2026-12-06 | **Phase F — decommissioned fleet-wide**, direct operator instruction. Every real `check_destination()` call site and `hermes-router.py`'s Tier B tripwire removed in place; this doc, `tools/hermes_egress_guard.py`, `infra/firmament-tool-registry.yaml`, and both offline test suites archived to `infra/hermes-egress-guard-archive-12-2026/` rather than deleted. `fetch_public_url()` (S48's SSRF-safety, a different protection than Tier A/B's destination policy) was kept, inlined locally into `hermes-rag-discovery-acquire.py` rather than archived — direct operator decision, since that file is the only one in the fleet fetching an arbitrary, previously-unknown URL. The "memory-turns:egress-block" self-repair domain and its `domains.json` entry were removed too, their detection source having stopped being written the same date. |

@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-06) - Direct operator instruction: S40 Layer 3 (egress guard) decommissioned
+# fleet-wide. Removed the `hermes_egress_guard` import and the check_destination() calls in
+# send_email() and matrix_notice() (added by 1.2.0 below); the now-unused `sys.path.insert`/`sys`
+# import that existed only for that import is gone too. Both functions keep their original
+# behavior otherwise -- same best-effort/never-raises contract, nothing else changed. Archived to
+# `infra/hermes-egress-guard-archive-12-2026/`, not deleted.
 #
 # 1.3.0 (2026-10-18) - S40 Phase B (design doc §8.3): send_email() gains a `priority="normal"`
 # kwarg. priority="critical" prefixes the subject with "[CRITICAL] " (matching
@@ -56,16 +63,12 @@ import json
 import os
 import smtplib
 import subprocess
-import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from email.mime.text import MIMEText
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hermes_egress_guard  # noqa: E402
 
 VAULT_SCRIPT = str(Path(__file__).resolve().parent / "vault-get-secret.sh")
 
@@ -141,7 +144,6 @@ def send_email(subject, body, log=print, priority="normal"):
         msg["Importance"] = "high"
         msg["X-Priority"] = "1"
     try:
-        hermes_egress_guard.check_destination("mail.hover.com", "hermes_alert_common.py")  # S40 Layer 3
         with smtplib.SMTP("mail.hover.com", 587, timeout=20) as server:
             server.starttls()
             server.login(EMAIL_FROM, password)
@@ -158,7 +160,6 @@ def matrix_notice(text, log=print):
     if not token or not room:
         return
     try:
-        hermes_egress_guard.check_destination(MATRIX_HOMESERVER, "hermes_alert_common.py")  # S40 Layer 3
         txn = f"alert-note-{int(time.time() * 1000)}"
         req = urllib.request.Request(
             f"{MATRIX_HOMESERVER}/_matrix/client/v3/rooms/"

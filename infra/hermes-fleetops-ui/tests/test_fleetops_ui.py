@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 2.24.0
+# Version: 2.25.0
+#
+# 2.25.0 (2026-12-06) — coverage for hermes-fleetops-ui.py 2.31.0: egress guard decommissioned
+# fleet-wide. Removed check_egress_blocks() entirely (read_egress_blocks()/render_egress_blocks()
+# no longer exist) and its call site. Found, not fixed here (pre-existing, out of scope): this
+# suite still calls check_minecraft()/check_minecraft_control()/check_minecraft_history(), whose
+# target functions were already removed by the 2026-12-05 botworld decommission -- this suite
+# fails before reaching any of its other checks regardless of this version's own changes.
 #
 # 2.24.0 (2026-11-24) — check_minecraft_history() extended for hermes-fleetops-ui.py 2.28.0's
 # show/hide toggle: a completed fetch now renders inside an open `<details class="hist-toggle">`
@@ -1357,77 +1364,6 @@ def check_recommendations(ui, tmp):
           "<script>" not in nasty_html and "<img src=x" not in nasty_html)
 
 
-def check_egress_blocks(ui, tmp):
-    print(NL + "[egress-guard denials: every row is its own event, no tasks row at all]")
-    db = tmp / "memory-egress.db"
-    conn = sqlite3.connect(db)
-    conn.executescript(
-        "CREATE TABLE tasks (id TEXT PRIMARY KEY, agent TEXT, topic TEXT, state TEXT,"
-        " memory_ref TEXT, created_at TEXT, updated_at TEXT);"
-        "CREATE TABLE turns (id INTEGER PRIMARY KEY, task_id TEXT, agent TEXT, role TEXT,"
-        " raw TEXT, presented TEXT, created_at TEXT, conv_id TEXT);")
-    conn.execute("INSERT INTO turns (task_id, agent, role, raw, created_at) VALUES (?,?,?,?,?)",
-                 ("egress-block", "egress-guard", "system",
-                  json.dumps({"caller": "hermes-model-scout.py", "attempted": "huggingface.co",
-                              "reason": "'huggingface.co' is not on this caller's egress whitelist",
-                              "timestamp": "2026-10-18T12:00:00+00:00"}),
-                  "100"))
-    conn.execute("INSERT INTO turns (task_id, agent, role, raw, created_at) VALUES (?,?,?,?,?)",
-                 ("egress-block", "egress-guard", "system",
-                  json.dumps({"caller": "hermes-websearch.py", "attempted": "evil.example.com",
-                              "reason": "tool registry unavailable -- denying non-internal egress "
-                                        "fail-safe", "timestamp": "2026-10-18T13:00:00+00:00"}),
-                  "200"))
-    # Not an egress-block row at all -- a recommendation sharing the same `turns` table. Must
-    # never appear on this page, same discipline read_recommendations() applies in reverse.
-    conn.execute("INSERT INTO turns (task_id, agent, role, raw, created_at) VALUES (?,?,?,?,?)",
-                 ("REC-spark-2026-10-01-001", "node-baseline", "system",
-                  json.dumps({"node": "spark", "tool": "aide"}), "150"))
-    conn.commit()
-    conn.close()
-    ui.MEMORY_DB = str(db)
-
-    events, total = ui.read_egress_blocks()
-    check("only egress-block rows are returned, never a recommendation sharing the table",
-          total == 2, total)
-    check("newest first", [e["caller"] for e in events]
-          == ["hermes-websearch.py", "hermes-model-scout.py"], str(events))
-    check("the reason is carried through intact",
-          "registry unavailable" in events[0]["reason"], events[0]["reason"])
-
-    print(NL + "[rendering: an honest 'showing N of true-total', and escaping]")
-    html = ui.render_egress_blocks()
-    check("the true total appears", "of 2 denial" in html, html[:400])
-    check("both callers appear", "hermes-model-scout.py" in html and "hermes-websearch.py" in html)
-    check("no decide/write form exists on this read-only page", "<form" not in html)
-
-    conn2 = sqlite3.connect(db)
-    conn2.execute("INSERT INTO turns (task_id, agent, role, raw, created_at) VALUES (?,?,?,?,?)",
-                  ("egress-block", "egress-guard", "system",
-                   json.dumps({"caller": "<script>steal()</script>", "attempted": "x",
-                               "reason": "<img src=x onerror=alert(1)>", "timestamp": "300"}),
-                   "300"))
-    conn2.commit()
-    conn2.close()
-    nasty_html = ui.render_egress_blocks()
-    check("a hostile caller/reason value is escaped, not rendered as markup",
-          "<script>" not in nasty_html and "<img src=x" not in nasty_html)
-
-    print(NL + "[a malformed row degrades instead of crashing the page]")
-    conn3 = sqlite3.connect(db)
-    conn3.execute("INSERT INTO turns (task_id, agent, role, raw, created_at) VALUES (?,?,?,?,?)",
-                  ("egress-block", "egress-guard", "system", "not json at all", "400"))
-    conn3.execute("INSERT INTO turns (task_id, agent, role, raw, created_at) VALUES (?,?,?,?,?)",
-                  ("egress-block", "egress-guard", "system", None, "500"))
-    conn3.commit()
-    conn3.close()
-    try:
-        ui.render_egress_blocks()
-        check("malformed/empty raw rows do not crash the page", True)
-    except Exception as exc:
-        check("malformed/empty raw rows do not crash the page", False, f"{type(exc).__name__}: {exc}")
-
-
 def check_market(ui, tmp):
     print(NL + "[market: S38i's /market page reads report_items/tag_proposals, read-only]")
     db = tmp / "market.db"
@@ -2491,7 +2427,6 @@ def main():
         check_published(ui)
         check_swap_recommendations(ui)
         check_recommendations(ui, tmp)
-        check_egress_blocks(ui, tmp)
         check_market(ui, tmp)
         check_system_status(ui, tmp)
         check_minecraft(ui, tmp)

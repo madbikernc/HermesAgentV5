@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-# Version: 2.30.0
+# Version: 2.31.0
+#
+# 2.31.0 (2026-12-06) — S40 Layer 3 (egress guard) decommissioned fleet-wide: removed the whole
+# "Egress-guard denials" tab (/egress-blocks) -- nav entry, home-card entry, the
+# MAX_EGRESS_BLOCK_ROWS constant, and read_egress_blocks()/render_egress_blocks()/
+# page_egress_blocks() entirely. tools/hermes_egress_guard.py's own _record_denial() (the only
+# writer of the `turns` rows this page read, task_id="egress-block") is archived to
+# infra/hermes-egress-guard-archive-12-2026/, so this page's data source stopped being written
+# the same date -- removing it isn't just cleanup, there is nothing left for it to show. Also
+# corrected call_router()'s own docstring, which cited check_destination() as the reason it
+# needs no wrap -- that function no longer exists anywhere; the loopback-only bind is reason
+# enough on its own, unchanged.
 #
 # 2.30.0 (2026-12-05) — botworld decommission: removed the whole "Minecraft bots" tab (/minecraft)
 # and its two write routes (/minecraft/control, /minecraft/history) — nav entry, home-card entry,
@@ -687,7 +698,6 @@ MAX_BACKLOG_ROWS = 400
 MAX_HISTORY_ROWS = 400
 MAX_HIGHLIGHT_ROWS = 100
 MAX_RECOMMENDATION_ROWS = 400
-MAX_EGRESS_BLOCK_ROWS = 400
 MAX_MARKET_ROWS = 400
 MAX_TAG_PROPOSAL_ROWS = 400
 MAX_SELFREPAIR_ROWS = 400
@@ -798,7 +808,7 @@ footer { color:var(--dim); padding:18px 20px; border-top:1px solid var(--line); 
 
 NAV = [("/", "Home"), ("/backlog", "Benchmark backlog"), ("/models", "Models &amp; usage"),
        ("/benchmarks", "Benchmark results"), ("/highlights", "Topic highlights"),
-       ("/recommendations", "Recommendations"), ("/egress-blocks", "Egress-guard denials"),
+       ("/recommendations", "Recommendations"),
        ("/market", "Market Watch"), ("/status", "System status and health"),
        ("/selfrepair", "Self-repair"), ("/budget", "Budget")]
 
@@ -1023,10 +1033,6 @@ def page_home():
          "then security/integrity findings written to hermes-memory by the fleet's scanners — "
          "aide/lynis/syft+grype on spark/spark-2/HomeD13, the LinodeMercury watch, and any future "
          "node that writes the same REC-&lt;node&gt;-&lt;date&gt;-&lt;seq&gt; shape. Read-only."),
-        ("Egress-guard denials", "/egress-blocks",
-         "Every outbound destination the Layer 3 egress guard (S40) has denied — each one "
-         "already triggered its own Matrix notice and hi-pri email; this is the durable record. "
-         "Read-only."),
         ("Market Watch", "/market",
          "The daily sector/tag-trend, movers, and 30-day-trend report (S38), plus the frontier-LLM "
          "and AI-hardware watchlists and any tag candidate the LLM-judged scout (S38h) has "
@@ -2515,74 +2521,6 @@ def page_recommendations(query):
     return shell("Recommendations", body)
 
 
-# ── S40c: egress-guard denials ────────────────────────────────────────────────────────────────
-
-def read_egress_blocks():
-    """Reads tools/hermes_egress_guard.py's own denial records directly from `turns`
-    (task_id="egress-block", written by its _record_denial() -- EGRESS_GUARD_DESIGN.md §8.4).
-    Same read-only stdlib-sqlite approach as read_recommendations()/read_backlog(), for the same
-    reason (hermes-memory has no list-by-task_id HTTP route that isn't capped -- see below -- and
-    /usr/bin/python3 cannot load sqlite-vec). Unlike a recommendation there is no `tasks` row at
-    all here and nothing to merge: every denial is its own turn under one shared task_id, so each
-    row IS one event.
-
-    This is why Phase C never needed S40's own original gate (landing a `since` filter on
-    hermes-memory's `/turns` GET, or paginating around its 500-row cap, per S33): that cap lives
-    only in the HTTP JSON API this page was never going to use. A direct SQL `COUNT(*)` has no
-    such limit and gives an exact, honest total, the same way read_recommendations() already
-    proves for the fleet-scanner page this one is modeled on."""
-    conn = ro_sqlite(MEMORY_DB)
-    try:
-        total = conn.execute(
-            "SELECT count(*) FROM turns WHERE task_id = 'egress-block'").fetchone()[0]
-        rows = conn.execute(
-            "SELECT raw, created_at FROM turns WHERE task_id = 'egress-block' "
-            "ORDER BY created_at DESC LIMIT ?", (MAX_EGRESS_BLOCK_ROWS,)).fetchall()
-        events = []
-        for r in rows:
-            try:
-                payload = json.loads(r["raw"]) if r["raw"] else {}
-            except (ValueError, TypeError):
-                payload = {}
-            if not isinstance(payload, dict):
-                payload = {}
-            events.append({**payload, "created_at": r["created_at"]})
-        return events, total
-    finally:
-        conn.close()
-
-
-def render_egress_blocks():
-    events, total = read_egress_blocks()
-    rows = [
-        [esc(when(e.get("timestamp") or e.get("created_at"))),
-         esc(e.get("caller") or "?"),
-         esc(e.get("attempted") or "?"),
-         esc(e.get("reason") or "")]
-        for e in events
-    ]
-    note = (f"Showing {len(rows)} of {total:,} denial(s) (newest first, capped at "
-            f"{MAX_EGRESS_BLOCK_ROWS}). This total is a real COUNT over the whole table, never "
-            f"silently truncated the way S33 found an HTTP-API-based fetch could be.")
-    search = (f'<p><input type="search" placeholder="filter rows…" data-filter="#egress-blocks">'
-              f'<span class="note">{note}</span></p>')
-    return search + '<div id="egress-blocks">' + table(
-        ["when", "caller", "attempted destination", "reason"], rows) + '</div>'
-
-
-def page_egress_blocks(query):
-    body = section(
-        "Egress-guard denials",
-        "Every outbound destination <span class=\"mono\">tools/hermes_egress_guard.py</span>'s "
-        "<span class=\"mono\">check_destination()</span> has denied — a caller reaching for a "
-        "host that is neither fleet-internal nor on its own entry in "
-        "<span class=\"mono\">infra/firmament-tool-registry.yaml</span> (EGRESS_GUARD_DESIGN.md, "
-        "S40). Each denial already triggered its own Matrix notice and hi-pri email; this page "
-        "is the durable, queryable record of the same events. Read-only.",
-        render_egress_blocks)
-    return shell("Egress-guard denials", body)
-
-
 # ── S38i: Market Watch ───────────────────────────────────────────────────────────────────────
 #
 # Fulfills MARKET_WATCH_DESIGN.md §9's deferred "browsable report history" now that S38 is live
@@ -3002,8 +2940,7 @@ COMPANY_SUMMARY_SYSTEM_PROMPT = (
 def call_router(payload):
     """Swappable -- the exact function a test monkeypatches, same convention
     hermes-market-sync.py's own call_router() already establishes. Plain stdlib POST to
-    hermes-router.py's /v1/chat/completions -- no check_destination() wrap, matching every real
-    router caller in this repo (the port is loopback-only by construction)."""
+    hermes-router.py's /v1/chat/completions (the port is loopback-only by construction)."""
     req = urllib.request.Request(
         f"{ROUTER_URL}/v1/chat/completions", data=json.dumps(payload).encode(), method="POST",
         headers={"Content-Type": "application/json", "X-Hermes-Screening": "analysis"})
@@ -3566,7 +3503,6 @@ ROUTES = {
     "/benchmarks": page_benchmarks,
     "/highlights": page_highlights,
     "/recommendations": page_recommendations,
-    "/egress-blocks": page_egress_blocks,
     "/market": page_market,
     "/market/history": page_market_history,
     "/market/company": page_market_company,

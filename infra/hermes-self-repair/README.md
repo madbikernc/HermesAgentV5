@@ -1,6 +1,6 @@
 # hermes-self-repair — the full stepped plan, Steps 0–8
 
-**Version:** 7.4.0
+**Version:** 7.5.0
 
 All nine steps of the self-repair coding plan (Steps 0–8 discussed 2026-09-18) now exist. Step 0 — the
 NAS2-tracking checkout `HermesAgentV5-selfrepair` with `origin`=GitHub and
@@ -650,7 +650,15 @@ anything in Phase 3 has run against the real fleet):
 on spark is this phase's own remaining live step — the first time anything would auto-submit a
 self-repair task without a human running `hermes-self-repair-submit.py` by hand.
 
-## Phase 4: the second-domain genericity check (§8.4), in progress
+## Phase 4: the second-domain genericity check (§8.4), done; `egress-guard` since decommissioned
+
+**2026-12-06: `egress-guard` (domain #2) and the S40 Layer 3 subsystem it detected denials from
+were decommissioned fleet-wide**, direct operator instruction — see
+`infra/hermes-egress-guard-archive-12-2026/DECOMMISSION_INDEX.md`. `domains.json`'s own entry and
+`hermes-self-repair-bridge.py`'s handler for it are both removed; `HANDLERS` is now empty. The
+account below records what this phase's genericity check found and fixed while `egress-guard` was
+still live — it remains accurate as history, and the generic bridge/poller machinery it built and
+proved out is unaffected and still available for any future domain.
 
 `FLEET_SELFREPAIR_DESIGN.md` §8.4's own framing: "treat a hypothetical second domain as the real
 acceptance test for genericity." Surveyed the fleet for a real candidate rather than inventing a
@@ -889,6 +897,7 @@ generator never touches.
 
 | Version | Date | Change |
 |---|---|---|
+| 7.5.0 | 2026-12-06 | Direct operator instruction: `egress-guard` (domain #2) and S40 Layer 3 decommissioned fleet-wide — see `infra/hermes-egress-guard-archive-12-2026/DECOMMISSION_INDEX.md`. Added a correction banner to the top of "Phase 4" noting the decommission; the phase's own historical account below it is left accurate as a record of what was found/built while that domain was live. |
 | 7.4.0 | 2026-11-20 | Direct operator request, "tackle it" (the stale-claim gap flagged but not built in 7.3.0). Added "A third, different failure class": `hermes-self-repair-generate.py` 1.8.0's periodic `sweep_stale_claims()`, recovering a task left claimed forever by a worker that died mid-run -- Buzz's claim/ack has no lease, unlike the broker's own leased job claims, so nothing else was ever going to revisit it. Runs on every startup (self-healing across a restart) and every `SELF_REPAIR_SWEEP_INTERVAL_SECONDS` thereafter; marks a stale claim `state="error"` with a turn and a FleetOps notice, deliberately without auto-resubmitting the original incident. Found/fixed via task 5d67197666f84642 (189h stuck at `security-meta-review`). |
 | 7.3.0 | 2026-11-20 | Direct operator request, "see what went wrong and fix" (a routine review-queue check found 4 silently-stranded tasks). Two new terminal states close the gap: `apply-failed` (apply 2.1.0) when the mechanical apply itself exhausts its retries, `apply-submit-failed` (generate 1.7.0) when Step 2 can't even hand a job to the broker after one retry — both used to leave a task reading `done` forever, invisible to anyone not reading the broker's `jobs.db` directly. Neither needs an `ACTIVE_TASK_STATES` change (both already read as concluded). Found and explained by task fa2eb82b21af45b8 (apply-failed) and two older tasks with no broker job at all (apply-submit-failed, one predating this worker's 2026-09-18 hand-off code). |
 | 7.2.0 | 2026-11-14 | Direct operator request. Added "Pre-review checks": verify's syntax and behavior-change checks run on every draft before review (generate 1.6.0), with the `node --check` package-type finding. |

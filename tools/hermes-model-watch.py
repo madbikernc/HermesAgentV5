@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-06) — Direct operator instruction: S40 Layer 3 (egress guard) decommissioned
+# fleet-wide. Removed the three check_destination() calls (added by 1.2.0 below, in
+# upstream_arch_set(), search_llama_cpp_prs(), search_hf_glm_5_3()) and the now-unused
+# hermes_egress_guard import. Archived to infra/hermes-egress-guard-archive-12-2026/, not deleted.
 #
 # 1.3.0 (2026-10-18) — S40 Phase B consolidation (design doc §8.2): send_email() now delegates to
 # hermes_alert_common.py instead of rolling its own password fetch/SMTP -- this file's own
@@ -102,7 +107,6 @@ import requests
 
 TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
-import hermes_egress_guard  # noqa: E402
 import hermes_alert_common  # noqa: E402
 
 REPO_DIR = os.environ.get("HERMES_REPO_DIR", str(Path.home() / "HermesAgentV5"))
@@ -201,7 +205,6 @@ def fetch_upstream_ref():
 
 
 def upstream_arch_set():
-    hermes_egress_guard.check_destination(LLAMA_CPP_UPSTREAM_ARCH_URL, "hermes-model-watch.py")  # S40 Layer 3
     resp = requests.get(LLAMA_CPP_UPSTREAM_ARCH_URL, timeout=30)
     resp.raise_for_status()
     return set(ARCH_ENUM_RE.findall(resp.text))
@@ -237,7 +240,6 @@ def search_llama_cpp_prs(term):
     """Real evidence only — a merged PR/issue result from GitHub's own search API, same
     "deterministic fetch, no judgment call" shape hermes-model-scan.py's own HF search uses.
     Unauthenticated (60 req/hr) — plenty for a handful of weekly queries."""
-    hermes_egress_guard.check_destination(GITHUB_SEARCH_API, "hermes-model-watch.py")  # S40 Layer 3
     resp = requests.get(
         GITHUB_SEARCH_API,
         params={"q": f'repo:ggml-org/llama.cpp "{term}"', "sort": "updated", "order": "desc", "per_page": 5},
@@ -287,7 +289,6 @@ def check_watched_terms(state, findings):
 # ── check 3: HF release tracking (informational only) ──────────────────────
 
 def search_hf_glm_5_3():
-    hermes_egress_guard.check_destination(HF_API, "hermes-model-watch.py")  # S40 Layer 3
     resp = requests.get(HF_API, params={"search": "GLM-5.3", "limit": 30}, timeout=30)
     resp.raise_for_status()
     return [rec["id"] for rec in resp.json()]

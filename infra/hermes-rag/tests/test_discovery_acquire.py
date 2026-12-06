@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-06) — coverage for 2.0.0: egress guard decommissioned fleet-wide. The
+# check_destination() stub is gone (the calls it stubbed no longer exist); every
+# `acq.hermes_egress_guard.fetch_public_url`/`FetchResult` reference now targets `acq.`
+# directly, since fetch_public_url() is inlined into the module under test rather than imported.
+# No behavior assertion changed, only what's stubbed and where.
 #
 # 1.4.0 (2026-12-04) — coverage for 1.1.0: resolve_url()'s new signature
 # (tavily_api_key, brave_api_key, search_budget, period) replaces the old (tavily_api_key,
@@ -106,7 +112,6 @@ def main():
     acq = load("discovery_acquire_under_test", "hermes-rag-discovery-acquire.py")
     acq.rag.embed = lambda text: [0.0] * 8
     acq.rag.pack_vec = lambda vec: b"fake-vec"
-    acq.hermes_egress_guard.check_destination = lambda url, caller: None
 
     print("\n[schema migration idempotency against a legacy-shaped table]")
     conn = sqlite3.connect(":memory:")
@@ -144,13 +149,13 @@ def main():
 
     print("\n[content-type-sniffed dispatch, independent of the candidate's own type]")
     acq.doc2md.to_markdown = lambda path: "# Heading\n\nConverted PDF text."
-    acq.hermes_egress_guard.fetch_public_url = lambda *a, **kw: acq.hermes_egress_guard.FetchResult(
+    acq.fetch_public_url = lambda *a, **kw: acq.FetchResult(
         "https://example.com/doc.pdf", 200, "application/pdf", b"%PDF-fake-bytes")
     text, is_markdown, note = acq.fetch_and_extract("https://example.com/doc.pdf", "site")
     check("a PDF content-type routes to doc2md.to_markdown() regardless of candidate type",
           is_markdown and "Converted PDF text." in text)
 
-    acq.hermes_egress_guard.fetch_public_url = lambda *a, **kw: acq.hermes_egress_guard.FetchResult(
+    acq.fetch_public_url = lambda *a, **kw: acq.FetchResult(
         "https://example.com/page", 200, "text/html; charset=utf-8",
         b"<html><body><p>Real page text.</p></body></html>")
     text, is_markdown, note = acq.fetch_and_extract("https://example.com/page", "paper")
@@ -327,7 +332,7 @@ def main():
     print("\n[attempt-cap exhaustion]")
     conn3 = make_conn()
     bad_cid = insert_candidate(conn3, title="Always Fails", source_citation="https://example.com/x")
-    acq.hermes_egress_guard.fetch_public_url = lambda *a, **kw: (_ for _ in ()).throw(
+    acq.fetch_public_url = lambda *a, **kw: (_ for _ in ()).throw(
         RuntimeError("simulated fetch failure"))
     for attempt in range(acq.MAX_ACQUIRE_ATTEMPTS):
         remaining = acq.select_for_acquisition(conn3, 10)
@@ -343,7 +348,7 @@ def main():
     print("\n[a screen-rejected document never reaches chunks/vec_chunks]")
     conn4 = make_conn()
     reject_cid = insert_candidate(conn4, title="Rejected Doc", source_citation="https://example.com/r")
-    acq.hermes_egress_guard.fetch_public_url = lambda *a, **kw: acq.hermes_egress_guard.FetchResult(
+    acq.fetch_public_url = lambda *a, **kw: acq.FetchResult(
         "https://example.com/r", 200, "text/html", b"<p>benign text</p>")
     real_overall_severity = acq.hermes_injection_guard.overall_severity
     acq.hermes_injection_guard.overall_severity = lambda hits: "block"
@@ -373,7 +378,7 @@ def main():
         (f"candidate-{redo_cid}",),
     )
     conn5.commit()
-    acq.hermes_egress_guard.fetch_public_url = lambda *a, **kw: acq.hermes_egress_guard.FetchResult(
+    acq.fetch_public_url = lambda *a, **kw: acq.FetchResult(
         "https://example.com/redo", 200, "text/html", b"<p>fresh real content here</p>")
     cand = acq.select_for_acquisition(conn5, 10)[0]
     outcome = acq.acquire_one(conn5, cand, "", "", [0], PERIOD, True, False)
@@ -391,7 +396,7 @@ def main():
     print("\n[--dry-run writes nothing]")
     conn6 = make_conn()
     dry_cid = insert_candidate(conn6, title="Dry Run Me", source_citation="https://example.com/dry")
-    acq.hermes_egress_guard.fetch_public_url = lambda *a, **kw: acq.hermes_egress_guard.FetchResult(
+    acq.fetch_public_url = lambda *a, **kw: acq.FetchResult(
         "https://example.com/dry", 200, "text/html", b"<p>would be indexed</p>")
     cand = acq.select_for_acquisition(conn6, 10)[0]
     outcome = acq.acquire_one(conn6, cand, "", "", [0], PERIOD, True, dry_run=True)

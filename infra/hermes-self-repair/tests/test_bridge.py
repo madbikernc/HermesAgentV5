@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-# Version: 2.5.0
+# Version: 2.6.0
+#
+# 2.6.0 (2026-12-06) — coverage for bridge 2.8.0: egress guard decommissioned fleet-wide. Removed
+# the resolve_caller_path()/build_egress_problem()/egress_cooldown_active()/task_is_active()/
+# handle_egress_guard_denial() checks -- those functions no longer exist in the module under
+# test. Left the generic memory-turns poller checks (seek_to_end_memory_turns()/
+# fetch_memory_turns()/poll_domain_memory_turns_source()) and the dispatch-genericity check in
+# poll_once() untouched -- neither calls a removed function, and "egress-guard"/"egress-block" in
+# their fixture data is now just an arbitrary domain-name string, not a real feature under test.
+# NOT fixed here, found but out of scope for this change: this suite was already broken before
+# this edit by the 2026-12-05 Minecraft botworld decommission (bridge 2.7.0) -- it still imports
+# and exercises parse_triage_body() and other now-removed minecraft-bots handler functions, so
+# `python3 test_bridge.py` fails on its very first check regardless of this version's own
+# changes. A real, pre-existing gap, not introduced here.
 #
 # 2.5.0 (2026-11-13) — bridge 2.6.0: one signature per kind of abandoned goal, whose fix file is
 # never the give-up line's emitter; a backend outage is a rate-limited FleetOps notice, never a
@@ -623,87 +636,6 @@ def main():
     mod.poll_domain_buzz_source(domain, "minecraft-ops", state2, {"remaining": 3})
     check("the next poll cycle picks up exactly where the budget left off, retried not lost",
           handled == [103, 104, 105], handled)
-
-    print("\n[egress-guard: no model call needed, caller already names the real path]")
-    candidates_fs = {
-        "tools/hermes-websearch.py", "services/some-service.js", "skills/foo/SKILL.md",
-    }
-
-    def fake_read_proc(cmd, **kwargs):
-        class Proc:
-            pass
-        p = Proc()
-        candidate = cmd[3] if len(cmd) > 3 else None
-        p.returncode = 0 if candidate in candidates_fs else 1
-        return p
-
-    mod.subprocess.run = fake_read_proc
-    check("a caller that resolves under tools/ is found there",
-          mod.resolve_caller_path("hermes-websearch.py") == "tools/hermes-websearch.py")
-    check("a caller with no match anywhere resolves to None, never guessed",
-          mod.resolve_caller_path("totally-unknown-script.py") is None)
-    check("a caller containing a path separator is refused outright (never trusted as a bare name)",
-          mod.resolve_caller_path("../tools/hermes-websearch.py") is None)
-    check("the egress guard's own module can never be named as the fix target",
-          mod.resolve_caller_path("hermes_egress_guard.py") is None)
-    check("an empty/missing caller resolves to None", mod.resolve_caller_path(None) is None
-          and mod.resolve_caller_path("") is None)
-
-    problem = mod.build_egress_problem({"caller": "hermes-websearch.py", "attempted": "evil.example.com",
-                                         "reason": "not fleet-internal and not on the caller's whitelist"})
-    check("the problem text names the real caller/destination",
-          "hermes-websearch.py" in problem and "evil.example.com" in problem, problem)
-    check("the problem text explicitly forbids weakening the egress guard itself",
-          "NEVER weaken, bypass, or special-case" in problem, problem)
-
-    print("\n[egress-guard cooldown: skip only while a caller's prior task is both recent AND active]")
-    check("no record at all for this caller -> never a cooldown",
-          mod.egress_cooldown_active("new-caller.py", {}, now=1000.0) is False)
-
-    fresh_state = {"egress_cooldown": {"loopy.py": {"task_id": "t1", "submitted_at": 1000.0}}}
-    mod.fetch_task_state_or_none = lambda task_id: "drafting"
-    check("recent AND still-active prior task -> cooldown active",
-          mod.egress_cooldown_active("loopy.py", fresh_state, now=1010.0) is True)
-
-    mod.fetch_task_state_or_none = lambda task_id: "promotion-declined"
-    check("recent BUT already-concluded prior task -> cooldown released immediately",
-          mod.egress_cooldown_active("loopy.py", fresh_state, now=1010.0) is False)
-
-    mod.fetch_task_state_or_none = lambda task_id: "drafting"
-    old_state = {"egress_cooldown": {"loopy.py": {"task_id": "t1", "submitted_at": 1000.0}}}
-    check("still-active prior task BUT the time window has elapsed -> cooldown released anyway",
-          mod.egress_cooldown_active("loopy.py", old_state, now=1000.0 + mod.EGRESS_COOLDOWN_SECONDS + 1) is False)
-
-    check("a task-state lookup failure (fetch_task_state_or_none's own UNKNOWN_TASK_STATE "
-          "sentinel) is treated as active, the conservative direction -- only the time window "
-          "can release a cooldown when the task's real state can't be read at all",
-          mod.task_is_active(mod.UNKNOWN_TASK_STATE) is True)
-
-    check("every review-round-N state counts as active",
-          mod.task_is_active("review-round-3") is True)
-    check("'blocked'/'dead'/'error' etc. are not in the active set", mod.task_is_active("dead") is False)
-
-    print("\n[handle_egress_guard_denial: cooldown blocks a looping caller, budget/record wiring]")
-    submitted = []
-    mod.resolve_caller_path = lambda caller: f"tools/{caller}"
-    mod.submit_task = lambda path, problem: submitted.append(path) or f"task-{len(submitted)}"
-    mod.fetch_task_state_or_none = lambda task_id: "drafting"  # still in flight
-
-    cooldown_state = {}
-    finding1 = {"payload": {"caller": "loopy.py", "attempted": "evil.example.com", "reason": "x"}}
-    mod.handle_egress_guard_denial(finding1, {"name": "egress-guard"}, {"remaining": 3}, cooldown_state)
-    check("first denial from a caller submits normally", submitted == ["tools/loopy.py"], submitted)
-    check("the submission is recorded for cooldown purposes",
-          "loopy.py" in cooldown_state.get("egress_cooldown", {}), cooldown_state)
-
-    mod.handle_egress_guard_denial(finding1, {"name": "egress-guard"}, {"remaining": 3}, cooldown_state)
-    check("an immediate repeat denial from the SAME looping caller is skipped, not resubmitted",
-          submitted == ["tools/loopy.py"], submitted)
-
-    finding2 = {"payload": {"caller": "other.py", "attempted": "evil.example.com", "reason": "x"}}
-    mod.handle_egress_guard_denial(finding2, {"name": "egress-guard"}, {"remaining": 3}, cooldown_state)
-    check("a DIFFERENT caller's denial is never blocked by another caller's own cooldown",
-          submitted == ["tools/loopy.py", "tools/other.py"], submitted)
 
     print("\n[seek_to_end_memory_turns / fetch_memory_turns: direct-sqlite cursor, same contract]")
 
