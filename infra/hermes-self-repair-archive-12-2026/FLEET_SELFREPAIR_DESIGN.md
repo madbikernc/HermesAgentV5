@@ -1,16 +1,19 @@
 # Fleet Self-Repair Review Loop
 
-**Version:** 1.14.0
-**Status:** §8's build order Phases 1–4 were built and both domains this design registered,
-`minecraft-bots` (#1, §3) and `egress-guard` (#2, §8.4), have since both been fully decommissioned
-along with the subsystems they governed — `minecraft-bots` on 2026-12-05 (the Minecraft botworld
-decommission) and `egress-guard` on 2026-12-06 (the S40 Layer 3 fleet-wide decommission; see
-`infra/hermes-egress-guard-archive-12-2026/DECOMMISSION_INDEX.md`). `domains.json` is now empty and
-`hermes-self-repair-bridge.py`'s `HANDLERS` dict is empty with it. The generic detection->submission
-bridge this design built (§4.4, `hermes-self-repair-bridge.py`) and its genericity-across-
-detection-source-shapes property (§8.4's own acceptance check, proven against these exact two real
-domains) are unaffected and remain available for any future domain — see this file's §8.4 history
-for the full account of what that check found and fixed while both were still live.
+**Version:** 2.0.0
+**Status:** Decommissioned fleet-wide 2026-12-06 — the entire self-managed detect → draft →
+cross-review → apply → verify → review → human-pick mechanism this design describes (§4.1-§4.8),
+not just the two domains it had registered, was removed as Phase C of the same 3-phase V5-capability
+decommission `CLAUDE.md` 1.6.0 tracks (Phase A: 4 scheduled jobs; Phase B: HermesGuard). See
+`infra/hermes-self-repair-archive-12-2026/DECOMMISSION_INDEX.md` for the full account. Everything
+below this line is the historical design/build record, left intact as the account of what was
+built and why, not an active specification. §8's build order Phases 1–4 were built and both domains
+this design registered, `minecraft-bots` (#1, §3) and `egress-guard` (#2, §8.4), had already both
+been fully decommissioned along with the subsystems they governed before this one — `minecraft-bots`
+on 2026-12-05 (the Minecraft botworld decommission) and `egress-guard` on 2026-12-06 (the S40 Layer 3
+fleet-wide decommission; see `infra/hermes-egress-guard-archive-12-2026/DECOMMISSION_INDEX.md`),
+leaving `domains.json` empty and `hermes-self-repair-bridge.py`'s `HANDLERS` dict empty with it —
+the state the mechanism itself was in right before this file's own decommission.
 Generalizes
 2026-11-07's first pass at this design, which was written Minecraft-bot-specific
 (`MINECRAFT_SELFREPAIR_DESIGN.md`, superseded by this file and removed) — on operator direction,
@@ -369,6 +372,7 @@ completes — see `CLAUDE.md`'s implementation-plans rule.
 | 5. Fidelity pass on the live pipeline (direct operator request) | Done, deployed | 2026-11-13 | Measured first: 36 of 52 tasks ended in error, 5 of 7 staged fixes changed nothing yet verified. Fixed: screening hand-off and retries; JS-aware verification running the domain's tests, with revert on failure; tests written from the applied fix and required to fail without it; emitter-based targeting with code and log context; crash/OOM grouping; outcome log and FleetOps funnel. Full account: `infra/hermes-self-repair/README.md` 7.0.0, "Fidelity pass". Open: `index.js`/`actions.js` still exceed the whole-file limit (closed by 59b098f, the module split). |
 | 6. Improvements pass on the live pipeline (direct operator request) | Done, deployed | 2026-11-13 | Measured first: of 902 outcome lines in 20h, 893 were repeat sightings; 4 fix tasks, no usable patch (two deadlocks, two intake blocks, one Layer 1 block mid-pipeline). Fixed: per-kind goal-abandon signatures; backend outages reported, never fix tasks; leaked reasoning stripped and router refusals explained; deadlocks and recurring promoted fixes posted to FleetOps; hourly counted sightings. Full account: `infra/hermes-self-repair/README.md` 7.1.0, "Improvements pass". Measured 13h after deploy: per-kind signatures split the abandons (shelter 95, ranch 5, farm 1, bed 1), deadlock notices sent, no outages or refusals -- but 0 of 7 fix attempts promoted (see Phase 7). |
 | 7. Pre-review mechanical checks (direct operator request) | Done, not yet deployed | 2026-11-14 | Of Phase 6's seven attempts, two converged and were reverted by verify for things no reviewer was needed to find: a syntax error (d2894fb5) and a comments-only diff (92a06120). The generator (1.6.0) now runs verify's syntax and behavior-change checks on every draft before review, sending a failure back as that round's ISSUES; replaying both tasks' real drafts catches each. Found along the way: `node --check` passes a broken ESM `.js` file with no `package.json` beside it (node 22 module detection), so the temp copy carries one. Full account: `infra/hermes-self-repair/README.md` 7.2.0. |
+| 8. Full mechanism decommission (direct operator request) | Done | 2026-12-06 | Phase C of the `CLAUDE.md`-tracked 3-phase V5-capability decommission. No in-flight task existed at teardown time (re-checked live against `hermes-memory`'s `tasks` table, zero claimed-state rows). All 5 live services/timers on `dgx-spark` stopped/disabled/unit-files-removed; all 23 `tools/hermes-self-repair-*`/`hermes_self_repair_*` files, this design doc, and `infra/hermes-self-repair/` (README, `allowlist.json`, `domains.json`, `tests/`) archived to `infra/hermes-self-repair-archive-12-2026/`; `skills/fleet-selfrepair-review/` archived alongside (confirmed self-repair-pipeline-specific); `hermes-fleetops-ui.py` 3.0.0 lost its entire `/selfrepair` tab. `self-remediate` skill and `reflector` role confirmed unrelated, left untouched. See that archive's own `DECOMMISSION_INDEX.md` for the full account. |
 
 ## Revision History
 
@@ -389,4 +393,5 @@ completes — see `CLAUDE.md`'s implementation-plans rule.
 | 1.2.0 | 2026-11-07 | Phase 1 started: live audit of spark found Steps 2/3/5 already deployed and healthy since 2026-10-26, contradicting `infra/hermes-self-repair/README.md`'s stale "nothing deployed" claims (fixed there, 6.3.0). §9 updated to "In progress." |
 | 1.3.0 | 2026-11-07 | Phase 1 done: ran two real self-repair tasks end-to-end on spark. Found and fixed two real bugs along the way — a missing `BROKER_TOKEN` in the generate wrapper (Step 2 could never hand off to Step 3) and a `compute_diff()` bug producing patches `git apply` rejected as corrupt whenever the model's completion lacked a trailing newline (`infra/hermes-self-repair/README.md` 6.4.0, `hermes-self-repair-generate-wrapper.sh` 1.0.1, `hermes-self-repair-generate.py` 1.1.1). Second task reached `verified` with a real commit on `nas2-selfrepair/master`. §9 updated to "Done." |
 | 1.14.0 | 2026-12-06 | Direct operator instruction: `egress-guard` (domain #2) decommissioned fleet-wide along with S40 Layer 3 itself — see `infra/hermes-egress-guard-archive-12-2026/DECOMMISSION_INDEX.md`. Updated the top-of-document Status line (both registered domains are now decommissioned, not "switched on") and §9's Phase 4 row. Found, not fixed here (pre-existing, out of scope): this table has no rows between 1.4.0 and this one despite the header being at 1.13.0 before this change — nine version bumps were never recorded here. |
+| 2.0.0 | 2026-12-06 | Direct operator instruction ("Phase C" of the same 3-phase decommission as `CLAUDE.md` 1.6.0's Phase A/B): the entire self-repair mechanism this design describes — not just its two now-already-decommissioned domains — removed fleet-wide. Rewrote the top-of-document Status line to mark the whole document as a historical record rather than a live specification; added §9 Phase 8 recording the decommission itself. Major bump: this changes the document's own scope, from describing a live (if domain-less) mechanism to describing a fully retired one. |
 
