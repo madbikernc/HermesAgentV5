@@ -1,6 +1,6 @@
 # Firmament Fleet Benchmark Suite — Target Design
 
-**Version:** 1.18.3
+**Version:** 1.19.0
 
 **Status:** S39a cleared, Phases A-B-C-D(6.6) all executed (2026-10-22/23/24) — operator reviewed the
 gap list (§4) and phasing (§10), approved proceeding; schema unification (§7), the two
@@ -175,6 +175,16 @@ proposal adds (§6); everything else in §2 stays as is.
    integration or parsing pipeline built from nothing to satisfy it (§6.8 names eight real examples) — and
    nothing currently measures whether a candidate model can do that well, only whether it can review
    existing code (gap 5) or code generically (Tier 0).
+
+9. **`dispatch`'s tool-calling correctness has no ground truth, found 2026-12-08 while fixing the role's
+   actual deployment.** `dispatch`'s existing Tier 1 coverage (`fleet_dispatch_routing`) scores 12-way
+   chat-routing/classification accuracy only. Until this date the role's own backend (`homed13`'s
+   `hermes-dispatch-vllm.service`, Qwen3-8B-AWQ) had never been started with `--enable-auto-tool-choice`
+   at all — any request carrying a `tools` array got a flat `400` from vLLM itself, never reaching a model
+   decision. Now that tool-calling is enabled (`HermesAgentV6/Migration_Plan.md` 1.16.0), nothing measures
+   whether the role decides *when* to call a tool, picks the *right* tool among several plausible ones, or
+   produces well-formed arguments — the same three-part shape `fleet_dispatch_routing` already scores for
+   plain classification, just never extended to tool use because tool use didn't work at all until now.
 
 ---
 
@@ -842,3 +852,4 @@ live in-repo, in the same NAS path `history.jsonl` already uses, or elsewhere, b
 | 1.18.1 | 2026-12-04 | Filled the four 1.18.0 candidate hashes, now that the Phase 56 fix is committed as `c41cb33`. |
 | 1.18.2 | 2026-12-04 | Benchmark-evaluation call for `MINECRAFT_BOTS_RESTART_PLAN.md` Phase 57 (`base-goals.js` 1.0.0, new, commit pending): direct operator instruction "do both" on the two options raised at the end of the shelter-building investigation found a real prompt-priority bug, not a missing-capability one -- Amy's own multi-item directive was one unranked, untracked sentence whose buried last item (real shelter) never competed against curriculum.js's own concrete, structured pickaxe-tier nudge. One new `fleet_coder_fix` candidate added. **The call: no new suite** -- this is prompt/role-directive-tracking plumbing for the `minecraft` role family, already Tier-1-covered, none of it touching `fleet_muse_contract`'s probed rules. Repro-testable (tier a): `describeBaseGoals(bot, goals)` must render `""` for a persona with no `base_goals`, must mark a goal `[x]` once its real-world-state check passes, must dedupe both halves of one placed bed to a single count, and its `Next:` line must name the first goal (in order) whose check still fails -- no live server needed. |
 | 1.18.3 | 2026-12-04 | Filled the 1.18.2 candidate hash, now that the Phase 57 fix is committed as `e680faf`. |
+| 1.19.0 | 2026-12-08 | Direct operator instruction ("make sure the Matrix chat channel is still active") led to fixing `dispatch`'s live deployment on `homed13` — a dead config URL, a dispatcher streaming bug, and the discovery that the role's vLLM backend had never been started with tool-calling enabled at all (see `HermesAgentV6/Migration_Plan.md` 1.16.0 for the full fix). Benchmark-evaluation call: needed, unlike the coder-family calls above. Added gap 9 (§4): `dispatch`'s existing Tier 1 coverage (`fleet_dispatch_routing`) scores routing/classification accuracy only; tool-calling correctness for that role — deciding when to call a tool, picking the right one, producing well-formed arguments — has no ground truth anywhere in this document and could not have had any before today, since the capability itself didn't work until this fix enabled it. Not added to §6.7/§6.8's candidate tables — this isn't `coder`/`coder2` work. No suite built yet; gap named, not closed, consistent with "evaluated does not mean built." |
