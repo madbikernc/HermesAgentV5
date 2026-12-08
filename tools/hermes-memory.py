@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-# Version: 1.5.0
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-08) — Direct operator request to retire hermes-session-cap-guard.sh. Cleared the
+# bar this file's own header set for that first: wrote a unique phrase via POST /turns in one
+# process, recalled it by semantic search alone (GET /turns/search, zero shared context, a
+# separate process) in another, and independently confirmed the same row via a raw sqlite3 query
+# against the real store on dgx-spark -- all three agreed. See
+# infra/hermes-session-cap-guard-archive-12-2026/DECOMMISSION_INDEX.md for the full account. The
+# guard is now archived, not just permitted-to-retire; this entry documents the gate closing, not
+# a standing instruction anymore.
 #
 # 1.5.0 (2026-11-10) — embed() sends at most MEMORY_EMBED_MAX_CHARS (default 4000) of a turn to
 # the embedding backend. hermes-embed runs Qwen3-Embedding-8B at --ctx-size 2048
@@ -76,10 +85,11 @@
 # HTTP service (broker's jobs.db, RAG's vectors.db), and that pattern already has auth,
 # observability, and graceful degradation solved. This is that pattern applied to memory.
 #
-# Replaces hermes-session-cap-guard.sh's wipe-and-summarise behaviour, which existed only because
-# there was no memory (V4 S11). Do not retire that guard until recall against this service is
-# verified per the bar below — V4 S11 already found `nano` fabricating successful memory writes
-# with zero backing evidence, twice, so "an agent says recall works" is not evidence it does.
+# Replaced hermes-session-cap-guard.sh's wipe-and-summarise behaviour, which existed only because
+# there was no memory (V4 S11). That guard was retired 2026-12-08, only after recall against this
+# service was verified per the bar below — V4 S11 already found `nano` fabricating successful
+# memory writes with zero backing evidence, twice, so "an agent says recall works" is not evidence
+# it does. See infra/hermes-session-cap-guard-archive-12-2026/DECOMMISSION_INDEX.md.
 #
 # Deliberately boring, same four words as the broker's own header: Python stdlib only
 # (http.server + sqlite3) plus sqlite-vec for the one thing stdlib can't do — vector search —

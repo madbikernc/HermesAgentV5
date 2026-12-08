@@ -5,4 +5,5 @@ After=network.target
 [Service]
 Type=oneshot
 User=pmoney
+Environment="ROUTER_URL=http://10.129.1.16:8080/v1/chat/completions"
 ExecStart=/usr/bin/python3 /home/pmoney/HermesAgentV5/tools/hermes-canary-probe-report.py

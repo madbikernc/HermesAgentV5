@@ -1,7 +1,7 @@
 [Unit]
 Description=Hermes code - coding-question agent (coder-backed, text-only, Buzz code-topic subscriber)
 Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-code/README.md
-After=network-online.target hermes-buzz.service hermes-memory.service hermes-router.service
+After=network-online.target hermes-buzz.service hermes-memory.service
 Wants=network-online.target
 StartLimitIntervalSec=0
 
@@ -9,6 +9,7 @@ StartLimitIntervalSec=0
 Type=simple
 User=pmoney
 Group=pmoney
+Environment="ROUTER_URL=http://10.129.1.16:8080"
 ExecStart=/home/pmoney/HermesAgentV5/tools/hermes-code-wrapper.sh
 Restart=always
 RestartSec=10

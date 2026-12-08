@@ -5,4 +5,5 @@ After=network.target hermes-news-digest-daily.service
 [Service]
 Type=oneshot
 User=pmoney
+Environment="HERMES_ROUTER_URL=http://10.129.1.16:8080"
 ExecStart=/opt/hermes/venvs/rag/bin/python3 /home/pmoney/HermesAgentV5/tools/hermes-news-digest.py weekly

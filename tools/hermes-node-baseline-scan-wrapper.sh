@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
-# Version: 1.1.0
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-08) — Found live while restoring this for HermesAgentV6 Migration_Plan.md Wave 4:
+# hermes-node-baseline-scan.py's MATRIX_HOMESERVER default (http://127.0.0.1:6167) only resolves
+# on spark, the one node that actually runs continuwuity (the Matrix homeserver) -- spark-2 and
+# homed13 both have a real, working FLEETOPS_MATRIX_TOKEN/FLEETOPS_ROOM (confirmed live: both
+# vault items retrieve fine on every node), so their notices were silently failing with
+# "Connection refused" on a loopback address with nothing listening there, not an auth problem.
+# Confirmed continuwuity binds 0.0.0.0:6167 on spark and is reachable from spark-2 over the LAN at
+# that address. Now exported here, defaulting to spark's LAN IP, so every node's digest reaches
+# the one real (shared, single-instance) homeserver instead of its own empty loopback.
 #
 # 1.1.0 (2026-09-05) — email identity is now per-node (spark->email-mercury,
 # spark-2->email-mercury2, homed13->none), not a uniform "always try mercury@" default. Found
@@ -29,6 +39,8 @@ VAULT_GET="$REPO_DIR/tools/vault-get-secret.sh"
 
 export MEMORY_TOKEN
 MEMORY_TOKEN="$("$VAULT_GET" memory-token password)"
+
+export MATRIX_HOMESERVER="${MATRIX_HOMESERVER:-http://10.129.1.15:6167}"
 
 if FLEETOPS_MATRIX_TOKEN="$("$VAULT_GET" matrix-fleetops password 2>/dev/null)"; then
   export FLEETOPS_MATRIX_TOKEN

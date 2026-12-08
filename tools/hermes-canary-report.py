@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-07) -- ROUTER_URL was a bare constant (always 127.0.0.1:8080), found during a
+# HermesAgentV6 Wave 4 survey of every router-calling tool in this repo -- every other one already
+# reads it from the environment. This script's original home (spark) no longer runs a router on
+# 8080 at all in V6 (homed13's dispatcher does, over the LAN). Made overridable via ROUTER_URL env
+# var, default unchanged for any caller that still colocates with a local router.
 #
 # 1.2.0 — security-review fix: botnet-feed labels/tags are now sanitized
 # (control characters stripped, length-bounded) before reaching the report
@@ -42,6 +48,7 @@ before escalating — this wires that up for real instead of leaving it a
 manual step.
 """
 import json
+import os
 import subprocess
 import sys
 import urllib.request
@@ -59,7 +66,7 @@ CANARY_USER = "root"
 CANARY_KEY = Path.home() / ".ssh" / "canary"
 LOG_PATH = "/var/log/opencanary/opencanary.log"
 STATE_FILE = Path.home() / ".hermes" / "state" / "canary-report-state.json"
-ROUTER_URL = "http://127.0.0.1:8080/v1/chat/completions"
+ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080/v1/chat/completions")
 ROUTER_MODEL = "super"  # V4: general-reasoning escalation tier replaces weaver (coder is now coding-only)
 
 # Traffic from our own fleet (Spark + HomeD13) is expected and never reported.

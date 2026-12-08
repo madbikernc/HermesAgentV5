@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
-# Version: 1.0.0
+# Version: 1.0.1
 #
-# systemd ExecStart for hermes-status.service. Fetches BUZZ_TOKEN, MEMORY_TOKEN, and GUARD_TOKEN
-# from Vaultwarden, exports them, then `exec`s the curated status-check agent — same fetch-then-
+# 1.0.1 (2026-12-07) — Removed the GUARD_TOKEN fetch: dead weight found live while bringing this
+# service up for HermesAgentV6 Migration_Plan.md Wave 4. hermes-status.py itself stopped reading
+# GUARD_TOKEN when HermesGuard's Layer 2 integration was stripped (2026-12-06), and the
+# guard-token Vaultwarden item was permanently deleted in that same decommission (CLAUDE.md
+# 1.6.0/1.7.0) — this wrapper's own best-effort fetch was one of several callers that sweep
+# missed (hermes-dispatch-wrapper.sh was the first found, same fix, same reasoning).
+#
+# systemd ExecStart for hermes-status.service. Fetches BUZZ_TOKEN and MEMORY_TOKEN from
+# Vaultwarden, exports them, then `exec`s the curated status-check agent — same fetch-then-
 # exec pattern every other Buzz-subscriber service in this fleet already uses. hermes-status.py
-# itself runs under the plain system interpreter (it only needs stdlib + hermes_injection_guard);
-# it shells out to each backing skill's own documented venv interpreter internally, per source.
+# itself runs under the plain system interpreter; it shells out to each backing skill's own
+# documented venv interpreter internally, per source.
 set -euo pipefail
 
 REPO_DIR="${HERMES_REPO_DIR:-$HOME/HermesAgentV5}"
@@ -16,11 +23,5 @@ BUZZ_TOKEN="$("$VAULT_GET" buzz-token password)"
 
 export MEMORY_TOKEN
 MEMORY_TOKEN="$("$VAULT_GET" memory-token password)"
-
-if GUARD_TOKEN="$("$VAULT_GET" guard-token password 2>/dev/null)"; then
-  export GUARD_TOKEN
-else
-  echo "[hermes-status-wrapper] guard-token not in vault — this agent's own Layer 2 pass skipped" >&2
-fi
 
 exec /usr/bin/python3 "$REPO_DIR/tools/hermes-status.py"

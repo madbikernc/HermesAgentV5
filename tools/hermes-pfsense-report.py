@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.5.1
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-07) -- ROUTER_URL was a bare constant (always 127.0.0.1:8080), the one
+# non-overridable hardcode found in a HermesAgentV6 Wave 4 survey of every router-calling tool in
+# this repo -- every other one already reads it from the environment. Found because this script's
+# original home (spark) no longer runs a router on 8080 at all in V6 (homed13's dispatcher does,
+# over the LAN) -- made overridable via ROUTER_URL env var, default unchanged for any caller that
+# still colocates with a local router.
 #
 # 1.5.1 (2026-11-04) — comment-only: ROUTER_MODEL's note still gave "super is on-demand, needs
 # 85GiB free to wake" as a live reason. super has been always-resident GLM-4.7-Flash (~25GiB)
@@ -88,6 +95,7 @@ Usage:
 
 import argparse
 import json
+import os
 import re
 import smtplib
 import subprocess
@@ -104,7 +112,7 @@ from hermes_pfsense_common import HOST, VAULT_SCRIPT, get_api_key, make_context,
 from hermes_botnet_intel import lookup_many, cache_age_hours  # noqa: E402
 
 STATE_FILE = Path.home() / ".hermes" / "state" / "pfsense-report-state.json"
-ROUTER_URL = "http://127.0.0.1:8080/v1/chat/completions"
+ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080/v1/chat/completions")
 ROUTER_MODEL = "dispatch"  # 1.4.0 (V5 S13): nano retired. dispatch is the new always-resident,
                         # stock role. 1.3.0's reason for avoiding super (on-demand, 85GiB to
                         # wake) no longer holds -- super is always-resident since Stage 12 --

@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 1.7.0
+#
+# 1.7.0 (2026-12-08) — Found live while verifying HermesAgentV6 Migration_Plan.md Wave 4:
+# run_model_report() still read entry["checkpoint"]/entry["backend_url"]/entry["abliterated"] from
+# the router's /v1/models response -- fields V5's hermes-router.py provided but homed13's V6
+# dispatcher.py does not (confirmed by a live curl: its /v1/models returns only id/object/owned_by/
+# description per role, one shared GLM-5.3-Flash backend aliased under every legacy role name
+# except dispatch, which answers locally). The old field reads would have raised an uncaught
+# KeyError on the first real "modelreport" request -- process_one() has no try/except around this
+# call (unlike fleethealth's, line ~482), so the task would ack, flip to "checking", then the
+# exception would skip publish_result() entirely: a silently stranded task, never answered, same
+# failure shape already fixed once for self-repair (2026-11-20). Rewritten to read the dispatcher's
+# real per-role `description` field instead of a backend_url/checkpoint/abliterated table that no
+# longer has distinct values to show -- V6's flat alias topology means every role but `dispatch` IS
+# the same backend, so a column for "which checkpoint/IP/abliterated" is reporting a fact that no
+# longer varies. `embed` keeps its own fixed-endpoint treatment unchanged -- it is still a real,
+# separate, non-routed service on spark, untouched by the router/dispatcher swap. _ROLE_ORDER
+# extended with `reflector` and `log-analyst` (both existed as real roles already; previously fell
+# through to the unordered `.get(..., 99)` tail with no error, just a slightly untidy sort).
 #
 # 1.6.0 (2026-12-06) — Direct operator request: hermes-tts removed from the fleet (an audit found
 # zero active callers -- see infra/hermes-tts/README.md 1.1.0). Removed TTS_INFO, the "tts" row
@@ -379,38 +397,27 @@ def run_canary_status():
     return summary + "\n\n" + botnet_text, None
 
 
-_ROLE_ORDER = {"dispatch": 0, "super": 1, "coder": 2, "embed": 3, "muse": 4, "omni": 5}
+_ROLE_ORDER = {"dispatch": 0, "super": 1, "coder": 2, "coder2": 3, "embed": 4, "muse": 5,
+               "omni": 6, "reflector": 7, "log-analyst": 8}
 
 
 def run_model_report():
-    """Live Role/Model/IP/Port/API-URL/Abliterated report -- see this file's 1.3.0/1.4.0 changelog
-    entries for why one local GET against this node's own router is enough to cover every router
-    role, and why `embed` is hardcoded (EMBED_INFO) instead."""
+    """Live per-role report via the dispatcher's own /v1/models -- see this file's 1.7.0 changelog
+    entry for why there's no backend_url/checkpoint/abliterated table anymore: V6's dispatcher
+    aliases every legacy role but `dispatch` onto one shared backend, so those fields no longer
+    hold distinct values. Reports each role's own self-description instead; `embed` keeps its
+    separate fixed-endpoint treatment (EMBED_INFO) since it was never a routed role."""
     try:
         resp = _get(f"{ROUTER_URL}/v1/models", timeout=10)
     except Exception as exc:
-        return None, f"could not reach the local router at {ROUTER_URL}: {exc}"
+        return None, f"could not reach the router at {ROUTER_URL}: {exc}"
 
-    rows = []
-    for entry in resp.get("data", []):
-        # Roles physically resident on THIS node come back as 127.0.0.1 (router.py's own
-        # loopback-for-local-roles convention) -- rewritten to this node's real LAN IP since this
-        # file only ever runs on spark (see the changelog entry above).
-        backend_url = entry["backend_url"].replace("127.0.0.1", SPARK_IP)
-        rows.append((
-            entry["id"], entry["checkpoint"], backend_url.replace("http://", ""),
-            f"{backend_url}/v1/chat/completions", entry["abliterated"],
-        ))
-    rows.append(("embed",) + EMBED_INFO)
-    rows.sort(key=lambda r: _ROLE_ORDER.get(r[0], 99))
+    entries = sorted(resp.get("data", []), key=lambda e: _ROLE_ORDER.get(e.get("id"), 99))
 
-    lines = ["Model report (live via this node's router; embed is a fixed, non-routed endpoint):"]
-    for role, model, ip_port, api_url, abliterated in rows:
-        flag = "ABLITERATED" if abliterated else "stock"
-        lines.append(f"  {role:<9} {model:<28} {ip_port:<20} {flag}")
-        lines.append(f"            {api_url}")
-    lines.append("")
-    lines.append("super/dispatch/muse/omni/embed run always-on; coder/coder2/log-analyst wake on demand via the broker.")
+    lines = ["Model report (live via the dispatcher; embed is a fixed, non-routed endpoint):"]
+    for entry in entries:
+        lines.append(f"  {entry.get('id', '?'):<12} {entry.get('description', '(no description)')}")
+    lines.append(f"  {'embed':<12} {EMBED_INFO[0]} -- {EMBED_INFO[2]}")
     return "\n".join(lines), None
 
 

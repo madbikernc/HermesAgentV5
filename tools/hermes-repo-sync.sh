@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
-# Version: 2.1.0
+# Version: 2.1.1
+#
+# 2.1.1 (2026-12-08) — Found live while surveying this script for HermesAgentV6
+# Migration_Plan.md Wave 4 ("needs porting" list): detect_node() turned out already correct --
+# the real hostnames (spark/spark-2/HomeD13) never changed, only SSH client-config aliases did
+# (dgx-spark/dgx-spark2/homed13) -- but MATRIX_URL's loopback default has the same bug just fixed
+# in hermes-node-baseline-scan-wrapper.sh 1.2.0: it only resolves on spark, the one node running
+# continuwuity. notify_fleetops() on spark-2/homed13 was silently failing with connection-refused
+# on every FleetOps notice. Not yet confirmed whether this script is actually enabled anywhere
+# (hermes-repo-autopull.timer is present but disabled on all three nodes) -- fixed regardless,
+# same as any other found-live bug, rather than left for whenever it is turned on.
 #
 # 2.1.0 (2026-10-27) — IMPLEMENTATION_PLAN.md S44 follow-up: now passes the `$before`/`$after`
 # SHAs it already computes to `hermes-restart-fleet.sh` as `--since`/`--to`, enabling that
@@ -192,7 +202,10 @@
 set -uo pipefail
 
 REPO_DIR="/home/pmoney/HermesAgentV5"
-MATRIX_URL="${MATRIX_URL:-http://127.0.0.1:6167}"
+# Same gap found and fixed in hermes-node-baseline-scan-wrapper.sh 1.2.0 (HermesAgentV6
+# Migration_Plan.md Wave 4): this default only resolves on spark, the one node that runs
+# continuwuity. spark-2/homed13 need the LAN address.
+MATRIX_URL="${MATRIX_URL:-http://10.129.1.15:6167}"
 MAX_COMMITS_SHOWN=20
 
 log() { echo "[hermes-repo-sync] $*"; }

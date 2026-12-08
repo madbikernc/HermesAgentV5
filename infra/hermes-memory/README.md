@@ -1,17 +1,19 @@
 # hermes-memory — recreate checklist
 
-**Version:** 1.1.0
+**Version:** 1.2.0
 
 Ordered steps to stand up the fleet's shared memory service (HermesAgentV5's S2 —
 `../../HermesAgentV5/IMPLEMENTATION_PLAN.md`). For *why* this exists rather than the target
 architecture's proposed Postgres+pgvector, see that plan's §3.1. This file is the recipe, in the
 same shape as `../hermes-broker/README.md`.
 
-## 0. What S2 does not change
+## 0. What S2 changed since
 
-`hermes-session-cap-guard.sh` is **unmodified** and still runs. That is deliberate: prove recall
-against this service before retiring the guard that exists only because there was no memory (V4
-S11). See the verification bar below before ever touching that guard.
+`hermes-session-cap-guard.sh` was retired 2026-12-08 — see
+`../hermes-session-cap-guard-archive-12-2026/DECOMMISSION_INDEX.md`. It stayed unmodified and
+running for exactly as long as this section's title used to say "does not change": the guard
+existed only because there was no memory (V4 S11), and it was deliberately left alone until
+recall against this service was verified live per the bar in §3, not before.
 
 ## 1. Create the vault item
 
@@ -71,6 +73,12 @@ confirmed by **direct `sqlite3` query against the store** — never by an agent'
 `nano` fabricated exactly this claim twice in V4 S11; this project does not accept "the model says
 it worked" as evidence again.
 
+Exercised for real 2026-12-08 as the actual precondition for retiring `hermes-session-cap-guard.sh`
+(not just a general smoke test): a unique phrase written via `POST /turns`, recalled by semantic
+search alone via `GET /turns/search` in a genuinely separate process, cross-checked against a raw
+`sqlite3 SELECT` on the live store on `dgx-spark`. All three agreed — see
+`../hermes-session-cap-guard-archive-12-2026/DECOMMISSION_INDEX.md`.
+
 ```bash
 TOKEN="$(vault-get-secret.sh memory-token password)"
 
@@ -103,8 +111,6 @@ stored. Check: `python3 infra/hermes-memory/tests/test_embed.py`.
 - `tasks` table exists from S2 on but nothing populates it for real until S3 (Buzz 2.0) and S6
   (`hermes-dispatch`) generate real dispatcher task IDs. Until then `task_id` in `turns` is just
   an opaque grouping key any caller supplies.
-- Retiring `hermes-session-cap-guard.sh`'s wipe-and-summarise behaviour is **not** part of S2 —
-  only after recall is verified live, per the plan.
 - The model registry table (checkpoint hashes, sizes, eval results) is S9's addition, not S2's.
 
 ## Revision History
@@ -113,3 +119,4 @@ stored. Check: `python3 infra/hermes-memory/tests/test_embed.py`.
 |---|---|---|
 | 1.0.0 | 2026-08-29 | Initial versioned baseline. |
 | 1.1.0 | 2026-11-10 | Added "Embedding long turns": `embed()` caps its input at `MEMORY_EMBED_MAX_CHARS` so turns over the embed backend's 2048-token context are stored instead of failing with a 502. |
+| 1.2.0 | 2026-12-08 | Direct operator request to retire `hermes-session-cap-guard.sh`: exercised §3's verification bar for real as that retirement's actual precondition (not just a smoke test) and recorded the result; §0/§4 updated from "guard is unmodified and still runs" to retired, past tense. See `../hermes-session-cap-guard-archive-12-2026/DECOMMISSION_INDEX.md`. |

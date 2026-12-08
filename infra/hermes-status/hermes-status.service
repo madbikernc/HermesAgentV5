@@ -9,6 +9,7 @@ StartLimitIntervalSec=0
 Type=simple
 User=pmoney
 Group=pmoney
+Environment="ROUTER_URL=http://10.129.1.16:8080"
 ExecStart=/home/pmoney/HermesAgentV5/tools/hermes-status-wrapper.sh
 Restart=always
 RestartSec=10

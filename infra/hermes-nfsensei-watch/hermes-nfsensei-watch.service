@@ -1,8 +1,9 @@
 [Unit]
 Description=hermes-nfsensei-watch - daily nfSensei blog check, emailed on a matched criterion
-After=network.target hermes-router.service
+After=network.target
 
 [Service]
 Type=oneshot
 User=pmoney
+Environment="ROUTER_URL=http://10.129.1.16:8080"
 ExecStart=/usr/bin/python3 /home/pmoney/HermesAgentV5/tools/hermes-nfsensei-watch.py
