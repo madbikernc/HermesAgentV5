@@ -1,7 +1,7 @@
 [Unit]
-Description=hermes-fleetops-ui - read-only browser view of the fleet's reports and backlogs
+Description=hermes-fleetops-ui - read-only browser view of the fleet's reports
 Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-fleetops-ui/README.md
-After=network-online.target hermes-router.service hermes-memory.service
+After=network-online.target hermes-memory.service
 Wants=network-online.target
 
 [Service]
@@ -19,14 +19,23 @@ Group=pmoney
 # moved to 8104.
 Environment=FLEETOPS_UI_BIND=127.0.0.1
 Environment=FLEETOPS_UI_PORT=8104
+# V6's dispatcher (homed13), not the retired V5 hermes-router.py this variable was named for --
+# backs the Models & usage page's live /v1/models read and Market Watch's dispatch-role company
+# summaries. Same address hermes-presenter.service/hermes-status.service already use.
+Environment=ROUTER_URL=http://10.129.1.16:8080
+# hermes-memory.service binds its real LAN address (10.129.1.15), not loopback -- MEMORY_URL's own
+# default of 127.0.0.1:8102 only ever worked for a process running on the same host told to use
+# the loopback alias, which this one isn't. Same address hermes-presenter.service/
+# hermes-status.service already use for the same endpoint. Used only for the new, unauthenticated
+# GET /health read behind the "Memory embedding backlog" /status section -- every other read of
+# hermes-memory's data on this page goes straight through MEMORY_DB over sqlite instead.
+Environment=MEMORY_URL=http://10.129.1.15:8102
 ExecStart=/home/pmoney/HermesAgentV5/tools/hermes-fleetops-ui-wrapper.sh
 Restart=on-failure
 RestartSec=10s
-# The write routes this service does serve (model-scout/self-repair decisions, the market
-# watchlist's add, and the budget classifier) stay deliberately narrow: hermes-memory's own HTTP
-# API for the first two, and two specific, explicitly-granted local paths below for the rest --
-# never a blanket writable filesystem. Enforced here as well as in the code, rather than only
-# asserted.
+# The write routes this service does serve (the market watchlist's add and the budget
+# classifier) stay deliberately narrow: two specific, explicitly-granted local paths below, never
+# a blanket writable filesystem. Enforced here as well as in the code, rather than only asserted.
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=true
@@ -43,12 +52,11 @@ NoNewPrivileges=true
 # observed live, mid-test. /mnt/hermes-data (memory.db, vectors.db, the RAG store), the repo and
 # /etc all stay read-only, verified by test rather than assumed.
 #
-# What this grant does NOT confer: authority over the model-scout approvals this UI surfaces.
-# Those live in memory.db's task states under /mnt, which stays read-only. What is in this
-# directory is a last-seen Matrix cursor (model-scout-gate/state.json, 26 bytes, "a last-seen
-# cursor only" per the gate's own docs), the Layer-1 guard's scan log, and assorted per-tool
-# state JSONs -- all of which every other pmoney-owned service on this host can already write,
-# since none of them is sandboxed at all.
+# What this grant does NOT confer: write access to memory.db itself, which stays read-only under
+# /mnt regardless -- this UI's presenter-health and embedding-backlog reports are read-only, same
+# as every other report here. What is in this directory is assorted per-tool state JSONs and the
+# monitored-tickers file Market Watch's own add route writes to -- all of which every other
+# pmoney-owned service on this host can already write, since none of them is sandboxed at all.
 #
 # The clean fix is to give usage.db its own directory via HERMES_USAGE_DB, which
 # hermes_usage_log.py already honours, and bind only that. It means changing the writers' units

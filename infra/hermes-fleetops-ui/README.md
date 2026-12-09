@@ -1,114 +1,52 @@
 # hermes-fleetops-ui — recreate checklist
 
-**Version:** 2.24.0
+**Version:** 3.0.0
 
-S21. One browser page for the human-facing surfaces this fleet already has: the model-benchmark
-backlog (now leading with a "Recommended for benchmarking" section), which checkpoint backs each
-role, benchmark results, the news digest's stored highlights, curated benchmark-driven model-swap
-recommendations, Market Watch, security/integrity recommendations written by the fleet's scanners,
-and (direct operator request) a Budget tab classifying transactions against Fidelity's own Budget
-Worksheet taxonomy, with Planning (fix a category) and Report (the worksheet's own layout, one
-month at a time) modes. Runs on **Watch (spark)** only, over **HTTPS**, Basic Auth required.
+S21. One browser page for the human-facing surfaces this fleet already has: what each role name
+resolves to under V6 (plus usage volume), benchmark results, the news digest's stored highlights,
+curated benchmark-driven model-swap recommendations, Market Watch, security/integrity
+recommendations written by the fleet's scanners, system status and health (plus two reliability
+reports, below), and (direct operator request) a Budget tab classifying transactions against
+Fidelity's own Budget Worksheet taxonomy, with Planning (fix a category) and Report (the
+worksheet's own layout, one month at a time) modes. Runs on **Watch (spark)** only, over
+**HTTPS**, Basic Auth required.
 
 **<https://spark.tail1a534.ts.net:8103/>**
 
 ## Scope — read this before adding to it
 
-Read-only reports, plus a small number of deliberately narrow write routes: the benchmark
-backlog's decide buttons, the market watchlist's add form, (S48) the self-repair tab's decide
-buttons, and the Budget tab's per-row category fix. Each is its own route in the one `do_POST`
-handler; the first three are gated by their own imported transition table, the fourth writes
-directly to `finance.db` through `hermes_finance_common.py`'s own `set_budget_classification()`
-(no transition table — a classification is a plain value, not a state machine).
+Read-only reports, plus a small number of deliberately narrow write routes: the market
+watchlist's add form, and the Budget tab's per-row category fix. Each is its own route in the one
+`do_POST` handler; the first writes to a flat local YAML file, the second writes directly to
+`finance.db` through `hermes_finance_common.py`'s own `set_budget_classification()`.
 
-**Services used to not be started, stopped or restarted from here at all, through 2.25.1** — "that
-stays an SSH + `systemctl` operator action, like every other privileged action in this fleet
-(`tools/hermes-confirm-gate.sh` exists for that reason)." A direct operator request (2026-11-24)
-overrode that for the Minecraft bots page specifically (Stop/Start/Restart buttons per bot, plus
-an on-demand "last 500 actions" fetch, 2.27.0) — both removed 2026-12-05 along with the whole page
-as part of the Minecraft botworld decommission (the bot-sandbox server and its bot fleet were
-stopped, archived, and the sandbox server itself deleted). The "services used to not be started,
-stopped or restarted from here" rule is back in full force: no route here does any of that today.
+**Services are not started, stopped or restarted from here.** That stays an SSH + `systemctl`
+operator action, like every other privileged action in this fleet (`tools/hermes-confirm-gate.sh`
+exists for that reason). A direct operator request (2026-11-24) overrode that once, for the
+Minecraft bots page specifically — removed 2026-12-05 along with the whole page as part of the
+Minecraft botworld decommission. No route here does any of that today.
 
-### The decide buttons, and the argument that was had about them
+### Decommissioned: the model-benchmark backlog and its decide buttons
 
-1.0.0 shipped with no decide buttons, arguing one would be "a second, weaker path to the same
-privileged decision — shared Basic Auth against one specific Matrix sender id." **The operator
-overruled that: the Matrix channel is *perceived* to be more secure rather than actually being
-so.** That is a fair reading, and worth writing down rather than relitigating — the Matrix route
-authenticates a sender id on a homeserver this fleet runs itself, this route authenticates a
-credential on a service reachable only over the tailnet. Both reduce to one credential the operator
-holds, and neither is obviously the stronger.
+Through 2.24.0, this page's single largest feature was `/backlog` — a full read/write UI over
+`hermes-model-scout`'s proposed-candidate queue, including a decide-button system (CSRF-protected,
+Tailscale-attributed, importing `hermes-model-scout-gate.py`'s own transition table rather than
+reimplementing it) that let an operator approve/defer/reject/un-reject a candidate from a browser
+instead of a Matrix reply. All of it — the tab, its two home-card/nav entries, `SCOUT_AGENT`,
+`GATE`/`load_gate()`, `ACTION_LABELS`/`RESULTS`/`results_query()`/`results_banner()`,
+`apply_decision()`/`apply_decisions()`, `split_task_id()`, `published()`/`size_note()`/
+`recommendation()`, `render_backlog_recommended()`/`render_backlog()`/`bulk_bar()`/
+`page_backlog()` — is gone as of hermes-fleetops-ui.py 4.0.0, found and removed while auditing
+this page for capabilities tied to decommissioned fleet components: `hermes-model-scout` and its
+gate were archived fleet-wide back at `CLAUDE.md` 1.5.0 (2026-12-06), and the `/backlog/decide`
+route had been silently, permanently disabled (`could not import the scout gate: FileNotFoundError`)
+ever since, reviewing a pipeline that could never produce another candidate.
 
-Three things were done rather than argued about, because they are the parts that were *not*
-perceptual:
-
-1. **CSRF.** A browser replays cached Basic Auth on a cross-origin POST; Matrix has no equivalent.
-   Every decide carries a per-process token that an attacker cannot read cross-origin, and
-   `Sec-Fetch-Site` is checked as a second line (allowed only to reject, never to substitute for
-   the token, since curl and old clients do not send it). All four verbs are POST, so no link,
-   prefetch or crawler can decide anything, and the reply is a 303 so a refresh cannot replay one.
-2. **TLS.** Basic Auth used to cross the tailnet in the clear. See §1.
-3. **Attribution.** This was the one genuine edge the Matrix route had, and it has been closed by
-   turning it around: `tailscale serve` forwards `Tailscale-User-Login`/`-Name`, so the audit
-   record names a **person** (`Paul <…>`) where the Matrix route names a sender id and Basic Auth
-   alone would name nobody. Treated as attribution and never as authentication — the headers arrive
-   on a loopback socket where any local process could set them, so Basic Auth still decides whether
-   a request is allowed. A test asserts `_authed()` never consults them.
-
-**So this service now holds write credentials, which 1.0.0 did not**: the shared hermes-memory
-token and the FleetOps Matrix credential. No new secret was minted, but the blast radius is
-genuinely larger and is stated rather than buried — `memory-token` is the fleet's single shared
-token and is *not* scoped to model-scout tasks by the server. The scoping is in this code instead:
-the only write it can perform is one transition from the gate's own table, on a task whose agent is
-`model-scout`, after re-reading that task's current state.
-
-### Why it imports the gate instead of reimplementing it
-
-Two routes to one decision must not be able to disagree about what the decision means. So the
-transition table, the task write, the turn write and the approval text all come from
-`tools/hermes-model-scout-gate.py` itself, imported at startup. **If that import fails the buttons
-are not rendered and the route refuses** — a UI that guesses at a state machine is worse than a UI
-with no buttons. This file adds exactly two things: `decided_by: "fleetops-ui"` plus the clicker's
-identity in the audit record, and a FleetOps notice so a decision made in a browser still lands
-where the Matrix route would have announced it.
-
-The transitions are therefore the gate's, not this page's, and a row only offers what is legal from
-its state: `proposed` → benchmark/defer/reject, `deferred` → benchmark/reject, `rejected` →
-override (the only way back), `approved` → nothing, because only the scout's own next run can mark
-a task done. **Reject is permanent** and gets a confirmation prompt — a UX speed bump on a crowded
-table, not a security control.
-
-**The table itself defaults to hiding `rejected` rows** (2.14.0), matching
-`hermes-model-scout.py`'s own `--backlog` CLI convention ("every non-rejected, non-done entry")
-that this page had never followed — `rejected` is terminal and only grows, so left unfiltered it
-would eventually crowd the 400-row cap with old rejections instead of the open proposed/deferred
-candidates the page exists to surface. A state filter above the table — "(open — excludes
-rejected)" by default, "(every state, including rejected)", or any one state alone — reaches it
-again on request, the same `<select>`-driven GET pattern `/recommendations`' own state filter
-established first. The summary pills always show true counts for every state, so "how many are
-rejected" stays visible even while the table hides them.
-
-### Multi-select
-
-With 77 candidates sitting in `proposed`, one decision per page load is not a workflow, so the
-table takes checkboxes and a bulk bar (repeated above and below, because it is 80 rows long):
-select all / none, a live count, and one submit button per verb.
-
-**Multi-select is a rendering convenience and deliberately not a bulk write.** Every selected task
-still goes through the same per-task guard — re-read the task, check it belongs to `model-scout`,
-check the verb is legal from the state it is in *now* — so a selection that mixes states does the
-legal part and reports the rest rather than failing whole or forcing anything through. A row with
-no legal transition (`approved`, or anything while the gate is unavailable) gets **no checkbox at
-all**, so it cannot be swept into an action it was never eligible for.
-
-The outcome comes back as a count per clause (`3 applied · 1 skipped, not legal from its current
-state`). It travels in the URL as **codes and integers only**, every value through `int()`, so a
-hand-edited URL can at worst show a wrong number and never put text on the page.
-
-HTML forms cannot nest, which has one visible consequence: there is now **one** form around the
-whole table instead of three buttons per row, each row lists its legal verbs as text, and the
-copy-command button had to become `type="button"` — inside a form, a `<button>` submits by default.
+The decide-button design itself — CSRF via a per-process token plus `Sec-Fetch-Site`,
+Tailscale-login attribution never used for authentication, failing closed if a gate import fails,
+one form around a multi-select table since HTML forms cannot nest — is preserved in git history
+(this file at 2.24.0) if a future write route over a different gated store wants the same pattern.
+It is not restated here since there is no live subject left for it to describe.
 
 RAG candidates still have their own UI (`hermes-rag-discovery-portal.py`) and are only linked from
 here, never proxied.
@@ -227,26 +165,42 @@ missing-table crash on first run — is the concrete precedent.
 
 | Page | Source | Note |
 |---|---|---|
-| `/backlog` | reads `tasks`/`turns` in `memory.db` read-only; **writes** via hermes-memory's HTTP API | **Not `GET /tasks`** — see below |
-| `/backlog` | `published` column from the candidate turn's `created_at` | date plus age; under a week is flagged |
-| `/backlog` (top section) | `recommendation()`, computed over the same `tasks`/`turns` read | "Recommended for benchmarking" — see below |
-| `/models` | `GET {router}/v1/models`, live per page load | checkpoint, abliterated, host, residency |
+| `/models` | `GET {ROUTER_URL}/v1/models`, live per page load | V6's dispatcher, not V5's retired router — see below |
 | `/models` | `usage_log` in `usage.db`, counted in SQL | two trailing 7-day windows, no commentary |
 | `/benchmarks` | the NAS `history.jsonl` + local fallback | same two paths the benchmark tooling writes |
 | `/highlights` | `news_digest_daily` in `vectors.db` | every stored rank, not just the emailed top 20 |
 | `/recommendations` | `tasks`/`turns` in `memory.db`, `id LIKE 'REC-%'` | read-only; keyed by id prefix, not an agent list — see below |
 | `/recommendations` (top section) | `MODEL_SWAP_RECOMMENDATIONS`, a curated constant in the module itself | **not** read from a live store — see below |
-| `/status` | `FLEET_HEALTH_PATH` (default `~/.hermes/state/fleet-health/last-report.json`), a plain JSON file | `hermes-fleet-health.py` 1.7.0 writes it every run (daily, 06:00); never fresher than that — see below |
+| `/status` | `FLEET_HEALTH_PATH` (default `~/.hermes/state/fleet-health/last-report.json`), a plain JSON file | `hermes-fleet-health.py` 1.7.0 writes it every run (daily, 06:00); never fresher than that |
+| `/status` (presenter health) | `agent_state` in `memory.db` read-only, `key LIKE 'pending:%'` | `hermes-presenter.py`'s own outstanding-delivery entries — see below |
+| `/status` (embed backlog) | `GET {MEMORY_URL}/health`'s `embed_backlog` field | not a direct read — see below |
+| `/budget` | `transactions`/`budget_classifications` in `finance.db` | CSV-only import; see the sync-status note on the page itself |
 
-**The plan was wrong about the backlog source and the code follows the store, not the plan.** S21b
-said to read the scout's tasks with "the same `GET /tasks` shape `hermes-self-repair-status.py`
-already queries" — but `hermes-memory`'s `/tasks` is **POST-only** (upsert), there is no list route,
-and `hermes-self-repair-status.py` only ever fetches one task by id. `hermes-model-scout.py`'s own
-`list_scout_tasks()` had already established the answer and the reason: read the one non-vector
-table read-only with stdlib sqlite3, because `hermes-memory.connect()` loads sqlite-vec and
-`/usr/bin/python3` cannot see that extension. This page does the same, off the same `MEMORY_DB`
-env var. The cost is a shared dependency on the `tasks`/`turns` column names across three tools —
-a schema change breaks all three in the same place, loudly.
+**`/models` reads live from the V6 dispatcher, named `ROUTER_URL` for a convention it has
+outgrown.** `read_router_models()` was built against V5's `hermes-router.py`, which answered one
+structured record per role (`backend_url`, `checkpoint`, `abliterated`, `on_demand`) because every
+role had its own backend. V6 collapsed almost every role onto one shared backend per host, and its
+`/v1/models` answers with `id`/`owned_by`/`description` instead — `description` is a plain
+sentence saying what the role actually resolves to today (`"Legacy V5 role name, now an alias onto
+the shared GLM-5.3-Flash backend... distinct V5 backends per role no longer exist in V6."`). Found
+live while auditing this page (4.0.0): `ROUTER_URL`'s own default (`http://127.0.0.1:8080`, the
+retired V5 router's address) was never overridden on this service's unit, so both this page and
+Market Watch's company-summary calls had been silently failing — fixed with the same
+`Environment=ROUTER_URL=http://10.129.1.16:8080` override `hermes-presenter.service`/
+`hermes-status.service` already carry, and `render_models()` rewritten for the real shape rather
+than parsing fields V6 no longer sends.
+
+**Presenter health and the embed backlog report, new in 4.0.0, found the same audit.**
+`hermes-presenter.py`'s own `check_outstanding()` never records which terminal branch (done/
+no-match/error/blocked/timeout) a delivered task took — only whether delivery is still pending —
+so that is all this section can show: how many `pending:<task_id>` entries are on file, how many
+are delivered, and for anything still outstanding, how long it has been waiting. The embed-backlog
+count needed a different approach: `vec_turns` is a sqlite-vec **virtual table**, and this file's
+plain stdlib `sqlite3` connection cannot see it — the same reason `read_backlog()` never could,
+back when there was a `/backlog` page to read it for. Rather than add the `sqlite_vec` dependency
+here, `hermes-memory.py` 1.8.0 added the one count that matters (`turns` rows older than 60s with
+no matching `vec_turns` row — a failed background embed, silent since 1.7.0 moved embedding off
+the request path) to its own `/health` response, which every caller already polls unauthenticated.
 
 **Benchmark entries hold several suites, not one.** A history row is
 `{model_id, date, role_or_endpoint, suites: {<name>: {metric, value}}, notes}` — the `value` key is
@@ -262,31 +216,6 @@ a staged replacement candidate is actually behind the endpoint being measured. G
 `(role, suite, metric)` across every model's latest result is therefore exactly "every result
 anyone has recorded for this role's suite": the role filter narrows to one such group, and a row's
 `/highest` is the best value in that same group, even when that happens to be the row's own value.
-
-**`/backlog` leads with "Recommended for benchmarking"**, direct operator request: every
-`approved` candidate, plus any still-`proposed` one whose own stored facts — hardware fit, an
-existing GGUF build, published formal eval numbers — clear a deterministic bar,
-`hermes_benchmark_common.is_promising()` (new in `bc` 1.4.0). Deliberately never reads
-`advisory_narrative`: that paragraph is LLM-written from these same facts and is documented
-elsewhere as never a source of fact, so it is not one here either. `hermes-model-scout.py` 1.4.0
-stamps the verdict onto every new candidate's turn at proposal time — `recommended` /
-`recommended_reason` — and names it in the Matrix offer too, so the list grows on its own with
-each daily scout run without this page having to recompute anything for a new candidate.
-`recommendation()` falls back to calling `is_promising()` live only for a candidate proposed
-before that field existed, by the exact same function, so an old row and a new one are never
-judged by two different rules. An `approved` candidate is never re-judged by the heuristic — a
-human already decided. The main backlog table also gets a small "★ recommended" badge next to any
-qualifying `proposed` row, so the two views agree at a glance.
-
-**A `deferred` row can mean two different things, and the table says which.** `hermes-model-
-scout.py` 1.5.0 (S46) can now default a new candidate straight to `deferred` itself, when its new
-`hermes_benchmark_common.find_similar_known()` check is confident the candidate is the same
-underlying model, at a compatible quantization, as something already `TERMINAL_OR_HELD` or already
-in the benchmark history — the fleet's own real noise being the same checkpoint re-hosted/
-re-quantized by a dozen different orgs. Without a visible distinction, that would look identical to
-a human having deferred it. The table gets a second badge, "auto-deferred", on exactly those rows,
-titled with the reason and the model it matched, so a reader is never confused about whether a
-decision here was made by a person.
 
 **The model-swap section at the top of `/recommendations` is curated, not queried.** Every other
 section on these pages reads a store the fleet already writes to; there is no live store yet for
@@ -331,7 +260,7 @@ route, since even with a stolen CSRF token a form on someone else's page cannot 
 
 ## 6. Tests
 
-`tests/test_fleetops_ui.py` — 494 offline checks, no network, no live store, no socket bound. The
+`tests/test_fleetops_ui.py` — 231 offline checks, no network, no live store, no socket bound. The
 fixtures are the real schemas read off the live stores on 2026-10-09, because the first draft got
 two of them wrong from the plan's own prose. Also asserts the things that are easy to break
 silently: that the NAS and local history paths still equal `hermes_benchmark_common`'s own
@@ -352,11 +281,6 @@ post-filtering a 57-chunk window out of 97,751 and seeing zero. Both are fixed; 
 the next daily run. S21e's own risk 4 predicted exactly this — "its first real page-load is also
 its first live test of the schema, not a known-good read."
 
-`/backlog` shows 80 candidates with **empty advisories**, for a related reason: the scout's
-narrative call was itself being blocked by Layer 2 until S27f exempted it (the guard report has it
-at 06:41 on 2026-10-09). The page prints "none recorded" rather than a blank cell so the two cases
-stay distinguishable. Advisories appear on the next scout run.
-
 **`/recommendations` found a real, large, pre-existing problem on first load, not a page bug.**
 `memory.db` holds 227,116 `REC-*` tasks as of 2026-10-09 — 139,853 still `pending`, going back to
 2026-09-07 — the overwhelming majority `aide` findings against inherently rotating paths on
@@ -373,40 +297,19 @@ history anyway. **Not fixed here, and a real follow-up**: the root cause on spar
 missing aide excludes) and the 139,853-row pending backlog itself — this page surfaces the
 problem honestly, it does not clean it up.
 
-## Decide availability, and the five failures of 2026-10-16
+## Decide availability, and the five failures of 2026-10-16 — removed, 3.0.0
 
-The operator selected five candidates, clicked, and got `?writefail=5`. Both halves of that
-message were wrong: the failure was a **401 on the task lookup**, and no write was ever attempted.
-
-**Cause.** The service had been running since 2026-10-11 17:07, started minutes after a reboot
-while the vault was under lock contention. This wrapper fetches `MEMORY_TOKEN`,
-`FLEETOPS_MATRIX_TOKEN` and `FLEETOPS_ROOM` with `|| true` so a vault hiccup degrades the decide
-buttons rather than taking the whole page down. All three fetches failed. Basic Auth survived
-because those two fetches are not guarded that way. The page kept working — the backlog reads
-`memory.db` directly over sqlite — so **reads were fine and only writes failed**, for five days,
-visible only as a `DISABLED` word in a startup line nobody re-reads.
-
-**Three fixes, 2.3.0.**
-
-1. **The page no longer offers what it cannot do.** `decide_unavailable()` is checked at render
-   time: with no `MEMORY_TOKEN`, or no gate module, the checkboxes and buttons are **not rendered**
-   and a banner says why and that the reports are unaffected. A page must not offer an action it
-   already knows will fail.
-2. **A read failure is no longer called a write failure.** `unauthorized` (401/403), `readfail`
-   and `notoken` are distinct outcomes, and each says plainly that nothing was written.
-3. **Every outcome leaves a journal line.** The old 401 branch returned bare, so the journal held
-   only a `303` — the action and the candidate list could not be recovered afterwards and the
-   operator's selection could not be replayed. The route now logs the requested action and task
-   ids before acting, and the result counts after.
-
-**The `|| true` stays**, because the reports are most of this service's value and a vault hiccup
-should not take them down. What changes is that the degradation is now loud at the point of use
-rather than silent. A restart re-fetches the credentials.
+This section documented `decide_unavailable()`, the model-scout backlog's own degrade-gracefully
+logic for a missing `MEMORY_TOKEN`/gate import. The whole backlog tab is gone (see "Decommissioned"
+above); nothing here still exists to document. Kept as a heading only so a link into this file's
+git history still lands near the right place — the full account is in the pre-3.0.0 revision of
+this file.
 
 ## Revision History
 
 | Version | Date | Change |
 |---|---|---|
+| 3.0.0 | 2026-12-08 | **Major — full audit against the V6 architecture, direct operator request ("do all" on seven proposed options).** `/backlog` and every supporting function (`read_backlog()`, `decide_unavailable()`, `apply_decision()`, `render_backlog()`, `bulk_bar()`, and the rest — see "Decommissioned" above) are gone: `hermes-model-scout`/its gate were archived fleet-wide at `CLAUDE.md` 1.5.0 (2026-12-06), and the `/backlog/decide` route had been silently, permanently broken since then (`could not import the scout gate: FileNotFoundError`, confirmed in this service's own startup log). `ROUTER_URL`'s stale default, still pointed at the retired V5 `hermes-router.py`'s dead address, is fixed with a live `ROUTER_URL` override onto the V6 dispatcher (`10.129.1.16:8080`), added to the unit file. `/models` is redesigned for V6's actually-returned schema (`id`/`owned_by`/`description`, confirmed live via `curl`) — V5's `backend_url`/`checkpoint`/`abliterated`/`on_demand` fields no longer exist; `host_of()` is gone with them. Two new `/status` sections, both read-only: **Matrix presenter health**, reading `hermes-memory`'s `agent_state` table directly for `hermes-presenter.py`'s own `pending:<task_id>` records (how many are delivered, and for anything still outstanding, how long it has been waiting — `check_outstanding()` never records which terminal branch a delivered task took, so this cannot break the backlog down further than that); and **Memory embedding backlog**, reading a new `embed_backlog` field off `hermes-memory.py`'s own `/health` (bumped to 1.8.0) rather than querying `vec_turns` directly — it is a sqlite-vec virtual table this file's plain stdlib `sqlite3` connection cannot see, the same constraint `read_backlog()` ran into before the backlog it served was removed. Also added a `MEMORY_URL` override to the unit file: its own default (`127.0.0.1:8102`) only works for a process on `hermes-memory.service`'s own host told to use the loopback alias, and this service binds the real LAN address instead, same as `hermes-presenter.service`/`hermes-status.service` already account for — this file's existing `MEMORY_DB` sqlite read never went over HTTP, so nothing had ever caught this before the new `/health` call needed to. `/budget` gets a one-line sync-status note: CSV import only, no live Privacy.com/Plaid/Schwab sync yet (gated on S47a). All stale "hermes-router.py"/"the router" text throughout reworded to "the V6 dispatcher". Test suite also had three pre-existing, already-known-broken Minecraft-bots checks removed (referencing module attributes a 2026-12-05 decommission had already deleted, blocking the whole suite from completing) — unrelated to this audit's own scope, fixed because it was blocking verification of everything else in this change. hermes-fleetops-ui.py bumped to 4.0.0 (major: removes a whole tab and its write route). 231 offline checks (down from 494: the backlog tests and the three dead Minecraft checks are both gone, `check_models()` rewritten for the new schema, and one new `check_presenter_and_embed_health()` added). |
 | 2.24.0 | 2026-12-05 | Botworld decommission: removed the whole "Minecraft bots" tab (`/minecraft`) and both its write routes (Stop/Start/Restart, "Show last 500") — hermes-fleetops-ui.py 2.30.0. Scope section's write-route count and the two large paragraphs describing the override story are removed/corrected; the "read vs write surface" table's three `/minecraft` rows are gone. The Firmament bot-sandbox instance and its bot fleet were stopped, archived, and the sandbox server itself deleted. |
 | 2.23.0 | 2026-11-28 | Links to the new Firmament observability stack (hermes-fleetops-ui.py 2.29.0, `FIRMAMENT_OBSERVABILITY_PLAN.md`): a new "Observability (Grafana)" home card, plus a one-line pointer on `/status` and `/minecraft` to the same live Grafana instance on HomeD13, same house rule as `RAG_PORTAL_URL` — linked plainly, its own auth realm, never iframed or proxied. New `GRAFANA_URL` env var, default the tailnet address. No new read path, no sandbox or unit change — plain links, not a fetch. 494 offline checks, unchanged (nothing new to assert for a static link). |
 | 2.22.0 | 2026-11-24 | **Show/hide toggle for the "last 500" fetch (hermes-fleetops-ui.py 2.28.0), direct operator request found live right after 2.21.0 shipped.** Once a fetch lands, the table now renders inside a nested, open `<details class="hist-toggle">` whose `<summary>` reads "Hide history" while open and "Show last 500" while closed — two spans swapped by a `[open]` CSS selector, no new JS. "Hide history" needs no server round trip: it only has to stop showing rows beyond the default `MC_ACTIONS_SHOWN` ones already rendered above it. Before this, a successful fetch rendered unconditionally with no way back to the condensed view short of a full reload, which read as "the button does nothing" — confirmed live it wasn't: the fetch and the async request/response split were both already working, the only real gap was this toggle. 3 new offline checks (494 total). |

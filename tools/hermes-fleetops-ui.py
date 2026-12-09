@@ -1,5 +1,38 @@
 #!/usr/bin/env python3
-# Version: 3.0.0
+# Version: 4.0.0
+#
+# 4.0.0 (2026-12-08) — Major, direct operator request ("do all" on seven options from a full audit
+# against the V6 architecture). Removed the entire `/backlog` tab and every supporting function --
+# BACKLOG_STATE_ORDER, read_backlog(), decide_unavailable(), legal_actions(), apply_decision(),
+# apply_decisions(), split_task_id(), published(), size_note(), recommendation(),
+# render_backlog_recommended(), render_backlog(), bulk_bar(), page_backlog(), SCOUT_AGENT,
+# GATE/GATE_IMPORT_ERROR/load_gate(), ACTION_LABELS, RESULTS/results_query()/results_banner(),
+# MAX_BACKLOG_ROWS, MEMORY_TOKEN -- hermes-model-scout and its gate were archived fleet-wide at
+# CLAUDE.md 1.5.0 (2026-12-06), and `/backlog/decide` had been silently, permanently broken since
+# then (confirmed live: `could not import the scout gate: FileNotFoundError` in this service's own
+# startup log). `/backlog` dropped from NAV, ROUTES, DECIDE_REDIRECT_BASE (now gone entirely), the
+# home-page card and the footer; do_POST's write-route whitelist is now just
+# `/market/monitor/add`/`/budget/classify`, and its dead task_id/apply_fn trailing branch (
+# unreachable once both remaining routes return early) is removed. csrf_ok()/tailnet_identity()
+# are kept -- general-purpose, still used by the two remaining write routes. Fixed ROUTER_URL's
+# stale default (still the retired V5 hermes-router.py's dead address) with a live override onto
+# the V6 dispatcher, added to the unit file. Redesigned render_models() for V6's actual /v1/models
+# shape (id/owned_by/description, confirmed live via curl) -- V5's backend_url/checkpoint/
+# abliterated/on_demand fields don't exist in V6; host_of() is gone with them. Two new read-only
+# /status sections: render_presenter_health(), reading hermes-memory's agent_state table directly
+# for hermes-presenter.py's own pending:<task_id> records; and render_embed_backlog(), reading a
+# new embed_backlog field off hermes-memory.py's own /health (bumped to 1.8.0) rather than querying
+# vec_turns directly, since it's a sqlite-vec virtual table this file's plain stdlib sqlite3
+# connection cannot see -- the same constraint read_backlog() ran into before the backlog it served
+# was removed. Also added a MEMORY_URL override to the unit file: its own default
+# (http://127.0.0.1:8102) only works for a process on hermes-memory's own host told to use the
+# loopback alias, and this service isn't one -- hermes-memory.service binds its real LAN address,
+# same as hermes-presenter.service/hermes-status.service already account for, which this file's
+# existing MEMORY_DB sqlite read never needed and so never caught. /budget gets a one-line sync-status note (CSV import only, no live
+# Privacy.com/Plaid/Schwab sync yet, gated on S47a). All stale "hermes-router.py"/"the router" text
+# reworded to "the V6 dispatcher". See infra/hermes-fleetops-ui/README.md 3.0.0 for the full
+# account and infra/hermes-scheduled-jobs-archive-12-2026/DECOMMISSION_INDEX.md for where the
+# removed model-scout code originally landed.
 #
 # 3.0.0 (2026-12-06) — Major, reverses live write-path behavior: the Self-Repair Pipeline is
 # decommissioned fleet-wide, direct operator instruction. Removed the entire `/selfrepair` tab --
@@ -521,10 +554,8 @@ import secrets
 import sqlite3
 import sys
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
-from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -535,9 +566,12 @@ BIND = os.environ.get("FLEETOPS_UI_BIND", "127.0.0.1")
 PORT = int(os.environ.get("FLEETOPS_UI_PORT", "8104"))
 USER = os.environ.get("FLEETOPS_UI_USER", "")
 PASSWORD = os.environ.get("FLEETOPS_UI_PASSWORD", "")
-MEMORY_TOKEN = os.environ.get("MEMORY_TOKEN", "")
 
 ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080").rstrip("/")
+# hermes-memory's HTTP API, loopback-only -- same host, same port hermes-presenter.py's own
+# MEMORY_URL already names. Used only for GET /health (unauthenticated); every other read of
+# hermes-memory's data on this page goes straight through MEMORY_DB below instead.
+MEMORY_URL = os.environ.get("MEMORY_URL", "http://127.0.0.1:8102").rstrip("/")
 MEMORY_DB = os.environ.get("MEMORY_DB", "/mnt/hermes-data/memory/memory.db")
 RAG_DB = os.environ.get("HERMES_RAG_DB", "/mnt/hermes-data/rag/vectors.db")
 USAGE_DB = os.environ.get("HERMES_USAGE_DB", str(Path.home() / ".hermes" / "state" / "usage.db"))
@@ -568,7 +602,6 @@ NAS_HISTORY = Path("/mnt/nas2-hermes-backup/Private/Hermes/Benchmarks/history.js
 LOCAL_HISTORY = Path.home() / ".hermes" / "state" / "benchmark-history.jsonl"
 
 NEWLINE = chr(10)
-SCOUT_AGENT = "model-scout"
 USAGE_WINDOW_DAYS = 7
 
 # One per process, never persisted. A cross-origin page can make a browser POST here with its
@@ -577,121 +610,53 @@ USAGE_WINDOW_DAYS = 7
 # costs a reload and is the right trade against storing a long-lived secret for this.
 CSRF_TOKEN = secrets.token_urlsafe(32)
 
-# The decision state machine is NOT defined here. It belongs to hermes-model-scout-gate.py, which
-# the Matrix path uses, and two routes to one decision must not be able to disagree about what the
-# decision means. Imported at startup; on failure `GATE` stays None, the buttons are not rendered
-# and the route refuses — failing closed, because a UI guessing at a state machine is worse than a
-# UI with no buttons.
-GATE = None
-GATE_IMPORT_ERROR = ""
+
+def csrf_ok(headers, token):
+    """Two checks, because a browser attaches cached Basic Auth to a cross-origin POST on its own.
+
+    The token is the real defence: same-origin policy stops an attacker's page reading it out of
+    ours. `Sec-Fetch-Site` is a cheap second line that modern browsers send unprompted — absent on
+    old clients and on curl, so it is only allowed to *reject*, never to substitute for the token."""
+    site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if site and site not in ("same-origin", "none"):
+        return False
+    return bool(token) and hmac.compare_digest(token, CSRF_TOKEN)
 
 
-def load_gate():
-    """Imports hermes-model-scout-gate.py for its transition table and its task/turn writers.
+def tailnet_identity(headers):
+    """Who clicked, according to the Tailscale proxy in front of this service.
 
-    Safe to import: that file's module level is constants, regexes and function definitions, with
-    its own `main()` behind an `if __name__` guard. It reads MEMORY_URL/MEMORY_TOKEN from the
-    environment at import time, which is why this is called after the environment is in place."""
-    global GATE, GATE_IMPORT_ERROR
-    import importlib.util
-    path = TOOLS / "hermes-model-scout-gate.py"
-    try:
-        spec = importlib.util.spec_from_file_location("scoutgate", path)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["scoutgate"] = mod
-        spec.loader.exec_module(mod)
-        for attr in ("TRANSITIONS", "fetch_task", "set_task_state", "write_turn",
-                     "candidate_facts", "approval_reply", "AGENT"):
-            if not hasattr(mod, attr):
-                raise AttributeError(f"hermes-model-scout-gate.py has no {attr!r}")
-        GATE = mod
-        GATE_IMPORT_ERROR = ""
-    except Exception as exc:
-        GATE = None
-        GATE_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
-        log(f"decide buttons disabled — could not import the scout gate: {GATE_IMPORT_ERROR}")
-    return GATE
+    `tailscale serve` injects `Tailscale-User-Login`/`-Name` (documented at the URL it also sends
+    in `Tailscale-Headers-Info`). Recorded in the audit trail because it is strictly better
+    attribution than this page's shared Basic Auth can give: "Paul <x@y>" rather than "whoever
+    knows the fleetops password". The Matrix route identifies a sender id, so this closes the one
+    genuine gap that route had.
 
+    **Attribution, never authentication.** These headers are only as trustworthy as the loopback
+    socket they arrive on — any local process could set them — so Basic Auth stays the thing that
+    decides whether a request is allowed. If the proxy is bypassed or the headers are absent, this
+    returns "" and the record simply says the route without the person."""
+    login = (headers.get("Tailscale-User-Login") or "").strip()
+    name = (headers.get("Tailscale-User-Name") or "").strip()
+    if login and name:
+        return f"{name} <{login}>"
+    return login or name or ""
 
-# What each action is called on its button, and whether it deserves a confirmation prompt. The
-# verbs and their legality come from the gate; only the labels are this file's business.
-ACTION_LABELS = {
-    "benchmark": ("approve for benchmarking", False),
-    "defer": ("defer", False),
-    "reject": ("reject permanently", True),
-    "override": ("un-reject", True),
-}
-
-# Fixed outcome clauses, keyed by code. A decide redirects back carrying only these codes and
-# integer counts, never a message, so nothing an attacker puts in a URL is rendered as text.
-# Each clause is written to follow a number, because one submission can now produce several
-# outcomes at once -- "3 applied · 1 skipped, not legal from its current state".
-RESULTS = {
-    "ok": ("ok", "applied and announced in FleetOps"),
-    "stale": ("bad", "skipped, not legal from its current state — someone may have decided it "
-                     "first, or this page was stale"),
-    "nosuch": ("bad", "skipped, no such task in hermes-memory"),
-    "foreign": ("bad", "refused, not a model-scout task"),
-    "badaction": ("bad", "refused, unknown action"),
-    "writefail": ("bad", "failed, hermes-memory rejected the state write"),
-    # Split out of `writefail` on 2026-10-16. The operator hit five of these and the banner said
-    # "hermes-memory rejected the state write" -- which was wrong twice over: the failure was on
-    # the task LOOKUP, not the write, and no write was ever attempted. Saying so cost real
-    # diagnosis time, so a read failure and an auth failure now name themselves.
-    "unauthorized": ("bad", "refused by hermes-memory as unauthorized (HTTP 401/403) — this "
-                            "service's MEMORY_TOKEN is missing or wrong; nothing was written"),
-    "readfail": ("bad", "failed, the task could not be read from hermes-memory — nothing was "
-                        "written"),
-    "notoken": ("bad", "refused, this service has no MEMORY_TOKEN, so it cannot write at all"),
-    "nogate": ("bad", "refused, the scout gate module could not be loaded — this service will not "
-                      "guess at the transition rules"),
-    "csrf": ("bad", "refused, the request did not come from a page this service served — reload "
-                    "and try again"),
-    "none": ("bad", "candidates were selected, so nothing was submitted"),
-}
-
-
-def results_query(counts):
-    """The redirect's query string: codes and integers only."""
-    return "&".join(f"{code}={int(n)}" for code, n in counts.items() if code in RESULTS and n)
-
-
-def results_banner(query):
-    """Renders the outcome from the URL as a count per clause. Every value goes through int(), so
-    a hand-edited URL can at worst show a wrong number -- never injected text."""
-    parts, worst = [], "ok"
-    for code, (kind, clause) in RESULTS.items():
-        raw = (query.get(code) or ["0"])[0]
-        try:
-            n = int(raw)
-        except (TypeError, ValueError):
-            continue
-        if n <= 0:
-            continue
-        parts.append(f"<b>{n}</b> {esc(clause)}")
-        if kind == "bad":
-            worst = "bad"
-    if not parts:
-        return ""
-    style = ("border-left:4px solid var(--ok);background:#16241a" if worst == "ok"
-             else "border-left:4px solid var(--bad);background:#2a1a1a")
-    return (f'<p style="{style};padding:10px 14px;border-radius:3px;margin:0 0 14px">'
-            f'{" · ".join(parts)}</p>')
 
 # Hard caps on what any one page renders. Baked in from the start rather than discovered later
 # against a table that has grown too large to page through — the RAG portal needed exactly this
 # fix the hard way (its 1.2.0/1.4.1), so this one starts with it.
-MAX_BACKLOG_ROWS = 400
 MAX_HISTORY_ROWS = 400
 MAX_HIGHLIGHT_ROWS = 100
 MAX_RECOMMENDATION_ROWS = 400
 MAX_MARKET_ROWS = 400
 MAX_TAG_PROPOSAL_ROWS = 400
 
-# A decide POST's body: one `task_id=` field per selected row, plus the CSRF token and the
-# action. 400 rows (MAX_BACKLOG_ROWS) of `task_id=scout:<role>:<model>` is comfortably under
-# this -- see do_POST's own comment for why it must never be raised without also keeping the
-# "reject without reading, then close the connection" discipline that cap enforces.
+# A multi-row POST's body: one selected-row field per row plus the CSRF token and the action.
+# Kept at this size (raised from an original 8 KiB on 2026-10-25, against a 400-row bulk-select
+# page this service no longer serves) as real headroom for whatever largest bulk form remains --
+# see do_POST's own comment for why it must never be raised without also keeping the "reject
+# without reading, then close the connection" discipline that cap enforces.
 MAX_DECIDE_BODY = 1 << 18  # 256 KiB
 # A chart stays responsive even once `prices` holds many years of daily history -- even-stride
 # decimation above this many points, always keeping the first/last point so the window's real
@@ -783,7 +748,7 @@ footer { color:var(--dim); padding:18px 20px; border-top:1px solid var(--line); 
 .chart-stats b { font-variant-numeric:tabular-nums; }
 """
 
-NAV = [("/", "Home"), ("/backlog", "Benchmark backlog"), ("/models", "Models &amp; usage"),
+NAV = [("/", "Home"), ("/models", "Models &amp; usage"),
        ("/benchmarks", "Benchmark results"), ("/highlights", "Topic highlights"),
        ("/recommendations", "Recommendations"),
        ("/market", "Market Watch"), ("/status", "System status and health"),
@@ -918,9 +883,9 @@ def shell(title, body, subtitle=""):
             f"<header><h1>hermes-fleetops</h1><nav>{nav}</nav>"
             f"<span style=\"color:var(--dim);margin-left:auto\">{esc(subtitle)}</span></header>"
             f"<main>{body}</main>"
-            f"<footer>Reports are read-only. The backlog's, the market "
-            f"watchlist's and the budget tab's decide/add/classify buttons are this page's only "
-            f"write routes; starting and stopping services stays an SSH + systemctl action. "
+            f"<footer>Reports are read-only. The market watchlist's and the budget tab's "
+            f"add/classify buttons are this page's only write routes; starting and stopping "
+            f"services stays an SSH + systemctl action. "
             f"Rendered {esc(datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}.</footer>"
             f'<script nonce="__CSP_NONCE__">{PAGE_SCRIPT}</script>'
             f"</body></html>").encode()
@@ -994,12 +959,9 @@ def page_home():
          "Approve or reject discovered RAG sources. A separate service with its own auth realm, "
          "linked plainly rather than iframed or proxied: embedding it buys nothing but a "
          "mixed-content and X-Frame-Options problem to solve for zero benefit."),
-        ("Model benchmark backlog", "/backlog",
-         "What hermes-model-scout has proposed, and what state each candidate is in. Read-only — "
-         "approving still goes through the Matrix reply the scout gate watches for."),
         ("Models &amp; usage", "/models",
-         "Which checkpoint backs each role right now, read live from the router, beside two "
-         "trailing weeks of call volume from the usage log."),
+         "What each role name resolves to right now, read live from the V6 dispatcher, beside "
+         "two trailing weeks of call volume from the usage log."),
         ("Benchmark results", "/benchmarks",
          "Every recorded benchmark run, newest first, and each model's latest result per suite."),
         ("Topic highlights", "/highlights",
@@ -1019,7 +981,7 @@ def page_home():
          "and inter-node-comms status, from hermes-fleet-health.py's daily rollup (S45). As fresh "
          "as that run's own last 06:00 pass. Read-only."),
         ("Observability (Grafana)", GRAFANA_URL,
-         "Live Prometheus-backed dashboards on HomeD13 — fleet host CPU/mem/disk and hermes-router "
+         "Live Prometheus-backed dashboards on HomeD13 — fleet host CPU/mem/disk and dispatcher "
          "request rates and latency per role. A separate service with its own auth realm, linked "
          "plainly rather than iframed or proxied, same as the RAG approval UI above. Live, not a "
          "daily snapshot."),
@@ -1033,485 +995,6 @@ def page_home():
     return shell("Home", "".join(body))
 
 
-# ── S21b: model benchmark backlog ─────────────────────────────────────────────────────────────
-
-# hermes-model-scout.py's own TRANSITIONS table (the only states a scout task is ever written
-# with), in the order an operator thinks about them -- used both to order the summary pills and
-# to list the filter dropdown's specific-state options.
-BACKLOG_STATE_ORDER = ["proposed", "deferred", "approved", "rejected"]
-
-
-def read_backlog(state_filter=""):
-    """hermes-memory has no task-list route — `/tasks` is POST-only (upsert), and the plan's
-    assumption that this could use `GET /tasks` is wrong. `hermes-model-scout.py`'s own
-    `list_scout_tasks()` already established the answer and the reason: read the one non-vector
-    table read-only with stdlib sqlite3, because `hermes-memory.connect()` loads sqlite-vec and
-    /usr/bin/python3 cannot see that extension. Same MEMORY_DB env var, so the two stay in step.
-
-    The cost is a direct dependency on the `tasks`/`turns` column names, shared with
-    `hermes-model-scout.py` and `hermes-attention-reminder.py` — a schema change breaks all three
-    in the same place, loudly.
-
-    `state_filter` is applied in SQL, not on the capped Python-side result, for the same reason
-    `read_recommendations()` does it: `reject`ed is terminal (hermes-model-scout.py's own
-    TERMINAL_OR_HELD/"never re-proposed"), so it only ever accumulates, and a flat
-    `ORDER BY updated_at DESC LIMIT N` with no filter would eventually spend the whole cap on
-    whichever candidates were rejected most recently, burying the still-open proposed/deferred
-    ones the operator actually needs to decide on. "" (the default) means open — excludes
-    rejected; "all" means every state; anything else means exactly that state."""
-    conn = ro_sqlite(MEMORY_DB)
-    try:
-        where = ["agent=?"]
-        params = [SCOUT_AGENT]
-        if state_filter == "all":
-            pass
-        elif state_filter:
-            where.append("state = ?")
-            params.append(state_filter)
-        else:
-            where.append("state != 'rejected'")
-        clause = " AND ".join(where)
-        total = conn.execute(f"SELECT count(*) FROM tasks WHERE {clause}", params).fetchone()[0]
-        state_counts = dict(conn.execute(
-            "SELECT state, count(*) FROM tasks WHERE agent=? GROUP BY state",
-            (SCOUT_AGENT,)).fetchall())
-        tasks = conn.execute(
-            f"SELECT id, state, topic, created_at, updated_at FROM tasks WHERE {clause} "
-            f"ORDER BY updated_at DESC LIMIT ?", params + [MAX_BACKLOG_ROWS]).fetchall()
-        detail = {}
-        for t in tasks:
-            row = conn.execute(
-                "SELECT raw FROM turns WHERE task_id=? ORDER BY id DESC LIMIT 1",
-                (t["id"],)).fetchone()
-            payload = {}
-            if row and row["raw"]:
-                try:
-                    payload = json.loads(row["raw"])
-                except (ValueError, TypeError):
-                    payload = {}
-            detail[t["id"]] = payload if isinstance(payload, dict) else {}
-        return [dict(t) for t in tasks], detail, total, state_counts
-    finally:
-        conn.close()
-
-
-def decide_unavailable():
-    """Why the decide buttons cannot work right now, or "" when they can.
-
-    Checked at render time as well as on the route, because 2026-10-16 showed the failure mode
-    this prevents: the service came up during the post-reboot vault contention, its wrapper
-    fetches MEMORY_TOKEN with `|| true`, the fetch failed, and the page then rendered decide
-    buttons for five days that could not possibly work. `main()` logged DISABLED at startup and
-    the page never said a word. **A page must not offer an action it already knows it cannot
-    perform.**"""
-    if not GATE:
-        return (f"the scout gate module could not be imported, so this page will not guess at the "
-                f"transition rules ({GATE_IMPORT_ERROR})")
-    if not MEMORY_TOKEN:
-        return ("this service has no MEMORY_TOKEN, so it cannot write to hermes-memory. Its "
-                "wrapper fetches that credential best-effort; a restart re-fetches it")
-    return ""
-
-
-def legal_actions(state):
-    """Which buttons a row gets, derived from the gate's table rather than a list kept here. An
-    unknown state yields nothing, which is the safe direction."""
-    if not GATE:
-        return []
-    return [a for a, (legal_from, _to) in GATE.TRANSITIONS.items() if state in legal_from]
-
-
-def csrf_ok(headers, token):
-    """Two checks, because a browser attaches cached Basic Auth to a cross-origin POST on its own.
-
-    The token is the real defence: same-origin policy stops an attacker's page reading it out of
-    ours. `Sec-Fetch-Site` is a cheap second line that modern browsers send unprompted — absent on
-    old clients and on curl, so it is only allowed to *reject*, never to substitute for the token."""
-    site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
-    if site and site not in ("same-origin", "none"):
-        return False
-    return bool(token) and hmac.compare_digest(token, CSRF_TOKEN)
-
-
-def tailnet_identity(headers):
-    """Who clicked, according to the Tailscale proxy in front of this service.
-
-    `tailscale serve` injects `Tailscale-User-Login`/`-Name` (documented at the URL it also sends
-    in `Tailscale-Headers-Info`). Recorded in the audit trail because it is strictly better
-    attribution than this page's shared Basic Auth can give: "Paul <x@y>" rather than "whoever
-    knows the fleetops password". The Matrix route identifies a sender id, so this closes the one
-    genuine gap that route had.
-
-    **Attribution, never authentication.** These headers are only as trustworthy as the loopback
-    socket they arrive on — any local process could set them — so Basic Auth stays the thing that
-    decides whether a request is allowed. If the proxy is bypassed or the headers are absent, this
-    returns "" and the record simply says the route without the person."""
-    login = (headers.get("Tailscale-User-Login") or "").strip()
-    name = (headers.get("Tailscale-User-Name") or "").strip()
-    if login and name:
-        return f"{name} <{login}>"
-    return login or name or ""
-
-
-def apply_decision(task_id, action, who=""):
-    """One guarded transition. Returns a RESULTS key.
-
-    Deliberately the same sequence of checks `hermes-model-scout-gate.py`'s own `handle_command()`
-    makes, in the same order and against the same table: the task must exist, it must belong to the
-    model-scout agent, and the action must be legal **from the state read back now** — not from the
-    state the page was rendered with, which may be minutes old or already acted on by the Matrix
-    path."""
-    if not GATE:
-        return "nogate"
-    if not MEMORY_TOKEN:
-        log(f"decide refused for {task_id!r}: no MEMORY_TOKEN, so no write is possible")
-        return "notoken"
-    if action not in GATE.TRANSITIONS:
-        log(f"decide refused for {task_id!r}: unknown action {action!r}")
-        return "badaction"
-    try:
-        task = GATE.fetch_task(task_id)
-    except urllib.error.HTTPError as exc:
-        # Every branch here logs. The 2026-10-16 incident returned bare "writefail" from a 401 on
-        # this READ, with no log line at all, so the journal showed only a 303 and the banner
-        # blamed a write that never happened.
-        if exc.code == 404:
-            log(f"decide: no such task {task_id!r}")
-            return "nosuch"
-        if exc.code in (401, 403):
-            log(f"decide: hermes-memory refused the lookup of {task_id!r} as unauthorized "
-                f"(HTTP {exc.code}) — MEMORY_TOKEN missing or wrong")
-            return "unauthorized"
-        log(f"decide: task lookup for {task_id!r} failed with HTTP {exc.code}")
-        return "readfail"
-    except Exception as exc:
-        log(f"decide: task lookup for {task_id!r} failed: {type(exc).__name__}: {exc}")
-        return "readfail"
-    if not task:
-        log(f"decide: hermes-memory returned nothing for {task_id!r}")
-        return "nosuch"
-    if task.get("agent") != GATE.AGENT:
-        log(f"decide refused for {task_id!r}: belongs to agent {task.get('agent')!r}, "
-            f"not {GATE.AGENT!r}")
-        return "foreign"
-
-    state = task.get("state")
-    legal_from, new_state = GATE.TRANSITIONS[action]
-    if state not in legal_from:
-        log(f"decide: {action!r} is not legal for {task_id!r} from state {state!r} "
-            f"(legal from {sorted(legal_from)})")
-        return "stale"
-
-    facts = GATE.candidate_facts(task_id) if action == "benchmark" else {}
-    if not GATE.set_task_state(task_id, new_state, topic=task.get("topic")):
-        # The gate logs the underlying exception itself; this records which decide it belonged to.
-        log(f"decide: hermes-memory rejected the state write for {task_id!r} "
-            f"({state} -> {new_state})")
-        return "writefail"
-
-    # `decided_by` is the one field this path adds, and the reason it is worth adding: afterwards,
-    # the audit record says which route made the decision. The gate writes "fleetops-reply".
-    whom = f" by {who}" if who else ""
-    GATE.write_turn(task_id, {
-        "phase": "transition", "action": action, "from": state, "to": new_state,
-        "decided_by": "fleetops-ui", "decided_by_user": who, "at": time.time(),
-        "summary": f"{task_id}: {state} -> {new_state} by \"{action}\" (fleetops-ui{whom})",
-    })
-    log(f"{task_id}: {state} -> {new_state} ({action}) via fleetops-ui{whom}")
-
-    # Announce it where the Matrix path would have. A decision made in a browser that left no trace
-    # in FleetOps would be strictly worse than the channel it replaced, so this is not optional --
-    # but it is non-fatal, exactly as the gate treats its own turn write: a Matrix outage must not
-    # undo a transition the operator already asked for and which is already written.
-    try:
-        if action == "benchmark":
-            GATE.send_room_message(
-                GATE.approval_reply(task_id, facts) +
-                f"{NEWLINE}(approved in hermes-fleetops-ui{whom}.)")
-        else:
-            GATE.send_room_message(
-                f"[model-scout] {task_id}: {state} -> {new_state} (\"{action}\"), decided in "
-                f"hermes-fleetops-ui{whom} rather than by reply here.")
-    except Exception as exc:
-        log(f"FleetOps notice failed for {task_id} (transition already applied): {exc}")
-    return "ok"
-
-
-def apply_decisions(task_ids, action, who=""):
-    """One action over any number of candidates, each guarded on its own.
-
-    Multi-select is a convenience on the rendering side only -- it deliberately does NOT become a
-    bulk write. Every task still goes through `apply_decision`, which re-reads that task, checks
-    it belongs to model-scout and checks the action is legal from the state it is in *now*. So a
-    selection that mixes states does the legal part and reports the rest, rather than failing
-    whole or forcing anything through."""
-    counts = Counter()
-    if not task_ids:
-        counts["none"] += 1
-        return counts
-    for task_id in task_ids:
-        counts[apply_decision(task_id, action, who)] += 1
-    return counts
-
-
-def split_task_id(task_id):
-    """`scout:<role>:<model id with / written __>` — the encoding hermes-model-scout.py's
-    `task_id_for()` applies. Decoded here rather than displayed raw, since the point of the page
-    is to read it at a glance."""
-    parts = str(task_id).split(":", 2)
-    if len(parts) == 3 and parts[0] == "scout":
-        return parts[1], parts[2].replace("__", "/")
-    return "", str(task_id)
-
-
-def published(created_at):
-    """Publish date plus age, because "how old is this" is a decision input the backlog could not
-    answer at all: every one of the 51 live candidates had no date, since the scout fetched HF's
-    `createdAt`, used it for its lookback window and then dropped it before writing the candidate
-    turn. A repo uploaded four hours ago is a different proposition from one that has been up a
-    year, and several of these turned out to be same-day test uploads."""
-    if not created_at:
-        return '<span class="empty">unknown</span>'
-    try:
-        when_dt = datetime.datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
-    except ValueError:
-        return esc(str(created_at)[:10])
-    days = (datetime.datetime.now(datetime.timezone.utc) - when_dt).days
-    if days < 0:
-        days = 0
-    if days == 0:
-        age = "today"
-    elif days < 90:
-        age = f"{days}d"
-    elif days < 730:
-        age = f"{days // 30}mo"
-    else:
-        age = f"{days // 365}y"
-    # Anything under a week is flagged, not because new is bad but because the scout's own window
-    # is daily: a same-day upload has no download history, no issues and no corroboration yet.
-    cls = ' style="color:var(--warn)"' if days <= 7 else ""
-    return f'{esc(when_dt.strftime("%Y-%m-%d"))} <span class="mono"{cls}>({esc(age)})</span>'
-
-
-def size_note(detail):
-    """How the size was established, shown because `fit` reads as a measurement either way.
-    `gguf-metadata` is the repo's own published figure; `safetensors` is the listing's."""
-    src = (detail.get("size_source") or "").strip()
-    if not src:
-        return ""
-    return f' <span class="mono" style="color:var(--dim)">[{esc(src)}]</span>'
-
-
-def recommendation(state, detail):
-    """'Recommended for benchmarking' = every manually-`approved` candidate, plus any still-
-    `proposed` one whose own stored facts clear hermes_benchmark_common.is_promising()'s bar.
-
-    An `approved` candidate is never re-judged by the heuristic -- a human already made that call,
-    and second-guessing an explicit decision with a deterministic guess would be backwards. A
-    `proposed` candidate carries a `recommended`/`recommended_reason` pair stamped on by the scout
-    at proposal time (1.4.0+); one proposed before that existed has neither key, so it is judged
-    live here, by the exact same function the scout calls, so the two can never disagree.
-
-    Returns (bool, reason)."""
-    if state == "approved":
-        return True, "approved for benchmarking"
-    if state != "proposed":
-        return False, ""
-    if "recommended" in detail:
-        return bool(detail.get("recommended")), str(detail.get("recommended_reason") or "")
-    return bc.is_promising(detail)
-
-
-def render_backlog_recommended():
-    tasks, detail, _total, _state_counts = read_backlog()
-    rows = []
-    for t in tasks:
-        state = t["state"] or "?"
-        d = detail.get(t["id"], {})
-        promising, reason = recommendation(state, d)
-        if not promising:
-            continue
-        role, model_id = split_task_id(t["id"])
-        rows.append([
-            f'<span class="pill s-{esc(state)}">{esc(state)}</span>',
-            esc(role),
-            f'<span class="mono">{esc(model_id)}</span>',
-            esc(d.get("category") or t["topic"] or ""),
-            esc(d.get("fit") or "") + size_note(d),
-            esc(reason),
-            esc(when(t["updated_at"])),
-        ])
-    note = (f'{len(rows)} of {len(tasks)} loaded backlog entries currently qualify. '
-            f'<b>This list is read, never decided, here</b> — approving a proposed candidate '
-            f'still goes through the same decide button or FleetOps reply as always; appearing '
-            f'in this section only means the heuristic above thinks it is worth that decision.')
-    return f'<p class="note">{note}</p>' + table(
-        ["state", "role", "candidate", "category", "fit", "why recommended", "updated"], rows)
-
-
-def render_backlog(state_filter=""):
-    blocked = decide_unavailable()
-    tasks, detail, total, state_counts = read_backlog(state_filter)
-    # True counts across every state, not just the loaded/filtered rows -- so the summary line
-    # still says how many are sitting in `rejected` even while the table itself hides them.
-    summary = " · ".join(
-        f'<span class="pill s-{esc(k)}">{esc(k)} {v:,}</span>'
-        for k, v in sorted(state_counts.items(),
-                           key=lambda kv: BACKLOG_STATE_ORDER.index(kv[0])
-                           if kv[0] in BACKLOG_STATE_ORDER else len(BACKLOG_STATE_ORDER)))
-    sopts = [f'<option value=""{"" if state_filter else " selected"}>(open — excludes rejected)'
-             f'</option>',
-             f'<option value="all"{" selected" if state_filter == "all" else ""}>'
-             f'(every state, including rejected)</option>']
-    for s in BACKLOG_STATE_ORDER:
-        if s not in state_counts:
-            continue
-        sel = " selected" if s == state_filter else ""
-        sopts.append(f'<option value="{esc(s)}"{sel}>{esc(s)} only</option>')
-    filter_form = (f'<form method="get"><select name="state">{"".join(sopts)}</select> '
-                   f'<button type="submit">show</button></form>')
-    rows = []
-    for t in tasks:
-        role, model_id = split_task_id(t["id"])
-        d = detail.get(t["id"], {})
-        state = t["state"] or "?"
-        advisory = (d.get("advisory_narrative") or "").strip()
-        if not advisory:
-            # Distinguish "no advisory was written" from "the advisory is empty", because on
-            # 2026-10-09 every candidate had an empty one: the scout's narrative call was itself
-            # being blocked by Layer 2 until S27f exempted it (see the guard report for 06:41).
-            advisory = '<span class="empty">none recorded</span>'
-        else:
-            advisory = esc(advisory)
-        fit = esc(d.get("fit") or "") + size_note(d)
-
-        promising, rec_reason = recommendation(state, d)
-        state_cell = f'<span class="pill s-{esc(state)}">{esc(state)}</span>'
-        if promising and state == "proposed":
-            # `approved` rows don't need the badge -- the whole row already means "recommended".
-            state_cell += (f' <span class="pill" style="border-color:var(--accent);'
-                           f'color:var(--accent)" title="{esc(rec_reason)}">★ recommended</span>')
-        if d.get("auto_deferred") and state == "deferred":
-            # S46: a `deferred` row otherwise looks identical whether a human decided that or
-            # hermes-model-scout.py's own find_similar_known() did — this is the one place that
-            # distinction has to be visible, since both render as the same plain pill otherwise.
-            auto_title = d.get("auto_defer_reason") or ""
-            if d.get("similar_to"):
-                auto_title += f" — similar to {d['similar_to']}"
-            state_cell += (f' <span class="pill" style="border-color:var(--warn);'
-                           f'color:var(--warn)" title="{esc(auto_title)}">auto-deferred</span>')
-
-        legal = [] if blocked else legal_actions(state)
-        # One checkbox per actionable row. A row with no legal transition (`approved`, or anything
-        # while the gate is unavailable) gets no checkbox at all, so it cannot be swept up by a
-        # bulk action it was never eligible for.
-        pick = (f'<input type="checkbox" name="task_id" value="{esc(t["id"])}" '
-                f'aria-label="select {esc(model_id)}">' if legal and GATE
-                else '<span class="empty">—</span>')
-        actions = []
-        if legal:
-            actions.append('<span class="mono" style="color:var(--dim)">' +
-                           " · ".join(esc(a) for a in legal) + "</span>")
-        if state == "approved":
-            # The command the GATE generates, not one composed here. 1.0.0 invented
-            # `hermes-benchmark-run.py --model-id ... --role ...`, which does not exist: the real
-            # tool is hermes-benchmark-model.sh, it takes `--candidate <local .gguf>` because a
-            # scouted repo is not yet on disk, and the --model-id must be the prescribed label or
-            # the scout can never mark the task done.
-            label = (d.get("prescribed_benchmark_label") or "").strip()
-            if label:
-                cmd = (f"bash tools/hermes-benchmark-model.sh --candidate /path/to/model.gguf "
-                       f"--model-id {label}")
-                # type="button" matters: this now sits inside the decide form, and a <button>
-                # inside a form submits it by default.
-                actions.append(
-                    f'<button type="button" data-copy="{esc(cmd)}" title="{esc(cmd)}">'
-                    f'copy command</button>')
-            else:
-                actions.append('<span class="empty">no benchmark label on file</span>')
-        copy_cell = " ".join(actions)
-        rows.append([
-            pick,
-            state_cell,
-            published(d.get("created_at")),
-            esc(role),
-            f'<span class="mono">{esc(model_id)}</span>',
-            esc(d.get("category") or t["topic"] or ""),
-            fit,
-            advisory,
-            esc(when(t["updated_at"])),
-            copy_cell,
-        ])
-    if not blocked:
-        note = (f'{summary} (true totals across every state)<br>Showing {len(rows)} of '
-                f'{total:,} matching this filter, capped at {MAX_BACKLOG_ROWS}. '
-                f'Deciding here writes the same transition, through the same code, as replying '
-                f'<span class="mono">benchmark|defer|reject|override &lt;id&gt;</span> in FleetOps '
-                f'— and is announced there too, tagged '
-                f'<span class="mono">fleetops-ui</span> so the two routes stay distinguishable. '
-                f'<b>Reject is permanent</b>; only <span class="mono">un-reject</span> comes back '
-                f'— pick the <span class="mono">rejected</span> filter above to reach it.')
-    else:
-        note = (f'{summary} (true totals across every state)<br>Showing {len(rows)} of '
-                f'{total:,} matching this filter, capped at {MAX_BACKLOG_ROWS}. '
-                f'<b>Decide buttons are unavailable</b> and are not rendered, because '
-                f'{esc(blocked)}. The reports on this page are unaffected.')
-    body = f'<p class="note">{note}</p>' + table(
-        ["", "state", "published", "role", "candidate", "category", "fit", "advisory",
-         "updated", "legal"],
-        rows)
-    if blocked:
-        return (filter_form + '<p class="err"><b>Decide is unavailable.</b> ' + esc(blocked) +
-                '</p>' + body)
-    # ONE form around the whole table, because HTML forms cannot nest: that is what makes
-    # multi-select possible, and it is why the copy-command button had to become type="button".
-    # The state filter is a second, separate GET form, outside this one, for the same reason.
-    bar = bulk_bar()
-    return (filter_form +
-            f'<form method="post" action="/backlog/decide" data-decide>'
-            f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
-            f'{bar}{body}{bar}</form>')
-
-
-def bulk_bar():
-    """The select/act controls, rendered above and below the table since it is 80 rows long."""
-    buttons = []
-    for act in ("benchmark", "defer", "reject", "override"):
-        label, confirm = ACTION_LABELS.get(act, (act, True))
-        attrs = 'data-needs-selection'
-        if confirm:
-            # A UX speed bump, not a security control -- the controls are the CSRF token and the
-            # per-task server-side re-check. `reject` is permanent per the gate's own docs, and
-            # one click can now carry 77 candidates, so it says how many.
-            attrs += (f' data-confirm="{esc(label)} {{n}} candidate(s)?\n\nWritten to '
-                      f'hermes-memory and announced in FleetOps."')
-        buttons.append(f'<button type="submit" name="action" value="{esc(act)}" {attrs}>'
-                       f'{esc(label)} selected</button>')
-    return ('<p style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0">'
-            '<button type="button" data-select="all">select all</button>'
-            '<button type="button" data-select="none">select none</button>'
-            '<span class="note" style="margin:0"><b data-count>0</b> selected</span>'
-            '<span style="flex:1"></span>' + "".join(buttons) + '</p>')
-
-
-def page_backlog(query=None):
-    query = query or {}
-    state_filter = (query.get("state") or [""])[0]
-    body = results_banner(query)
-    body += section(
-        "Recommended for benchmarking",
-        "Every candidate <b>approved</b> for benchmarking, plus any still-<b>proposed</b> "
-        "candidate whose own stored facts — hardware fit, an existing GGUF build, published "
-        "formal eval numbers — clear a deterministic bar. Never the advisory narrative below: "
-        "that paragraph is LLM-written and is documented as never a source of fact. The scout "
-        "stamps this verdict onto every new candidate when it proposes it, so this list grows on "
-        "its own with each daily run; a candidate proposed before that existed is judged live "
-        "here, by the exact same rule, so the two views can never disagree.",
-        render_backlog_recommended)
-    body += section("Model benchmark backlog", "", lambda: render_backlog(state_filter))
-    return shell("Benchmark backlog", body)
-
-
 # ── S21c: models and usage ────────────────────────────────────────────────────────────────────
 
 def read_router_models():
@@ -1520,46 +1003,29 @@ def read_router_models():
         return json.loads(resp.read().decode()).get("data", [])
 
 
-KNOWN_MODEL_FIELDS = ("id", "object", "created", "owned_by", "backend_url", "checkpoint",
-                      "abliterated", "on_demand")
-
-
-def host_of(backend_url):
-    """Where a role physically runs. The router answers for every role fleet-wide, so the host in
-    the backend URL is the only thing that says which box is actually serving it."""
-    if not backend_url:
-        return ""
-    try:
-        host = urllib.parse.urlparse(str(backend_url)).hostname or ""
-    except ValueError:
-        return str(backend_url)
-    return {"127.0.0.1": "this host", "localhost": "this host"}.get(host, host)
+KNOWN_MODEL_FIELDS = ("id", "object", "created", "owned_by", "description")
 
 
 def render_models():
+    """V6's /v1/models answers in a different shape than V5's: no backend_url/checkpoint/
+    abliterated/on_demand (every V5 role-specific backend was retired in the V6 migration) --
+    just id/owned_by/description, where description is a human-readable sentence saying what the
+    role actually resolves to today (e.g. "Legacy V5 role name, now an alias onto the shared
+    GLM-5.3-Flash backend... distinct V5 backends per role no longer exist in V6."). Rendered
+    plainly rather than parsed, since there is no longer a structured field to parse it into."""
     models = read_router_models()
     rows = []
     for m in sorted(models, key=lambda d: str(d.get("id", ""))):
-        abl = m.get("abliterated")
-        # Rendered as a word, not a bare true/false: whether a role is backed by abliterated
-        # weights is a standing design decision in this fleet (target 12.1), not a flag to squint
-        # at. `None` means the router did not say, which is not the same as "no".
-        abl_cell = ('<span class="pill s-proposed">abliterated</span>' if abl is True else
-                    '<span class="pill s-done">stock</span>' if abl is False else
-                    '<span class="empty">not stated</span>')
-        # Anything the router grows later still shows up, rather than being silently dropped by a
-        # fixed column list.
+        # Anything the dispatcher grows later still shows up, rather than being silently dropped
+        # by a fixed column list.
         extra = {k: v for k, v in m.items() if k not in KNOWN_MODEL_FIELDS}
         rows.append([
             f'<span class="mono">{esc(m.get("id"))}</span>',
-            esc(m.get("checkpoint") or ""),
-            abl_cell,
-            esc(host_of(m.get("backend_url"))),
-            f'<span class="mono">{esc(m.get("backend_url") or "")}</span>',
-            "on demand" if m.get("on_demand") else "resident",
+            esc(m.get("owned_by") or ""),
+            esc(m.get("description") or ""),
             f'<span class="mono">{esc(json.dumps(extra)) if extra else ""}</span>',
         ])
-    return table(["role", "checkpoint", "weights", "runs on", "backend", "residency", ""], rows)
+    return table(["role", "owned by", "description", ""], rows)
 
 
 def read_usage_windows(days=USAGE_WINDOW_DAYS):
@@ -1609,8 +1075,8 @@ def render_usage():
 
 
 def page_models():
-    body = section("Which checkpoint backs each role",
-                   "Read live from the router on every page load — one GET against "
+    body = section("What each role name resolves to",
+                   "Read live from the V6 dispatcher on every page load — one GET against "
                    f'<span class="mono">{esc(ROUTER_URL)}/v1/models</span>, which answers for '
                    "every role fleet-wide. No cache and no copy of this data is kept here.",
                    render_models)
@@ -2552,8 +2018,9 @@ COMPANY_SUMMARY_SYSTEM_PROMPT = (
 
 def call_router(payload):
     """Swappable -- the exact function a test monkeypatches, same convention
-    hermes-market-sync.py's own call_router() already establishes. Plain stdlib POST to
-    hermes-router.py's /v1/chat/completions (the port is loopback-only by construction)."""
+    hermes-market-sync.py's own call_router() already establishes. Plain stdlib POST to the V6
+    dispatcher's /v1/chat/completions (ROUTER_URL; the name is kept for that shared convention,
+    even though the V5 hermes-router.py it originally named is retired)."""
     req = urllib.request.Request(
         f"{ROUTER_URL}/v1/chat/completions", data=json.dumps(payload).encode(), method="POST",
         headers={"Content-Type": "application/json", "X-Hermes-Screening": "analysis"})
@@ -2607,7 +2074,7 @@ def page_market_company(query):
         body = section("Company summary", "", lambda: '<p class="empty">No ticker given.</p>')
         return shell("Market Watch — company", body)
     body = section(f"{esc(ticker)} — company summary",
-                    "Generated fresh via <span class=\"mono\">hermes-router.py</span>'s "
+                    "Generated fresh via the V6 dispatcher's "
                     "<span class=\"mono\">dispatch</span> role each time this page loads — "
                     "reloading asks again, same policy as the Models &amp; usage page's own "
                     "\"no cache kept here\" note.",
@@ -2740,6 +2207,70 @@ def render_system_status():
     return "".join(out)
 
 
+def render_presenter_health():
+    """Reads hermes-memory's agent_state table directly, the same stdlib-sqlite read-only
+    approach the rest of this file already uses -- hermes-presenter.py's own `pending:<task_id>`
+    entries are the only record of what it is still waiting to deliver. check_outstanding()
+    never records which terminal branch (done/no-match/error/blocked/timeout) a delivered task
+    took, only that it was delivered, so this cannot break the backlog down further -- only
+    whether delivery itself is still outstanding, and for how long."""
+    conn = ro_sqlite(MEMORY_DB)
+    try:
+        rows = conn.execute(
+            "SELECT key, value, updated_at FROM agent_state WHERE agent='presenter' "
+            "AND key LIKE 'pending:%'").fetchall()
+    finally:
+        conn.close()
+    now = time.time()
+    outstanding = []
+    delivered = 0
+    for r in rows:
+        try:
+            value = json.loads(r["value"])
+        except (ValueError, TypeError):
+            value = {}
+        if value.get("delivered"):
+            delivered += 1
+        else:
+            outstanding.append((r["key"][len("pending:"):], value.get("requested_at"),
+                                r["updated_at"]))
+    note = (f'{len(rows)} task{"" if len(rows) == 1 else "s"} on file, {delivered} delivered.')
+    if not outstanding:
+        return f'<p class="note">{note}</p><p class="empty">Nothing is waiting on delivery.</p>'
+    rows_html = []
+    for task_id, requested_at, updated_at in sorted(outstanding, key=lambda t: t[1] or 0):
+        age = (now - requested_at) if requested_at else None
+        rows_html.append([
+            f'<span class="mono">{esc(task_id)}</span>',
+            f"{age / 60:,.0f}m" if age is not None else '<span class="empty">unknown</span>',
+            esc(when(updated_at)),
+        ])
+    return f'<p class="note">{note}</p>' + table(["task", "waiting", "last touched"], rows_html)
+
+
+def read_memory_health():
+    req = urllib.request.Request(f"{MEMORY_URL}/health")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode())
+
+
+def render_embed_backlog():
+    """hermes-memory's own vec_turns is a sqlite-vec virtual table -- this file's plain stdlib
+    sqlite3 connection cannot see it (same reason read_backlog() never could, before the backlog
+    it served was removed). hermes-memory.py 1.8.0 added the one count that matters here to its
+    own /health response instead, which needs no auth and no new route."""
+    count = read_memory_health().get("embed_backlog")
+    if count is None:
+        return ('<p class="empty">hermes-memory could not compute this count — see its own '
+                'journal.</p>')
+    if count == 0:
+        return '<p class="empty">No turn is missing its embedding.</p>'
+    return (f'<p class="note">{count:,} turn{"" if count == 1 else "s"} older than 60s with no '
+            f'matching <span class="mono">vec_turns</span> row — not semantically searchable via '
+            f'<span class="mono">GET /turns/search</span>. Each one logged its own failure in '
+            f'hermes-memory\'s journal when it happened.</p>')
+
+
 def page_system_status(query):
     body = section(
         "System status and health",
@@ -2747,9 +2278,15 @@ def page_system_status(query):
         "and inter-node-comms status (S45) — read straight from "
         "<span class=\"mono\">hermes-fleet-health.py</span>'s own daily JSON snapshot, the same "
         "data its email already carries. This page is never fresher than that snapshot's last "
-        "run. Read-only. For live, minute-by-minute host CPU/memory/disk and hermes-router "
+        "run. Read-only. For live, minute-by-minute host CPU/memory/disk and dispatcher "
         f"request rate/latency between runs, see <a href=\"{esc(GRAFANA_URL)}\">Grafana</a>.",
         render_system_status)
+    body += section(
+        "Matrix presenter health", "",
+        render_presenter_health)
+    body += section(
+        "Memory embedding backlog", "",
+        render_embed_backlog)
     return shell("System status and health", body)
 
 
@@ -3076,13 +2613,17 @@ def page_budget(query=None):
            else '<a href="/budget?mode=report">Report</a>')
         + '</p>'
     )
+    sync_note = ('<p class="note">Transactions arrive by manual CSV import '
+                 '(<span class="mono">tools/hermes-budget-import.py</span>), not a live sync. '
+                 'The Privacy.com/Plaid/Schwab API integration (FINANCE_TRACKER_DESIGN.md) is '
+                 'still not started, gated on S47a confirming real vendor/account access.</p>')
     if mode == "report":
-        body = banner + tabs + section(
+        body = banner + tabs + sync_note + section(
             "Budget — Report",
             "A worksheet-shaped view of one month at a time, not a sortable list — see "
             "Planning to fix a category.", lambda: render_budget_report(query))
     else:
-        body = banner + tabs + section(
+        body = banner + tabs + sync_note + section(
             "Budget — Planning",
             "Fidelity's Budget Worksheet taxonomy applied to every synced transaction "
             "(tools/hermes-budget-import.py), built on top of this page's own granular "
@@ -3098,7 +2639,6 @@ def page_budget(query=None):
 
 ROUTES = {
     "/": lambda q: page_home(),
-    "/backlog": page_backlog,
     "/models": lambda q: page_models(),
     "/benchmarks": page_benchmarks,
     "/highlights": page_highlights,
@@ -3109,10 +2649,6 @@ ROUTES = {
     "/status": page_system_status,
     "/budget": page_budget,
 }
-
-# Where a decide POST redirects back to -- keyed by the decide path itself, so do_POST's tail
-# dispatch needs no path-specific branching beyond picking the right apply_* function.
-DECIDE_REDIRECT_BASE = {"/backlog/decide": "/backlog"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3180,52 +2716,46 @@ class Handler(BaseHTTPRequestHandler):
                                            f'{esc(type(exc).__name__)}: {esc(exc)}</div>'))
 
     def do_POST(self):
-        """This service's only three write routes.
+        """This service's only two write routes.
 
         A GET never changes state — every write arrives here as a form POST, so a link, a
-        prefetch or a crawler cannot decide anything, add a monitored ticker, or fix a budget
-        category. Body-length cap and CSRF check are shared by all three routes below; only the
-        field names and the action taken differ. /budget/classify (direct operator request) is
-        the odd one out, and the first shaped as one form per row rather than a bulk
-        checkbox-select over same-shaped rows — each transaction's fix is independent, so it gets
-        its own route branch below rather than being forced into the task_id/apply_fn shape the
-        other two share."""
+        prefetch or a crawler cannot add a monitored ticker or fix a budget category.
+        Body-length cap and CSRF check are shared by both routes below; only the field names and
+        the action taken differ. /budget/classify (direct operator request) is shaped as one
+        form per row rather than a bulk checkbox-select, since each transaction's fix is
+        independent."""
         parsed = urllib.parse.urlparse(self.path)
         if not self._authed():
             return
         path = parsed.path.rstrip("/")
-        if path not in ("/backlog/decide", "/market/monitor/add", "/budget/classify"):
+        if path not in ("/market/monitor/add", "/budget/classify"):
             self._send(404, shell("Not found", '<p class="empty">No such route.</p>'))
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             length = -1
-        # 400 rows (MAX_BACKLOG_ROWS) of `task_id=scout:<role>:<model>` checkboxes, all selected
-        # at once, comfortably exceeds the old 8192-byte cap -- confirmed live 2026-10-25
-        # deferring the bulk of a mostly-not-recommended backlog. Raised with real headroom over
-        # that case (≈40KB), not guessed at, while still bounding how much a single POST can ask
-        # this service to buffer. A single ticker field never comes close to this either way.
+        # Retained at this size (raised from an original 8192-byte cap on 2026-10-25, against a
+        # 400-row bulk-select page this service no longer serves) as real headroom over either
+        # remaining route's body -- a single ticker or budget-row fix never comes close to it.
         if not 0 <= length <= MAX_DECIDE_BODY:
             # The old code redirected here WITHOUT reading the body — on a persistent HTTP/1.1
             # connection, those unread bytes then sat in the socket, and the NEXT request read
             # off the same connection picked them up as its own request line. That is exactly how
             # this surfaced: a spurious 501 "Unsupported method" whose message was literally the
-            # rejected decide's own form-encoded body (csrf=...&action=defer&task_id=...). Closing
-            # the connection instead of reusing it sidesteps that without having to drain a body
-            # that could be arbitrarily (or maliciously) large.
+            # rejected request's own form-encoded body. Closing the connection instead of reusing
+            # it sidesteps that without having to drain a body that could be arbitrarily (or
+            # maliciously) large.
             self.close_connection = True
             self._redirect("/market?monitor=badaction" if path == "/market/monitor/add"
-                           else "/budget" if path == "/budget/classify"
-                           else f"{DECIDE_REDIRECT_BASE[path]}?result=badaction")
+                           else "/budget")
             return
         form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
         if not csrf_ok(self.headers, (form.get("csrf") or [""])[0]):
             log(f"{path} refused: CSRF check failed from {self.address_string()} "
                 f"(Sec-Fetch-Site={self.headers.get('Sec-Fetch-Site')!r})")
             self._redirect("/market?monitor=csrf" if path == "/market/monitor/add"
-                           else "/budget?csrf=1" if path == "/budget/classify"
-                           else f"{DECIDE_REDIRECT_BASE[path]}?csrf=1")
+                           else "/budget?csrf=1")
             return
 
         if path == "/market/monitor/add":
@@ -3274,22 +2804,6 @@ class Handler(BaseHTTPRequestHandler):
             self._redirect(f"{base}{'&' if '?' in base else '?'}saved=1")
             return
 
-        # Several task_id fields, one action -- multi-select posts the same shape as a single row.
-        task_ids = [i for i in (form.get("task_id") or []) if i]
-        action = (form.get("action") or [""])[0]
-        who = tailnet_identity(self.headers)
-        apply_fn = apply_decisions
-        # Log the request before acting on it. On 2026-10-16 the journal held only a 303 for two
-        # failed decides, so neither the action nor the candidates could be recovered afterwards
-        # and the operator's selection could not be replayed.
-        shown = ", ".join(task_ids[:8]) + (f" (+{len(task_ids) - 8} more)" if len(task_ids) > 8
-                                           else "")
-        log(f"{path} decide requested: action={action!r} on {len(task_ids)} task(s) "
-            f"by {who or 'unidentified'} — {shown}")
-        counts = apply_fn(task_ids, action, who)
-        log(f"{path} decide result: action={action!r} -> {dict(counts)}")
-        self._redirect(f"{DECIDE_REDIRECT_BASE[path]}?" + (results_query(counts) or "none=1"))
-
     def _redirect(self, location):
         """POST -> redirect -> GET, so a decision is never replayed by a refresh or a back button.
         The outcome travels as a fixed code, never as text, so nothing from the URL is rendered."""
@@ -3308,15 +2822,9 @@ def main():
         # shrug at: S12 established that this fleet's loopback/tailnet binds are the boundary.
         sys.exit(f"refusing to bind {BIND!r} — FLEETOPS_UI_BIND must be a specific loopback or "
                  f"tailnet address")
-    if not MEMORY_TOKEN:
-        # Not fatal: the reports are the bulk of this service and they need no token. But say so
-        # once at startup rather than letting every decide fail with a vague write error.
-        log("WARNING: no MEMORY_TOKEN — the reports work, the decide buttons will not")
-    load_gate()
     log(f"listening on {BIND}:{PORT} "
-        f"(reports read-only; write routes /backlog/decide "
-        f"[{'armed' if GATE and MEMORY_TOKEN else 'DISABLED'}], /budget/classify "
-        f"[armed -- finance.db, no MEMORY_TOKEN needed])")
+        f"(reports read-only; write routes /market/monitor/add [armed], /budget/classify "
+        f"[armed -- finance.db])")
     ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
 
 

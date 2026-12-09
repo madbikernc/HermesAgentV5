@@ -1,5 +1,37 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-08) — Found while auditing the fleetops UI for stale/missing capabilities: 1.7.0
+# moved embedding to a background thread pool with no HTTP response left to carry a failure back
+# on, so a dead embed backend or a dims mismatch has had no way to surface to anything outside
+# this process since that change landed, earlier the same day. /health's response now carries
+# `embed_backlog`: a count of turns whose embed is known to have failed.
+#
+# First attempt caused a live incident, caught and rolled back within the same session before
+# being reported as finished: a `SELECT COUNT(*) FROM turns t WHERE t.created_at < ? AND NOT
+# EXISTS (SELECT 1 FROM vec_turns v WHERE v.turn_id = t.id)` against the real 2,064,103-row
+# `turns` table pegged the (single-threaded) server at 100%+ CPU for 3min44s and left /health --
+# the one endpoint every caller in the fleet polls unauthenticated -- completely unresponsive,
+# degrading hermes-memory fleet-wide. Adding an index and bounding the outer scan to a 24h window
+# did not help: a second live timing test (>25s, killed) showed the correlated subquery itself is
+# the cost, not the outer row count -- vec0's declared `INTEGER PRIMARY KEY` column does not give
+# `turn_id = ?` the cheap point-lookup a real rowid table would, so every single correlated check
+# pays close to a full scan of the ~2.06M-row vec_turns table, independent of how few outer rows
+# are being tested. Diffing against vec_turns is the wrong shape for this check at this table size
+# full stop, not just unbounded.
+#
+# Fixed by tracking failures explicitly instead of inferring them by set difference: a new
+# `embed_failures` table (turn_id PRIMARY KEY, task_id, agent, failed_at, reason), written once,
+# directly in `_embed_and_store()`'s own two existing except blocks -- the exact two places that
+# already know definitively that a given turn's embed failed, with no need to ever reconcile
+# against vec_turns at all. `_embed_backlog_count()` is now a plain `SELECT COUNT(*) FROM
+# embed_failures`, a primary-key-indexed count with no join and no scan proportional to turn
+# history. This also drops the old 60s grace window entirely -- a turn still legitimately mid-
+# embed was never written to embed_failures in the first place, so there is nothing to
+# distinguish it from. Added to /health rather than a new route, for the same reason as before; a
+# DB failure computing it is still swallowed and reported as None, same fail-loud-in-the-log-only
+# principle 1.7.0 itself established, so this diagnostic cannot itself make a health check fail.
+# New coverage in infra/hermes-memory/tests/test_async_embed.py (1.1.0).
 #
 # 1.7.0 (2026-12-08) — The proper fix for the gap flagged live in hermes-presenter.py 1.11.0 and
 # hermes-status.py 1.8.0, both landed earlier the same day: _create_turn() called embed()
@@ -219,6 +251,14 @@ CREATE TABLE IF NOT EXISTS turns (
 CREATE INDEX IF NOT EXISTS idx_turns_task ON turns(task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_turns_agent ON turns(agent, created_at);
 
+CREATE TABLE IF NOT EXISTS embed_failures (
+    turn_id     INTEGER PRIMARY KEY,
+    task_id     TEXT NOT NULL,
+    agent       TEXT NOT NULL,
+    failed_at   REAL NOT NULL,
+    reason      TEXT
+);
+
 CREATE TABLE IF NOT EXISTS agent_state (
     agent       TEXT NOT NULL,
     key         TEXT NOT NULL,
@@ -433,6 +473,7 @@ def _embed_and_store(turn_id, task_id, agent, raw):
     except Exception as exc:
         log(f"turn {turn_id} (task {task_id}, agent {agent}): embedding failed, "
             f"not semantically searchable: {exc}")
+        _record_embed_failure(turn_id, task_id, agent, str(exc))
         return
 
     try:
@@ -446,6 +487,25 @@ def _embed_and_store(turn_id, task_id, agent, raw):
     except Exception as exc:
         log(f"turn {turn_id} (task {task_id}, agent {agent}): embedded but vec_turns insert "
             f"failed, not semantically searchable: {exc}")
+        _record_embed_failure(turn_id, task_id, agent, str(exc))
+
+
+def _record_embed_failure(turn_id, task_id, agent, reason):
+    """Written at the exact two points that already know an embed failed for good -- see 1.8.0's
+    changelog for why this replaces diffing turns against vec_turns. Itself best-effort: a failure
+    to record a failure must not raise back into _embed_and_store()'s own caller (nothing awaits
+    this, it runs on a background thread pool, but a raise here would still be a wasted worker)."""
+    try:
+        with _db_lock, connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO embed_failures (turn_id, task_id, agent, failed_at, "
+                "reason) VALUES (?, ?, ?, ?, ?)",
+                (turn_id, task_id, agent, time.time(), reason),
+            )
+            conn.commit()
+    except Exception as exc:
+        log(f"turn {turn_id} (task {task_id}, agent {agent}): also failed to record the "
+            f"embed failure itself: {exc}")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -512,7 +572,8 @@ class Handler(BaseHTTPRequestHandler):
     def _route_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/health":
-            self._send(200, {"ok": True, "version": self.server_version})
+            self._send(200, {"ok": True, "version": self.server_version,
+                              "embed_backlog": self._embed_backlog_count()})
             return
         if not self._authed():
             return
@@ -572,6 +633,29 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send(404, {"error": "no such route"})
+
+    def _embed_backlog_count(self):
+        """How many turns are known, for certain, to have failed embedding.
+
+        1.7.0 moved embedding to a background thread pool with no HTTP response left to carry a
+        failure back on -- a dead embed backend or a dims mismatch now only ever surfaces as a
+        log line, with no way for anything outside this process to notice. Surfaced here, on the
+        one unauthenticated route every caller already polls, rather than adding a new route.
+
+        This used to diff `turns` against `vec_turns` instead of reading a dedicated table --
+        see 1.8.0's changelog for the live incident that caused: vec0's declared primary-key
+        column does not give turn_id equality a real point-lookup, so a correlated subquery
+        against a multi-million-row vec_turns pays close to a full scan every single time,
+        pegging this (single-threaded) server's CPU and leaving /health itself unresponsive
+        fleet-wide. embed_failures is written directly by the only two places that ever know a
+        given embed failed, so this is now a plain indexed count with no scan proportional to
+        turn history at all."""
+        try:
+            with connect(readonly=True) as conn:
+                return conn.execute("SELECT COUNT(*) FROM embed_failures").fetchone()[0]
+        except Exception as exc:
+            log(f"embed backlog count failed: {exc}")
+            return None
 
     # ---- operations -----------------------------------------------------
 

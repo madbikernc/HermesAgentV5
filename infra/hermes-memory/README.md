@@ -1,6 +1,6 @@
 # hermes-memory — recreate checklist
 
-**Version:** 1.3.0
+**Version:** 1.4.0
 
 Ordered steps to stand up the fleet's shared memory service (HermesAgentV5's S2 —
 `../../HermesAgentV5/IMPLEMENTATION_PLAN.md`). For *why* this exists rather than the target
@@ -128,6 +128,32 @@ Check: `python3 infra/hermes-memory/tests/test_async_embed.py` (exercises `_embe
 isolation with `embed()`/`connect()` mocked out — the real `connect()` needs the `sqlite_vec`
 extension, only present in the fleet's own venv, not in a plain dev checkout).
 
+### A failed embed is counted, not just logged (1.8.0)
+
+`GET /health` carries `embed_backlog`: a count of turns whose embed is known to have failed,
+read from a dedicated `embed_failures` table (`turn_id` primary key, `task_id`, `agent`,
+`failed_at`, `reason`) written directly by `_embed_and_store()`'s own two except blocks — the
+exact two points that already know, for certain, that a given turn's embed failed. Added so a
+dead embed backend or a dimension mismatch has some way to surface outside this process, since
+1.7.0 moved embedding off the request path and left no HTTP response to carry a failure back on.
+It needed no new route: `/health` is already polled unauthenticated by every caller in the fleet.
+
+**The first design caused a live incident, caught and fixed within the same session before being
+reported as done.** It computed the count by diffing `turns` against `vec_turns` — `SELECT
+COUNT(*) FROM turns t WHERE ... AND NOT EXISTS (SELECT 1 FROM vec_turns v WHERE v.turn_id =
+t.id)` — which, against the real ~2.06M-row `turns` table, pegged this (single-threaded) server
+at 100%+ CPU for 3m44s and left `/health` itself unresponsive, degrading the whole fleet. Adding
+an index and bounding the scan to a 24h window did not fix it: a second live timing test still
+hung past 25s. The actual cost is the correlated subquery itself, not the outer row count —
+`vec_turns`' declared `INTEGER PRIMARY KEY` does not give `turn_id = ?` a real point-lookup the
+way an ordinary rowid table would, so every single correlated check pays close to a full scan of
+the virtual table. **Diffing against a sqlite-vec `vec0` table by equality is the wrong shape at
+this table's size, independent of how tightly the outer query is bounded.** The `embed_failures`
+table sidesteps the whole class of problem: nothing ever has to reconcile against `vec_turns` to
+answer "how many failed," because the two places that would ever know are the two places that
+write the answer down. Check: the same `test_async_embed.py`, extended to cover both failure
+paths writing a row and the count query no longer referencing `turns`/`vec_turns` at all.
+
 ## 4. What's still ahead
 
 - `tasks` table exists from S2 on but nothing populates it for real until S3 (Buzz 2.0) and S6
@@ -139,6 +165,7 @@ extension, only present in the fleet's own venv, not in a plain dev checkout).
 
 | Version | Date | Change |
 |---|---|---|
+| 1.4.0 | 2026-12-09 | New "A failed embed is counted, not just logged (1.8.0)" section: `/health`'s `embed_backlog` field, backed by a new `embed_failures` table, after the first design (diffing `turns` against `vec_turns`) caused a live incident this same session — pegged the server's CPU and hung `/health` fleet-wide against the real ~2.06M-row `turns` table, since `vec0`'s declared primary key doesn't give `turn_id` equality a real point-lookup. Full incident account and the corrected design in the new section; found while auditing `hermes-fleetops-ui.py` for stale/missing capabilities (that file's own README, 3.0.0). |
 | 1.0.0 | 2026-08-29 | Initial versioned baseline. |
 | 1.1.0 | 2026-11-10 | Added "Embedding long turns": `embed()` caps its input at `MEMORY_EMBED_MAX_CHARS` so turns over the embed backend's 2048-token context are stored instead of failing with a 502. |
 | 1.2.0 | 2026-12-08 | Direct operator request to retire `hermes-session-cap-guard.sh`: exercised §3's verification bar for real as that retirement's actual precondition (not just a smoke test) and recorded the result; §0/§4 updated from "guard is unmodified and still runs" to retired, past tense. See `../hermes-session-cap-guard-archive-12-2026/DECOMMISSION_INDEX.md`. |

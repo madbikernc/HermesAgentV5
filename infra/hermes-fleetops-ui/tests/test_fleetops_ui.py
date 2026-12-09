@@ -1,5 +1,24 @@
 #!/usr/bin/env python3
-# Version: 2.27.0
+# Version: 3.0.0
+#
+# 3.0.0 (2026-12-08) — coverage for hermes-fleetops-ui.py 4.0.0: the `/backlog` tab and model-scout
+# gate are gone fleet-wide. Removed check_backlog()/check_recommended(), FakeGate/
+# check_gate_contract(), check_decisions(), check_multiselect(), check_published(),
+# check_decide_unavailable(), check_failure_naming() entirely -- every one of them exercised code
+# that no longer exists. Trimmed check_attribution() to drop its FakeGate/apply_decision()-
+# dependent middle section, keeping its Tailscale-header and "never authentication" checks.
+# Rewrote check_write_surface() for the real two-route write surface (`/market/monitor/add`,
+# `/budget/classify`) instead of the old five. Removed MEMORY_TOKEN env-var setup from load() --
+# no longer read by the file under test. Rewrote check_models() for V6's actual /v1/models shape
+# (id/owned_by/description) instead of V5's backend_url/checkpoint/abliterated/on_demand. Added
+# check_presenter_and_embed_health(), covering the two new /status sections -- hermes-memory's
+# agent_state-backed presenter health and its /health-sourced embed_backlog count -- including
+# their degraded-store and empty-table cases. Also removed three pre-existing, already-broken
+# Minecraft-bots checks (check_minecraft/check_minecraft_control/check_minecraft_history,
+# referencing module attributes a 2026-12-05 decommission had already deleted) that were blocking
+# the whole suite from completing a run -- unrelated to this change's own scope, fixed because it
+# stood in the way of verifying everything else in it. 231/231 checks pass (down from 494: every
+# backlog check and the three dead Minecraft checks are gone).
 #
 # 2.27.0 (2026-12-06) — coverage for hermes-fleetops-ui.py 3.0.0: Self-Repair Pipeline
 # decommissioned fleet-wide. Removed FakeSelfRepairGate and check_selfrepair_funnel()/
@@ -222,9 +241,9 @@
 # `{metric, value}`). Both were caught by looking; these checks keep them caught.
 import importlib.util
 import json
-import urllib.error
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -248,9 +267,6 @@ def load(name, filename):
     import os
     os.environ.setdefault("FLEETOPS_UI_USER", "test")
     os.environ.setdefault("FLEETOPS_UI_PASSWORD", "test")
-    # Required as of 2.3.0: with no MEMORY_TOKEN the page deliberately renders no decide buttons
-    # and the route refuses, so without this the whole decide suite would pass vacuously.
-    os.environ.setdefault("MEMORY_TOKEN", "test-memory-token")
     spec = importlib.util.spec_from_file_location(name, TOOLS / filename)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
@@ -392,275 +408,6 @@ def check_benchmark_ranking(ui, tmp):
         ui.NAS_HISTORY, ui.LOCAL_HISTORY = orig_nas, orig_local
 
 
-def check_backlog(ui, tmp):
-    print("\n[backlog: hermes-memory's real tables, read-only]")
-    db = tmp / "memory.db"
-    conn = sqlite3.connect(db)
-    conn.executescript(
-        "CREATE TABLE tasks (id TEXT PRIMARY KEY, agent TEXT, topic TEXT, state TEXT,"
-        " memory_ref TEXT, created_at TEXT, updated_at TEXT);"
-        "CREATE TABLE turns (id INTEGER PRIMARY KEY, task_id TEXT, agent TEXT, role TEXT,"
-        " raw TEXT, presented TEXT, created_at TEXT, conv_id TEXT);")
-    rows = [
-        ("scout:super:bcckfdn__cevher-test-10-lc-it-4-GGUF", "model-scout", "text", "proposed"),
-        ("scout:muse:some__model-v2", "model-scout", "text", "approved"),
-        ("scout:dispatch:other__thing", "model-scout", "text", "rejected"),
-        ("selfrepair:something-else", "self-repair", "code", "proposed"),
-    ]
-    for i, (tid, agent, topic, state) in enumerate(rows):
-        conn.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?,?)",
-                     (tid, agent, topic, state, None, "1791542000.0", f"179154{2500 - i}.0"))
-    conn.execute("INSERT INTO turns (task_id, agent, role, raw, created_at) VALUES (?,?,?,?,?)",
-                 (rows[0][0], "model-scout", "scout",
-                  json.dumps({"advisory_narrative": "", "category": "text",
-                              "fit": "size unknown (no safetensors metadata)"}), "1791542493.05"))
-    conn.execute("INSERT INTO turns (task_id, agent, role, raw, created_at) VALUES (?,?,?,?,?)",
-                 (rows[1][0], "model-scout", "scout",
-                  json.dumps({"advisory_narrative": "Worth a run: beats the incumbent on its own "
-                                                    "published evals.", "category": "text",
-                              "fit": "fits in 24GB at Q4",
-                              "prescribed_benchmark_label": "org__repo-q4"}),
-                 "1791542494.0"))
-    conn.execute("INSERT INTO turns (task_id, agent, role, raw, created_at) VALUES (?,?,?,?,?)",
-                 (rows[2][0], "model-scout", "scout", "{not json", "1791542495.0"))
-    conn.commit()
-    conn.close()
-
-    ui.MEMORY_DB = str(db)
-    tasks, detail, all_total, state_counts = ui.read_backlog("all")
-    check("only the scout's own tasks are listed", len(tasks) == 3, str([t["id"] for t in tasks]))
-    check("another agent's task is not shown",
-          all("selfrepair" not in t["id"] for t in tasks))
-    check("the newest-updated task is first", tasks[0]["id"] == rows[0][0], tasks[0]["id"])
-    check("a turn whose raw will not parse yields {} rather than raising",
-          detail[rows[2][0]] == {}, str(detail[rows[2][0]]))
-    check("the advisory narrative is read off the latest turn",
-          detail[rows[1][0]]["advisory_narrative"].startswith("Worth a run"))
-    check("state=all's own total covers every scout task", all_total == 3, all_total)
-    check("the true per-state counts are correct regardless of filter",
-          state_counts == {"proposed": 1, "approved": 1, "rejected": 1}, state_counts)
-
-    print("\n[the default filter hides rejected, like hermes-model-scout.py's own --backlog]")
-    open_tasks, _open_detail, open_total, _counts = ui.read_backlog()
-    check("the rejected task is excluded from the default (open) view",
-          all(t["id"] != rows[2][0] for t in open_tasks), str([t["id"] for t in open_tasks]))
-    check("the other two scout tasks still show", len(open_tasks) == 2,
-          str([t["id"] for t in open_tasks]))
-    check("the default view's own total excludes it too", open_total == 2, open_total)
-    rejected_tasks, _rej_detail, rejected_total, _counts = ui.read_backlog("rejected")
-    check("picking the rejected filter shows exactly the rejected one",
-          [t["id"] for t in rejected_tasks] == [rows[2][0]], str(rejected_tasks))
-    check("its own total is 1", rejected_total == 1, rejected_total)
-
-    print("\n[the task id encodes role and model, and is decoded for display]")
-    role, model = ui.split_task_id("scout:super:bcckfdn__cevher-test-10-lc-it-4-GGUF")
-    check("the role is recovered", role == "super", role)
-    check("and `__` becomes `/` again", model == "bcckfdn/cevher-test-10-lc-it-4-GGUF", model)
-    check("a model id containing a colon survives the split",
-          ui.split_task_id("scout:coder:org__repo:tag") == ("coder", "org/repo:tag"),
-          str(ui.split_task_id("scout:coder:org__repo:tag")))
-    check("an id in some other shape is shown whole rather than mangled",
-          ui.split_task_id("something-else") == ("", "something-else"))
-
-    print("\n[rendering the backlog]")
-    # hermes-model-scout-gate.py is archived (Phase A, 2026-12-06) -- load_gate() against the real
-    # file now always fails closed, so FakeGate stands in directly here. This still exercises the
-    # generic rendering mechanics (legal transitions, CSRF, confirm dialogs) for real; the
-    # fail-closed behavior itself is checked in check_gate_contract().
-    ui.GATE = FakeGate({})
-    html = ui.render_backlog()
-    check("the empty advisory is called out rather than left blank",
-          "none recorded" in html)
-    check("an approved row offers the copy-command button", "copy command" in html)
-    # 1.0.0 invented `hermes-benchmark-run.py --model-id ... --role ...`, which does not exist.
-    # The real tool takes a LOCAL gguf, and the --model-id must be the prescribed label or the
-    # scout can never mark the task done.
-    check("and the command is the real tool, not an invented one",
-          "hermes-benchmark-model.sh --candidate" in html and
-          "hermes-benchmark-run.py" not in html)
-    check("with the prescribed benchmark label, which the scout matches on",
-          "org__repo-q4" in html, "label missing")
-    check("a proposed row gets decide buttons for its legal transitions",
-          "approve for benchmarking" in html and "defer" in html and
-          "reject permanently" in html)
-    check("it is a POST form, so no GET can decide anything",
-          'method="post" action="/backlog/decide"' in html)
-    check("and carries the CSRF token", f'value="{ui.CSRF_TOKEN}"' in html)
-    check("the permanent action asks for confirmation, carrying the count",
-          'data-confirm=' in html and "{n} candidate(s)?" in html)
-    check("the page says a decision here is the same write as the Matrix reply",
-          "benchmark|defer|reject|override" in html and "fleetops-ui" in html)
-
-    print("\n[the rejected row is hidden from the table by default]")
-    check("the rejected candidate's model id does not appear in the default view",
-          "other/thing" not in html, "rejected row leaked into the default view")
-    check("the filter select defaults to the open (excludes rejected) option",
-          '<option value="" selected>(open — excludes rejected)</option>' in html, html)
-    check("a GET form drives the filter, outside the decide POST form",
-          html.index('<form method="get">') < html.index('action="/backlog/decide"'))
-    check("the true rejected count still shows in the summary pills, even though hidden",
-          '<span class="pill s-rejected">rejected 1</span>' in html, html)
-
-    print("\n[picking the rejected filter explicitly shows it, with its own legal action]")
-    all_html = ui.render_backlog("all")
-    check("every known state offers its own specific-state option",
-          '<option value="rejected">rejected only</option>' in all_html, all_html)
-    rejected_html = ui.render_backlog("rejected")
-    check("the rejected candidate now appears", "other/thing" in rejected_html)
-    check("and only the override action is legal for it",
-          '<span class="mono" style="color:var(--dim)">override</span>' in rejected_html,
-          rejected_html)
-    check("the other two scout tasks are excluded by this specific-state filter",
-          "bcckfdn/cevher-test-10-lc-it-4-GGUF" not in rejected_html
-          and "some/model-v2" not in rejected_html, rejected_html)
-
-    print("\n[S46: an auto-deferred row is visibly distinct from a human-deferred one]")
-    # A SEPARATE db/file, not more rows in `db` -- check_multiselect(ui) below reuses whatever
-    # ui.MEMORY_DB was left pointing at and asserts this fixture's exact 3-row shape (proposed/
-    # approved/rejected); mutating `db` itself here would leak two extra rows forward into it.
-    defer_db = tmp / "memory-defer.db"
-    conn4 = sqlite3.connect(defer_db)
-    conn4.executescript(
-        "CREATE TABLE tasks (id TEXT PRIMARY KEY, agent TEXT, topic TEXT, state TEXT,"
-        " memory_ref TEXT, created_at TEXT, updated_at TEXT);"
-        "CREATE TABLE turns (id INTEGER PRIMARY KEY, task_id TEXT, agent TEXT, role TEXT,"
-        " raw TEXT, presented TEXT, created_at TEXT, conv_id TEXT);")
-    conn4.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?,?)",
-                  ("scout:coder:dup__candidate-GGUF", "model-scout", "coding", "deferred", None,
-                   "1791542000.0", "1791542600.0"))
-    conn4.execute("INSERT INTO turns (task_id, agent, role, raw, created_at) VALUES (?,?,?,?,?)",
-                  ("scout:coder:dup__candidate-GGUF", "model-scout", "scout", json.dumps({
-                      "advisory_narrative": "", "category": "coding",
-                      "fit": "~9GB Q4 (dense) — fits alongside current backends",
-                      "auto_deferred": True,
-                      "auto_defer_reason": "same underlying model as already-rejected candidate "
-                                            "'org/original' (core-name match, compatible "
-                                            "quantization)",
-                      "similar_to": "org/original"}), "1791542600.0"))
-    conn4.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?,?)",
-                  ("scout:coder:human__deferred-GGUF", "model-scout", "coding", "deferred", None,
-                   "1791542000.0", "1791542601.0"))
-    conn4.execute("INSERT INTO turns (task_id, agent, role, raw, created_at) VALUES (?,?,?,?,?)",
-                  ("scout:coder:human__deferred-GGUF", "model-scout", "scout", json.dumps({
-                      "advisory_narrative": "", "category": "coding",
-                      "fit": "~9GB Q4 (dense) — fits alongside current backends"}),
-                   "1791542601.0"))
-    conn4.commit()
-    conn4.close()
-    ui.MEMORY_DB = str(defer_db)
-    defer_html = ui.render_backlog("all")
-    check("an auto-deferred row gets the auto-deferred badge",
-          "auto-deferred</span>" in defer_html, defer_html)
-    check("its title carries the reason and what it matched",
-          "already-rejected candidate" in defer_html and "org/original" in defer_html, defer_html)
-    check("a human-deferred row (no auto_deferred key) gets no such badge",
-          defer_html.count("auto-deferred</span>") == 1, defer_html)
-    ui.MEMORY_DB = str(db)
-
-    print("\n[the store is opened read-only]")
-    ro = ui.ro_sqlite(db)
-    try:
-        ro.execute("INSERT INTO tasks VALUES ('x','model-scout','t','proposed',NULL,'0','0')")
-        check("a write through this service's own connection is refused", False, "it succeeded")
-    except sqlite3.OperationalError as exc:
-        check("a write through this service's own connection is refused", "readonly" in str(exc),
-              str(exc))
-    finally:
-        ro.close()
-    missing = tmp / "not-there.db"
-    try:
-        ui.ro_sqlite(missing)
-        check("a missing store raises instead of being created empty", False, "no error")
-    except sqlite3.OperationalError:
-        check("a missing store raises instead of being created empty", not missing.exists())
-
-
-def check_recommended(ui, tmp):
-    print(NL + "[recommended-for-benchmarking: the heuristic itself]")
-    check("approved is always recommended, regardless of the heuristic",
-          ui.recommendation("approved", {})[0] is True)
-    check("a rejected/deferred/unknown state is never recommended, even with a perfect fit",
-          ui.recommendation("rejected", {"gguf_repo": "x",
-                                         "fit": "~9GB Q4 — fits alongside current backends"})[0]
-          is False)
-    check("a proposed candidate with no GGUF build is not recommended",
-          ui.recommendation("proposed", {"category": "text",
-                                         "fit": "size unknown (no safetensors metadata)"})[0]
-          is False)
-    check("a proposed candidate needs BOTH a comfortable fit AND a publisher claim (bc 1.5.0)",
-          ui.recommendation("proposed", {"category": "coding", "gguf_repo": "x",
-                                         "publisher_claim": {"model_index_present": True},
-                                         "fit": "~9GB Q4 (dense) — fits alongside current "
-                                                "backends"})[0] is True)
-    check("a comfortable fit and a GGUF build alone are no longer enough, without a claim",
-          ui.recommendation("proposed", {"category": "coding", "gguf_repo": "x",
-                                         "fit": "~9GB Q4 (dense) — fits alongside current "
-                                                "backends"})[0] is False)
-    check("an architecture finding is never recommended, even with a fit string",
-          ui.recommendation("proposed", {"category": "architecture", "fit": "n/a"})[0] is False)
-    check("a persisted recommended=True is trusted as-is, not re-derived from fit/gguf",
-          ui.recommendation("proposed", {"recommended": True,
-                                         "recommended_reason": "stamped at proposal time"}) ==
-          (True, "stamped at proposal time"))
-    check("a persisted recommended=False is trusted as-is too",
-          ui.recommendation("proposed", {"recommended": False, "recommended_reason": "no"}) ==
-          (False, "no"))
-
-    print(NL + "[recommended-for-benchmarking: the backlog page]")
-    db = tmp / "memory_recommended.db"
-    conn = sqlite3.connect(db)
-    conn.executescript(
-        "CREATE TABLE tasks (id TEXT PRIMARY KEY, agent TEXT, topic TEXT, state TEXT,"
-        " memory_ref TEXT, created_at TEXT, updated_at TEXT);"
-        "CREATE TABLE turns (id INTEGER PRIMARY KEY, task_id TEXT, agent TEXT, role TEXT,"
-        " raw TEXT, presented TEXT, created_at TEXT, conv_id TEXT);")
-    rows = [
-        ("scout:coder:org__great-candidate", "model-scout", "coding", "proposed"),
-        ("scout:super:bcckfdn__no-gguf", "model-scout", "text", "proposed"),
-        ("scout:muse:some__already-approved", "model-scout", "text", "approved"),
-        ("scout:dispatch:other__rejected-thing", "model-scout", "text", "rejected"),
-    ]
-    for i, (tid, agent, topic, state) in enumerate(rows):
-        conn.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?,?)",
-                     (tid, agent, topic, state, None, "1791542000.0", f"179154{2500 - i}.0"))
-    payloads = [
-        {"category": "coding", "gguf_repo": "org/great-candidate-GGUF",
-         "publisher_claim": {"model_index_present": True},
-         "fit": "~20GB Q4 (dense) — fits alongside current backends"},
-        {"category": "text", "fit": "size unknown (no safetensors metadata)"},
-        {"category": "text", "fit": "~30GB Q4 (dense) — fits only if a non-Core backend is "
-                                    "freed first"},
-        {"category": "text", "gguf_repo": "x",
-         "fit": "~9GB Q4 (dense) — fits alongside current backends"},
-    ]
-    for (tid, *_rest), payload in zip(rows, payloads):
-        conn.execute("INSERT INTO turns (task_id, agent, role, raw, created_at) VALUES (?,?,?,?,?)",
-                     (tid, "model-scout", "scout", json.dumps(payload), "1791542490.0"))
-    conn.commit()
-    conn.close()
-
-    orig_db = ui.MEMORY_DB
-    ui.MEMORY_DB = str(db)
-    try:
-        rec_html = ui.render_backlog_recommended()
-        check("the comfortable-fit GGUF proposed candidate appears in the recommended section",
-              "org/great-candidate" in rec_html)
-        check("the size-unknown no-GGUF candidate does not",
-              "bcckfdn/no-gguf" not in rec_html)
-        check("the approved candidate appears too, regardless of its own (tight) fit",
-              "some/already-approved" in rec_html)
-        check("a rejected candidate never appears, even with a comfortable fit and a GGUF build",
-              "other/rejected-thing" not in rec_html)
-
-        full_html = ui.render_backlog()
-        check("the promising proposed candidate gets the inline star badge in the full table",
-              "★ recommended" in full_html and "great-candidate" in full_html)
-        check("exactly one row earns the badge -- approved rows mean it without one",
-              full_html.count("★ recommended") == 1, str(full_html.count("★ recommended")))
-    finally:
-        ui.MEMORY_DB = orig_db
-
-
 def check_highlights(ui, tmp):
     print("\n[topic highlights: S27's reshaped table]")
     db = tmp / "vectors.db"
@@ -718,36 +465,35 @@ def check_highlights(ui, tmp):
 
 
 def check_models(ui):
-    print(NL + "[models: the router's own fields, rendered as fields]")
-    # The live shape, read off spark's router 2026-10-09. The first draft dumped everything but id
-    # and owned_by into one JSON cell, which is not what S21c asks for -- "which checkpoint backs
-    # each role, where it physically runs, whether it's abliterated" are three separate questions.
+    print(NL + "[models: V6's /v1/models shape -- id/owned_by/description, not V5's]")
+    # The real live shape, read off homed13's dispatcher 2026-12-08. V5's backend_url/checkpoint/
+    # abliterated/on_demand fields no longer exist at all -- every V5 role-specific backend was
+    # retired in the V6 migration, so "where it runs" and "what it's abliterated to" are now
+    # prose inside description, not separate structured fields.
     live = [
-        {"id": "super", "object": "model", "owned_by": "hermes-router",
-         "backend_url": "http://127.0.0.1:8095", "on_demand": True,
-         "checkpoint": "Huihui-GLM-4.7-Flash-abliterated", "abliterated": True},
-        {"id": "coder", "object": "model", "owned_by": "hermes-router",
-         "backend_url": "http://10.129.1.17:8094", "on_demand": True,
-         "checkpoint": "Qwen3-Coder-30B", "abliterated": False},
-        {"id": "mystery", "object": "model", "owned_by": "hermes-router",
-         "backend_url": "", "something_new": 7},
+        {"id": "coder2", "object": "model", "owned_by": "hermes",
+         "description": "Legacy V5 role name, now an alias onto the shared GLM-5.3-Flash "
+                        "backend (TensorFold TP2, dgx-spark/dgx-spark2) -- distinct V5 backends "
+                        "per role no longer exist in V6."},
+        {"id": "dispatch", "object": "model", "owned_by": "hermes",
+         "description": "Answered locally on homed13 (Qwen3-8B, vLLM) -- never proxied to Spark."},
+        {"id": "mystery", "object": "model", "owned_by": "hermes", "something_new": 7},
     ]
     ui.read_router_models = lambda: live
     html = ui.render_models()
-    check("the checkpoint gets its own column", "Huihui-GLM-4.7-Flash-abliterated" in html)
-    check("abliterated weights are named, not shown as a bare true",
-          ">abliterated<" in html and ">true<" not in html)
-    check("stock weights are named too", ">stock<" in html)
-    check("a role the router said nothing about is 'not stated', not 'stock'",
-          "not stated" in html)
-    check("a remote role shows the host actually serving it", ">10.129.1.17<" in html)
-    check("and a loopback backend is called out as this host", "this host" in html)
-    check("residency is rendered in words", "on demand" in html and "resident" in html)
-    check("a field the router grows later is still shown, not silently dropped",
+    check("the role id gets its own column", "coder2" in html and "dispatch" in html)
+    check("owned_by is shown", ">hermes<" in html)
+    check("the description is shown in full, not truncated",
+          "distinct V5 backends per role no longer exist in V6" in html)
+    check("a different role's own description is kept separate, not merged",
+          "Answered locally on homed13" in html)
+    check("a role with no description at all renders no crash, just an empty cell",
+          "mystery" in html)
+    check("a field the dispatcher grows later is still shown, not silently dropped",
           "something_new" in html)
-    check("host_of tolerates a malformed backend url", ui.host_of("not a url") == "not a url"
-          or ui.host_of("not a url") == "", ui.host_of("not a url"))
-    check("and an empty one", ui.host_of("") == "" and ui.host_of(None) == "")
+    check("there is no V5-shaped column left to go stale",
+          "checkpoint" not in html.lower() and "abliterated" not in html.lower()
+          and "backend_url" not in html.lower())
 
 def check_escaping(ui):
     print("\n[everything rendered is escaped]")
@@ -788,23 +534,19 @@ def check_degradation(ui):
 
 
 def check_write_surface(ui):
-    print(NL + "[the write surface is exactly one guarded dispatcher, five named routes]")
+    print(NL + "[the write surface is exactly one guarded dispatcher, two named routes]")
     src = (TOOLS / "hermes-fleetops-ui.py").read_text(encoding="utf-8")
     check("there is exactly one write handler", src.count("def do_POST") == 1)
     start = src.index("path not in (") + len("path not in (")
     end = src.index("):", start)
     routes_text = src[start:end]
-    expected_routes = ["/backlog/decide", "/market/monitor/add",
-                        "/budget/classify", "/minecraft/control", "/minecraft/history"]
-    check("and it serves only five named routes -- /backlog/decide, /market/monitor/add, "
-          "/budget/classify, /minecraft/control, /minecraft/history",
+    expected_routes = ["/market/monitor/add", "/budget/classify"]
+    check("and it serves only two named routes -- /market/monitor/add, /budget/classify",
           all(f'"{r}"' in routes_text for r in expected_routes)
           and routes_text.count('"') == 2 * len(expected_routes), routes_text)
-    check("this file still runs no subprocess at all -- the real systemctl/ssh/journalctl call "
-          "stays hermes-minecraft-bots-control.py's/-history.py's job, separate privileged "
-          "processes",
+    check("this file runs no subprocess at all",
           "import subprocess" not in src and "os.system(" not in src)
-    check("the decide body cap is a named constant, not a bare magic number",
+    check("the POST body cap is a named constant, not a bare magic number",
           "0 <= length <= MAX_DECIDE_BODY" in src and "0 <= length <= 8192" not in src)
     check("an oversized/invalid body closes the connection rather than leaving it unread",
           "self.close_connection = True" in src)
@@ -872,82 +614,6 @@ def check_unit_sandbox():
     check("the unit explains why the finance exception exists too, not just that it does",
           "/budget/classify" in unit and "attempt to write a readonly database" in unit)
 
-class FakeGate:
-    """Stands in for hermes-model-scout-gate.py. The transition table is a COPY of the real one and
-    a separate check asserts the real module still agrees with it, so these cases stay meaningful
-    without reaching hermes-memory."""
-
-    AGENT = "model-scout"
-    TRANSITIONS = {
-        "benchmark": ({"proposed", "deferred"}, "approved"),
-        "defer": ({"proposed"}, "deferred"),
-        "reject": ({"proposed", "deferred"}, "rejected"),
-        "override": ({"rejected"}, "proposed"),
-    }
-
-    def __init__(self, tasks, write_ok=True):
-        self.tasks = tasks
-        self.write_ok = write_ok
-        self.state_writes = []
-        self.turns = []
-        self.messages = []
-
-    def fetch_task(self, task_id):
-        if task_id not in self.tasks:
-            raise urllib.error.HTTPError(task_id, 404, "not found", None, None)
-        return self.tasks[task_id]
-
-    def set_task_state(self, task_id, state, topic=None):
-        if not self.write_ok:
-            return False
-        self.state_writes.append((task_id, state, topic))
-        self.tasks[task_id]["state"] = state
-        return True
-
-    def write_turn(self, task_id, payload):
-        self.turns.append((task_id, payload))
-
-    def candidate_facts(self, task_id):
-        return {"model_id": "org/repo", "prescribed_benchmark_label": "org__repo-q4",
-                "gguf_repo": "org/repo-GGUF"}
-
-    def approval_reply(self, task_id, facts):
-        return f"[model-scout] {task_id} approved. label={facts.get('prescribed_benchmark_label')}"
-
-    def send_room_message(self, text):
-        self.messages.append(text)
-
-
-def check_gate_contract(ui):
-    print(NL + "[the real gate module is archived -- decide fails closed, not silently]")
-    # hermes-model-scout-gate.py was archived fleet-wide by the 2026-12-06 scheduled-jobs
-    # decommission (model-scout itself was decommissioned, see infra/
-    # hermes-scheduled-jobs-archive-12-2026/). load_gate() against the real file can therefore
-    # never succeed again -- this asserts that absence is reported, not swallowed. The rendering/
-    # decision mechanics below are still live code, just now permanently unreachable in
-    # production, so they're exercised here against FakeGate directly rather than a real import.
-    gate = ui.load_gate()
-    check("the archived gate module correctly fails closed, not silently",
-          gate is None and bool(ui.GATE_IMPORT_ERROR), ui.GATE_IMPORT_ERROR)
-
-    print(NL + "[a row only offers transitions that are legal from its state]")
-    ui.GATE = FakeGate({})
-    check("proposed offers benchmark, defer and reject",
-          sorted(ui.legal_actions("proposed")) == ["benchmark", "defer", "reject"],
-          str(sorted(ui.legal_actions("proposed"))))
-    check("deferred cannot be deferred again",
-          "defer" not in ui.legal_actions("deferred"), str(ui.legal_actions("deferred")))
-    check("rejected offers only the way back",
-          ui.legal_actions("rejected") == ["override"], str(ui.legal_actions("rejected")))
-    check("approved offers nothing — the scout alone marks it done",
-          ui.legal_actions("approved") == [], str(ui.legal_actions("approved")))
-    check("an unknown state offers nothing rather than everything",
-          ui.legal_actions("weird") == [] and ui.legal_actions(None) == [])
-    # Fails closed: no gate, no buttons.
-    ui.GATE = None
-    check("with no gate imported, no action is offered at all",
-          ui.legal_actions("proposed") == [])
-
 
 def check_csrf(ui):
     print(NL + "[CSRF: the one real difference a browser introduces]")
@@ -967,71 +633,6 @@ def check_csrf(ui):
     check("the token is long enough to be unguessable", len(good) >= 32, str(len(good)))
 
 
-def check_decisions(ui):
-    print(NL + "[a decision is re-checked against the store, not trusted from the page]")
-    tasks = {
-        "scout:super:org__repo": {"agent": "model-scout", "state": "proposed", "topic": "text"},
-        "scout:muse:other__x": {"agent": "model-scout", "state": "rejected", "topic": "text"},
-        "selfrepair:thing": {"agent": "self-repair", "state": "proposed", "topic": "code"},
-    }
-    g = FakeGate(tasks)
-    ui.GATE = g
-
-    check("a legal transition is applied",
-          ui.apply_decision("scout:super:org__repo", "benchmark") == "ok")
-    check("and the new state was written", g.state_writes[-1][1] == "approved",
-          str(g.state_writes))
-    # The same click again, now that the state has moved on: this is the stale-page case, and the
-    # reason the state is re-read server-side instead of being taken from the rendered row.
-    check("repeating it is refused as stale rather than re-applied",
-          ui.apply_decision("scout:super:org__repo", "benchmark") == "stale")
-    check("no second write happened", len(g.state_writes) == 1, str(g.state_writes))
-
-    check("an illegal transition for the state is refused",
-          ui.apply_decision("scout:muse:other__x", "defer") == "stale")
-    check("but the legal one from that state works",
-          ui.apply_decision("scout:muse:other__x", "override") == "ok")
-    check("a task belonging to another agent is refused",
-          ui.apply_decision("selfrepair:thing", "benchmark") == "foreign")
-    check("a task that does not exist is refused",
-          ui.apply_decision("scout:nope:nope", "benchmark") == "nosuch")
-    check("an unknown action is refused",
-          ui.apply_decision("scout:super:org__repo", "rm -rf") == "badaction")
-    check("and nothing above wrote to a foreign or missing task",
-          [w[0] for w in g.state_writes] == ["scout:super:org__repo", "scout:muse:other__x"],
-          str(g.state_writes))
-
-    print(NL + "[the audit record distinguishes the two routes]")
-    _tid, payload = g.turns[0]
-    check("the turn says which route decided it", payload["decided_by"] == "fleetops-ui",
-          str(payload))
-    check("and records the transition both ways",
-          payload["from"] == "proposed" and payload["to"] == "approved", str(payload))
-    check("the summary names the route too, for anyone reading `presented`",
-          "fleetops-ui" in payload["summary"], payload["summary"])
-    check("a decision made here is still announced in FleetOps",
-          any("approved" in m for m in g.messages), str(g.messages))
-    check("and the approval text is the GATE's, not composed here",
-          "label=org__repo-q4" in g.messages[0], g.messages[0])
-
-    print(NL + "[when the write fails, nothing is claimed]")
-    g2 = FakeGate({"scout:a:b": {"agent": "model-scout", "state": "proposed", "topic": "t"}},
-                  write_ok=False)
-    ui.GATE = g2
-    check("a rejected state write reports failure", ui.apply_decision("scout:a:b", "defer")
-          == "writefail")
-    check("and writes no turn claiming it happened", g2.turns == [], str(g2.turns))
-    check("and sends no FleetOps notice", g2.messages == [], str(g2.messages))
-
-    print(NL + "[with no gate, the route refuses instead of guessing]")
-    ui.GATE = None
-    check("apply_decision fails closed", ui.apply_decision("scout:a:b", "benchmark") == "nogate")
-    check("every outcome code has a message to render",
-          all(c in ui.RESULTS for c in ("ok", "stale", "nosuch", "foreign", "badaction",
-                                        "writefail", "nogate", "csrf")))
-
-
-
 def check_attribution(ui):
     print(NL + "[who clicked: attribution, never authentication]")
     # `tailscale serve` injects these. They are strictly better attribution than this page's
@@ -1043,27 +644,6 @@ def check_attribution(ui):
           ui.tailnet_identity({"Tailscale-User-Login": "x@y"}) == "x@y")
     check("no headers means no person, not a crash or a guess",
           ui.tailnet_identity({}) == "")
-    # Absent identity must not block the decision -- the route still works, the record just
-    # names the route without the person.
-    tasks = {"scout:s:a__b": {"agent": "model-scout", "state": "proposed", "topic": "t"}}
-    g = FakeGate(tasks)
-    ui.GATE = g
-    check("a decision with no identity still applies",
-          ui.apply_decision("scout:s:a__b", "defer") == "ok")
-    check("and records the route with an empty user",
-          g.turns[-1][1]["decided_by"] == "fleetops-ui"
-          and g.turns[-1][1]["decided_by_user"] == "", str(g.turns[-1][1]))
-    tasks2 = {"scout:s:c__d": {"agent": "model-scout", "state": "proposed", "topic": "t"}}
-    g2 = FakeGate(tasks2)
-    ui.GATE = g2
-    ui.apply_decision("scout:s:c__d", "reject", "Paul <madbikernc@gmail.com>")
-    check("with an identity, the turn names the person",
-          g2.turns[-1][1]["decided_by_user"] == "Paul <madbikernc@gmail.com>",
-          str(g2.turns[-1][1]))
-    check("the summary names them too, for anyone reading `presented`",
-          "Paul" in g2.turns[-1][1]["summary"], g2.turns[-1][1]["summary"])
-    check("and so does the FleetOps notice",
-          "Paul" in g2.messages[-1], g2.messages[-1])
     # The headers arrive on a loopback socket, so any local process could set them. They are
     # an audit nicety; Basic Auth is what decides whether a request is allowed at all.
     src = (TOOLS / "hermes-fleetops-ui.py").read_text(encoding="utf-8")
@@ -1071,85 +651,6 @@ def check_attribution(ui):
           "never authentication" in src.lower() or "Attribution, never authentication" in src)
     check("and auth does not consult the identity headers at all",
           "Tailscale-User" not in src.split("def _authed")[1].split("def ")[0])
-
-def check_multiselect(ui):
-    print(NL + "[multi-select: one action over many candidates]")
-    ui.GATE = FakeGate({})
-    # state="all", not the default -- the default view hides the fixture's rejected row (and
-    # thus its "override" checkbox), checked on its own in check_backlog(). Multi-select itself
-    # needs that third, differently-legal row in view to be exercised meaningfully.
-    html = ui.render_backlog("all")
-
-    # HTML forms cannot nest, so multi-select requires exactly one form around the whole table.
-    # Per-row submit buttons and a bulk bar cannot coexist; the row shows its legal verbs as text.
-    check("there is exactly one decide form, not one per row",
-          html.count('action="/backlog/decide"') == 1, str(html.count('action="/backlog/decide"')))
-    check("the form carries the CSRF token once", html.count('name="csrf"') == 1)
-    # The fixture holds three model-scout tasks: proposed, approved, rejected. The approved one
-    # has no legal transition, so exactly two rows are selectable -- which is the point.
-    check("every actionable row has a checkbox, and only those",
-          html.count('name="task_id"') == 2, str(html.count('name="task_id"')))
-    check("all four verbs are offered as bulk submits",
-          all(f'name="action" value="{a}"' in html
-              for a in ("benchmark", "defer", "reject", "override")))
-    check("the bulk buttons refuse to act on an empty selection",
-          html.count("data-needs-selection") >= 4, str(html.count("data-needs-selection")))
-    check("select all / select none are offered, since the table is 80 rows",
-          'data-select="all"' in html and 'data-select="none"' in html)
-    check("and the selected count is shown", "data-count" in html)
-    # An approved row has no legal transition, so it must not be selectable at all -- otherwise a
-    # bulk action could sweep up a row that was never eligible for it.
-    approved_row = [l for l in html.split("<tr>") if "copy command" in l]
-    check("an approved row offers no checkbox", bool(approved_row)
-          and 'name="task_id"' not in approved_row[0], "no approved row rendered")
-    # The copy button now sits INSIDE the decide form, where a <button> submits by default.
-    check("the copy-command button is type=button, so it cannot submit the form",
-          'type="button" data-copy=' in html)
-
-    print(NL + "[a mixed selection does the legal part and reports the rest]")
-    tasks = {
-        "scout:a:one": {"agent": "model-scout", "state": "proposed", "topic": "t"},
-        "scout:a:two": {"agent": "model-scout", "state": "proposed", "topic": "t"},
-        "scout:a:three": {"agent": "model-scout", "state": "rejected", "topic": "t"},
-        "other:a:four": {"agent": "self-repair", "state": "proposed", "topic": "t"},
-    }
-    g = FakeGate(tasks)
-    ui.GATE = g
-    counts = ui.apply_decisions(
-        ["scout:a:one", "scout:a:two", "scout:a:three", "other:a:four", "scout:a:missing"],
-        "defer", "Paul <x@y>")
-    check("the two legal ones are applied", counts["ok"] == 2, str(dict(counts)))
-    check("the rejected one is skipped as illegal, not forced through",
-          counts["stale"] == 1, str(dict(counts)))
-    check("the foreign task is refused", counts["foreign"] == 1, str(dict(counts)))
-    check("the missing task is reported", counts["nosuch"] == 1, str(dict(counts)))
-    check("only the legal ones were written",
-          sorted(w[0] for w in g.state_writes) == ["scout:a:one", "scout:a:two"],
-          str(g.state_writes))
-    check("each applied one still got its own audit turn", len(g.turns) == 2, str(len(g.turns)))
-    check("and each names the person", all(p["decided_by_user"] == "Paul <x@y>"
-                                           for _tid, p in g.turns))
-    check("an empty selection writes nothing and says so",
-          dict(ui.apply_decisions([], "reject")) == {"none": 1},
-          str(dict(ui.apply_decisions([], "reject"))))
-    check("and an empty selection really did not write",
-          len(g.state_writes) == 2, str(g.state_writes))
-
-    print(NL + "[the outcome travels as counts, never as text]")
-    q = ui.results_query({"ok": 3, "stale": 1, "bogus": 9, "nosuch": 0})
-    check("only known codes with non-zero counts are put in the URL",
-          sorted(q.split("&")) == ["ok=3", "stale=1"], q)
-    banner = ui.results_banner({"ok": ["3"], "stale": ["1"]})
-    check("the banner renders the counts", "<b>3</b>" in banner and "<b>1</b>" in banner, banner)
-    check("a bad outcome colours the banner as bad", "--bad" in banner)
-    check("an all-good outcome colours it ok", "--ok" in ui.results_banner({"ok": ["2"]}))
-    # The whole reason for codes-and-integers: a hand-edited URL must not be able to put text on
-    # the page.
-    nasty = ui.results_banner({"ok": ["<img src=x onerror=alert(1)>"]})
-    check("a non-integer count is ignored rather than rendered", nasty == "", nasty)
-    check("an unknown code in the URL renders nothing",
-          ui.results_banner({"whatever": ["5"]}) == "")
-    check("no outcome at all renders no banner", ui.results_banner({}) == "")
 
 
 def check_csp(ui):
@@ -1180,50 +681,6 @@ def check_csp(ui):
         import importlib.util
         nonces.add(len(__import__("secrets").token_urlsafe(16)))
     check("the nonce is a fixed, sufficient length", nonces == {22}, str(nonces))
-
-
-def check_published(ui):
-    print(NL + "[how old is this candidate]")
-    # Every one of the 51 live candidates had no date: the scout fetched HF's createdAt, used it
-    # for its lookback window, then dropped it before writing the candidate turn. The backlog
-    # could not answer "how long ago was this published" at all.
-    import datetime as _dt
-    now = _dt.datetime.now(_dt.timezone.utc)
-
-    def ago(days):
-        return (now - _dt.timedelta(days=days)).isoformat().replace("+00:00", "Z")
-
-    check("a same-day upload reads as today", "(today)" in ui.published(ago(0)),
-          ui.published(ago(0)))
-    check("days for anything recent", "(3d)" in ui.published(ago(3)), ui.published(ago(3)))
-    check("months past a quarter", "(4mo)" in ui.published(ago(120)), ui.published(ago(120)))
-    check("years past two", "(2y)" in ui.published(ago(900)), ui.published(ago(900)))
-    check("the date itself is shown, not only the age",
-          now.strftime("%Y-%m-%d")[:4] in ui.published(ago(0)), ui.published(ago(0)))
-    # New is not bad, but the scout's window is daily: a same-day repo has no download history,
-    # no issues and no corroboration yet, so it is flagged for a second look.
-    check("a week-old or newer candidate is flagged", "--warn" in ui.published(ago(2)))
-    check("an older one is not", "--warn" not in ui.published(ago(60)))
-    check("a missing date says unknown rather than rendering blank",
-          "unknown" in ui.published(None) and "unknown" in ui.published(""))
-    check("an unparseable date is shown as given, not crashed",
-          "not-a-date" in ui.published("not-a-date"), ui.published("not-a-date"))
-    check("a future date does not render as negative", "(today)" in ui.published(ago(-5)),
-          ui.published(ago(-5)))
-
-    print(NL + "[the size note says where the number came from]")
-    # `fit` reads as a measurement either way, so the provenance is shown beside it.
-    check("a gguf-derived size is labelled",
-          "gguf-metadata" in ui.size_note({"size_source": "gguf-metadata"}))
-    check("a safetensors one too", "safetensors" in ui.size_note({"size_source": "safetensors"}))
-    check("no provenance renders nothing", ui.size_note({}) == ""
-          and ui.size_note({"size_source": ""}) == "")
-    check("provenance is escaped like everything else",
-          "<img" not in ui.size_note({"size_source": "<img src=x>"}))
-
-    print(NL + "[the column reaches the rendered table]")
-    html = ui.render_backlog()
-    check("the backlog has a published column", ">published<" in html)
 
 
 def check_swap_recommendations(ui):
@@ -1831,334 +1288,80 @@ def check_system_status(ui, tmp):
         ui.FLEET_HEALTH_PATH = orig_path
 
 
-def check_minecraft(ui, tmp):
-    print(NL + "[minecraft bots: /minecraft reads hermes-minecraft-bots-status.py's snapshot]")
-    import datetime as dt
-    import time as tm
-    now = tm.time()
-    snap = {
-        "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-        "hosts": [
-            {"host": "spark-2", "collected_at": "x", "error": None, "bots": [
-                {"name": "wade", "role": "Explorer", "active_state": "inactive", "since": now - 1800,
-                 "restarts": 0, "goal": None, "latest": [], "last_goal_event": None, "actions": []},
-                {"name": "dale", "role": "Herder", "active_state": "active", "since": now - 600,
-                 "restarts": 3, "goal": {"description": "<b>pen</b> the cows", "source": "self",
-                                         "setBy": None, "createdAt": now * 1000, "steps": 4,
-                                         "consecutiveFailures": 2},
-                 "latest": [{"at": now - 5, "text": "self-defense: flee (health=18, threat=skeleton)"}],
-                 "last_goal_event": {"at": now - 120, "text": "ranch goal: penned 1 cow (ok=true)"},
-                 "actions": [
-                     {"at": now - 5, "type": "flee", "result": "ok", "ms": 650, "why": ""},
-                     {"at": now - 9, "type": "loot", "result": "failed", "ms": 8922,
-                      "why": "checked nearby chests, no food in any of them."},
-                     {"at": now - 12, "type": "mine", "result": "cancelled", "ms": 1364, "why": ""}]},
-            ]},
-            {"host": "spark2", "collected_at": "x", "error": "RuntimeError: exit 255", "bots": []},
-        ],
-    }
-    path = tmp / "minecraft-status.json"
-    path.write_text(json.dumps(snap))
-    orig = ui.MC_BOTS_STATUS_PATH
-    ui.MC_BOTS_STATUS_PATH = str(path)
+def check_presenter_and_embed_health(ui, tmp):
+    print(NL + "[presenter health: hermes-memory's agent_state, read directly]")
+    db = tmp / "memory-presenter.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE agent_state (agent TEXT, key TEXT, value TEXT, updated_at REAL,"
+        " PRIMARY KEY (agent, key));")
+    now = time.time()
+    conn.execute("INSERT INTO agent_state VALUES (?,?,?,?)",
+                 ("presenter", "pending:done-one",
+                  json.dumps({"room_id": "!a:spark", "requested_at": now - 30,
+                             "delivered": True}), now - 30))
+    conn.execute("INSERT INTO agent_state VALUES (?,?,?,?)",
+                 ("presenter", "pending:stuck-one",
+                  json.dumps({"room_id": "!a:spark", "requested_at": now - 900}), now - 900))
+    conn.execute("INSERT INTO agent_state VALUES (?,?,?,?)",
+                 ("other-agent", "pending:not-mine",
+                  json.dumps({"requested_at": now, "delivered": True}), now))
+    conn.commit()
+    conn.close()
+    orig_db = ui.MEMORY_DB
+    ui.MEMORY_DB = str(db)
     try:
-        html = ui.render_minecraft()
-        check("it counts the running bots", "1 of 2 bots running" in html, html[:600])
-        check("a running bot is listed before a stopped one", html.index("Dale") < html.index("Wade"))
-        check("states read running/stopped, not systemd's words",
-              ">running<" in html and ">stopped<" in html, html)
-        check("the role and restarts show", "Herder" in html and "3 restart(s)" in html)
-        check("the current goal is escaped, not rendered as markup",
-              "&lt;b&gt;pen&lt;/b&gt; the cows" in html and "<b>pen</b>" not in html)
-        check("a goal failing repeatedly says so", "2 failing in a row" in html)
-        check("a running bot with no goal would read idle; a stopped one with none, a dash",
-              ui.mc_goal_cell({"active_state": "active", "goal": None}).count("idle") == 1
-              and "idle" not in ui.mc_goal_cell({"active_state": "inactive", "goal": None}))
-        check("a stopped bot's goal is labelled as its last one",
-              "last goal" in ui.mc_goal_cell({"active_state": "inactive", "goal": {"description": "x"}}))
-        check("latest lines and the last goal event appear",
-              "threat=skeleton" in html and "penned 1 cow" in html)
-        check("each action's result is a coloured pill",
-              'class="pill r-ok">ok<' in html and 'class="pill r-bad">failed<' in html
-              and 'class="pill r-warn">cancelled<' in html, html)
-        check("a failure carries its reason", "no food in any of them" in html)
-        check("each bot's actions are summarised by result", "1 ok" in html and "1 failed" in html)
-        check("a running bot's actions are open, a stopped bot's folded",
-              "<details open><summary><b>Dale" in html and "<details><summary><b>Wade" in html, html)
-        check("a bot with no actions says so", "no actions logged" in html)
-        check("an unreachable host is named with its error", "spark2 is missing" in html
-              and "exit 255" in html)
-
-        print(NL + "[the assembled page carries the section, and the route is registered]")
-        page = ui.page_minecraft({}).decode()
-        check("the page renders under its own heading", "Minecraft bots" in page)
-        check("the route is wired up", ui.ROUTES.get("/minecraft") is ui.page_minecraft)
-        check("the nav links to it", 'href="/minecraft"' in ui.shell("x", "").decode())
-        check("the home page has a card for it", 'href="/minecraft"' in ui.page_home().decode())
-
-        print(NL + "[a stale snapshot says so]")
-        path.write_text(json.dumps(dict(snap, generated_at="2026-01-01T00:00:00+00:00")))
-        check("an old snapshot is flagged stale", "stale" in ui.render_minecraft())
-
-        ui.MC_BOTS_STATUS_PATH = str(tmp / "no-such-minecraft-status.json")
-        page = ui.page_minecraft({}).decode()
-        check("a missing snapshot names itself instead of crashing the page",
-              "This section is unavailable" in page and 'href="/status"' in page, page[:600])
+        html = ui.render_presenter_health()
+        check("only presenter's own entries are counted", "2 tasks on file" in html, html)
+        check("the delivered one is counted but not listed",
+              "1 delivered" in html and "done-one" not in html, html)
+        check("the outstanding one is listed with its age",
+              "stuck-one" in html and "15m" in html, html)
     finally:
-        ui.MC_BOTS_STATUS_PATH = orig
+        ui.MEMORY_DB = orig_db
 
-
-def check_minecraft_control(ui, tmp):
-    print(NL + "[minecraft bots: Stop/Start/Restart post a request, never run anything here]")
-    import time as tm
-    snap = {"generated_at": "2026-11-24T00:00:00+00:00",
-            "hosts": [{"host": "spark", "collected_at": "x", "error": None, "bots": [
-                {"name": "amy", "role": "Builder", "active_state": "active", "since": tm.time(),
-                 "restarts": 0, "goal": None, "latest": [], "last_goal_event": None, "actions": []}]}]}
-    status_path = tmp / "mc-status-for-control.json"
-    status_path.write_text(json.dumps(snap))
-    control_path = tmp / "mc-control-requests.json"
-    orig_status, orig_control = ui.MC_BOTS_STATUS_PATH, ui.MC_CONTROL_PATH
-    ui.MC_BOTS_STATUS_PATH, ui.MC_CONTROL_PATH = str(status_path), str(control_path)
+    print(NL + "[presenter health: nothing outstanding degrades to a plain empty note]")
+    empty_db = tmp / "memory-presenter-empty.db"
+    conn = sqlite3.connect(empty_db)
+    conn.executescript(
+        "CREATE TABLE agent_state (agent TEXT, key TEXT, value TEXT, updated_at REAL,"
+        " PRIMARY KEY (agent, key));")
+    conn.commit()
+    conn.close()
+    ui.MEMORY_DB = str(empty_db)
     try:
-        check("the live snapshot's roster is read, not a fixed list",
-              ui.known_bot_names() == {"amy"})
-        check("an unknown bot is refused before anything is written",
-              ui.write_control_request("nobody", "restart", "x") == "nosuch"
-              and not control_path.exists())
-        check("a bad action is refused the same way",
-              ui.write_control_request("amy", "yeet", "x") == "badaction"
-              and not control_path.exists())
-        check("a legal request is accepted and recorded pending",
-              ui.write_control_request("amy", "restart", "Paul <p@x>") == "requested")
-        requests = ui.read_control_requests()
-        check("exactly one record, pending, attributed, with no result yet", len(requests) == 1
-              and requests[0]["bot"] == "amy" and requests[0]["action"] == "restart"
-              and requests[0]["status"] == "pending" and requests[0]["result"] is None
-              and requests[0]["requested_by"] == "Paul <p@x>", requests)
-        check("latest_control_for finds it", ui.latest_control_for("amy", requests) is requests[0])
-        check("and finds nothing for a bot with no history",
-              ui.latest_control_for("babs", requests) is None)
-
-        cell = ui.mc_control_cell("amy", requests)
-        check("all three actions get their own button", 'value="stop"' in cell
-              and 'value="start"' in cell and 'value="restart"' in cell, cell)
-        check("the form carries a real CSRF token and the bot name",
-              f'value="{ui.CSRF_TOKEN}"' in cell and 'name="bot" value="amy"' in cell, cell)
-        check("buttons confirm individually, not via the bulk-select attribute",
-              "data-confirm-one=" in cell and 'data-confirm="' not in cell, cell)
-        check("the pending request shows as pending, not silently", "pending" in cell, cell)
-
-        # Simulate the privileged executor (hermes-minecraft-bots-control.py) finishing the job --
-        # this UI never does this itself, it only ever reads the file back afterwards.
-        requests[0].update(status="done", result="ok", completed_at=tm.time())
-        control_path.write_text(json.dumps(requests))
-        done_cell = ui.mc_control_cell("amy", ui.read_control_requests())
-        check("a completed, successful action reads as done", "— done" in done_cell, done_cell)
-
-        requests[0].update(result="error", detail="Unit not found.")
-        control_path.write_text(json.dumps(requests))
-        fail_cell = ui.mc_control_cell("amy", ui.read_control_requests())
-        check("a completed, failed action names the failure",
-              "failed: Unit not found." in fail_cell, fail_cell)
-
-        check("MC_CONTROL_MAX_KEPT actually bounds the file",
-              ui.MC_CONTROL_MAX_KEPT > 0 and ui.MC_CONTROL_MAX_KEPT < 10000)
-        control_path.write_text(json.dumps([
-            {"id": str(i), "bot": "amy", "action": "stop", "requested_at": 0, "requested_by": "",
-             "status": "done", "result": "ok", "detail": None, "completed_at": 0}
-            for i in range(ui.MC_CONTROL_MAX_KEPT + 20)]))
-        ui.write_control_request("amy", "start", "")
-        check("old records roll off rather than growing forever",
-              len(ui.read_control_requests()) == ui.MC_CONTROL_MAX_KEPT)
-
-        print(NL + "[the page itself wires the form up, with a result banner on return]")
-        page = ui.page_minecraft({}).decode()
-        check("the control form posts to /minecraft/control", 'action="/minecraft/control"' in page)
-        page = ui.page_minecraft({"control": ["requested"]}).decode()
-        check("a successful post shows its own banner",
-              ui.MC_CONTROL_RESULT_MESSAGES["requested"] in page, page[:400])
-        page = ui.page_minecraft({"control": ["nosuch"]}).decode()
-        check("an unknown bot's rejection shows its own banner",
-              ui.MC_CONTROL_RESULT_MESSAGES["nosuch"] in page, page[:400])
+        html = ui.render_presenter_health()
+        check("an empty table says nothing is waiting, not an error",
+              "Nothing is waiting on delivery" in html, html)
     finally:
-        ui.MC_BOTS_STATUS_PATH, ui.MC_CONTROL_PATH = orig_status, orig_control
+        ui.MEMORY_DB = orig_db
 
+    print(NL + "[embed backlog: hermes-memory's /health, not a direct vec_turns read]")
+    ui.read_memory_health = lambda: {"ok": True, "embed_backlog": 5}
+    html = ui.render_embed_backlog()
+    check("a nonzero backlog is reported with the count",
+          "5 turns" in html and "vec_turns" in html, html)
+    ui.read_memory_health = lambda: {"ok": True, "embed_backlog": 0}
+    check("a zero backlog says so plainly", "No turn is missing" in ui.render_embed_backlog())
+    ui.read_memory_health = lambda: {"ok": True}
+    check("a store that could not compute it degrades honestly, not as zero",
+          "could not compute" in ui.render_embed_backlog())
 
-def check_minecraft_history(ui, tmp):
-    print(NL + "[minecraft bots: 'Show last 500' posts a request, never runs journalctl here]")
-    import time as tm
-    snap = {"generated_at": "2026-11-24T00:00:00+00:00",
-            "hosts": [{"host": "spark", "collected_at": "x", "error": None, "bots": [
-                {"name": "amy", "role": "Builder", "active_state": "active", "since": tm.time(),
-                 "restarts": 0, "goal": None, "latest": [], "last_goal_event": None,
-                 "actions": [{"at": tm.time(), "type": "mine", "result": "ok", "ms": 500,
-                              "why": ""}]}]}]}
-    status_path = tmp / "mc-status-for-history.json"
-    status_path.write_text(json.dumps(snap))
-    history_path = tmp / "mc-history-requests.json"
-    orig_status, orig_history = ui.MC_BOTS_STATUS_PATH, ui.MC_HISTORY_PATH
-    ui.MC_BOTS_STATUS_PATH, ui.MC_HISTORY_PATH = str(status_path), str(history_path)
+    print(NL + "[both sections are wired into /status, and degrade independently]")
+    page = ui.page_system_status({}).decode()
+    check("the presenter section heading appears", "Matrix presenter health" in page, page[:800])
+    check("the embed backlog section heading appears", "Memory embedding backlog" in page, page[:800])
+
+    def boom():
+        raise RuntimeError("memory.db is not mounted")
+    orig_presenter = ui.render_presenter_health
+    ui.render_presenter_health = boom
     try:
-        check("an unknown bot is refused before anything is written",
-              ui.write_history_request("nobody", "x") == "nosuch" and not history_path.exists())
-        check("a legal request is accepted and recorded pending",
-              ui.write_history_request("amy", "Paul <p@x>") == "requested")
-        requests = ui.read_history_requests()
-        check("keyed by bot name, one record, pending, attributed, with no actions yet",
-              list(requests) == ["amy"] and requests["amy"]["status"] == "pending"
-              and requests["amy"]["actions"] is None
-              and requests["amy"]["requested_by"] == "Paul <p@x>", requests)
-
-        section = ui.mc_history_section("amy", requests)
-        check("the form posts to /minecraft/history with a real CSRF token and the bot name",
-              'action="/minecraft/history"' in section and f'value="{ui.CSRF_TOKEN}"' in section
-              and 'name="bot" value="amy"' in section, section)
-        check("a bot with no request on file still gets the button",
-              '<button type="submit">' in ui.mc_history_section("babs", {}))
-        check("the pending request shows as pending, not silently", "pending" in section, section)
-
-        # Simulate the privileged executor (hermes-minecraft-bots-history.py) finishing the job --
-        # this UI never does this itself, it only ever reads the file back afterwards.
-        fetched = [{"at": tm.time(), "type": "mine", "result": "ok", "ms": 500, "why": ""},
-                   {"at": tm.time() - 5, "type": "loot", "result": "failed", "ms": 900,
-                    "why": "no food"}]
-        requests["amy"].update(status="done", result="ok", actions=fetched,
-                                completed_at=tm.time())
-        history_path.write_text(json.dumps(requests))
-        done_section = ui.mc_history_section("amy", ui.read_history_requests())
-        check("a completed fetch renders the fetched actions, not just the default 20",
-              "last 2 action(s)" in done_section and "no food" in done_section, done_section)
-        check("the fetched table sits inside an open show/hide toggle, not the plain fetch form",
-              '<details class="hist-toggle" open>' in done_section
-              and 'action="/minecraft/history"' not in done_section, done_section)
-        check("the toggle carries both labels, swapped client-side by CSS, not a server round trip",
-              '<span class="show-label">Show last 500</span>' in done_section
-              and '<span class="hide-label">Hide history</span>' in done_section, done_section)
-
-        requests["amy"].update(result="error", actions=None, detail="ssh timed out")
-        history_path.write_text(json.dumps(requests))
-        fail_section = ui.mc_history_section("amy", ui.read_history_requests())
-        check("a completed, failed fetch names the failure",
-              "failed: ssh timed out" in fail_section, fail_section)
-        check("and still offers the plain fetch form to retry, not the toggle",
-              'action="/minecraft/history"' in fail_section
-              and "hist-toggle" not in fail_section, fail_section)
-
-        print(NL + "[a new click replaces the old record for that bot, never piles up beside it]")
-        check("exactly one record exists for amy after three separate requests",
-              ui.write_history_request("amy", "x") == "requested"
-              and list(ui.read_history_requests()) == ["amy"]
-              and ui.read_history_requests()["amy"]["status"] == "pending")
-
-        print(NL + "[mc_actions_table() takes a plain actions list, not a bot dict]")
-        rendered = ui.mc_actions_table(fetched)
-        check("the shared renderer works on a raw list, same pills as the 20-row table",
-              'class="pill r-ok">ok<' in rendered and 'class="pill r-bad">failed<' in rendered,
-              rendered)
-
-        print(NL + "[the page itself wires the form up, with a result banner on return]")
-        page = ui.page_minecraft({}).decode()
-        check("the history form posts to /minecraft/history", 'action="/minecraft/history"' in page)
-        page = ui.page_minecraft({"history": ["requested"]}).decode()
-        check("a successful post shows its own banner",
-              ui.MC_HISTORY_RESULT_MESSAGES["requested"] in page, page[:400])
-        page = ui.page_minecraft({"history": ["nosuch"]}).decode()
-        check("an unknown bot's rejection shows its own banner",
-              ui.MC_HISTORY_RESULT_MESSAGES["nosuch"] in page, page[:400])
-        page = ui.page_minecraft({"control": ["requested"], "history": ["nosuch"]}).decode()
-        check("both banners can show together without colliding",
-              ui.MC_CONTROL_RESULT_MESSAGES["requested"] in page
-              and ui.MC_HISTORY_RESULT_MESSAGES["nosuch"] in page, page[:600])
+        page = ui.page_system_status({}).decode()
+        check("a failing presenter section degrades on its own, not the whole page",
+              "This section is unavailable" in page and "System status and health" in page, page[:800])
     finally:
-        ui.MC_BOTS_STATUS_PATH, ui.MC_HISTORY_PATH = orig_status, orig_history
-
-
-def check_decide_unavailable(ui):
-    print(NL + "[a page must not offer an action it knows it cannot perform]")
-    # 2026-10-16: the service came up during post-reboot vault contention, its wrapper fetches
-    # MEMORY_TOKEN with `|| true`, that fetch failed, and the page then rendered decide buttons
-    # for five days that could not work. main() logged DISABLED at startup; the page said nothing.
-    # The operator found it by clicking and getting five failures.
-    gate = FakeGate({})
-    ui.GATE = gate
-    real_token = ui.MEMORY_TOKEN
-
-    check("with a gate and a token, decide is available", ui.decide_unavailable() == "",
-          ui.decide_unavailable())
-
-    ui.MEMORY_TOKEN = ""
-    why = ui.decide_unavailable()
-    check("with no MEMORY_TOKEN it is unavailable, and says why", "MEMORY_TOKEN" in why, why)
-    check("and the reason names the best-effort fetch, so the fix is obvious",
-          "restart" in why.lower(), why)
-    html = ui.render_backlog()
-    check("the page renders no decide form at all", 'action="/backlog/decide"' not in html)
-    check("and no checkboxes, so nothing looks selectable",
-          'name="task_id"' not in html, "checkboxes still present")
-    check("it says plainly that decide is unavailable", "Decide is unavailable" in html)
-    check("and reassures that the reports still work", "reports on this page are unaffected" in html)
-    check("the route refuses rather than attempting a write",
-          ui.apply_decision("scout:a:b", "defer") == "notoken")
-    check("`notoken` has a message of its own", "notoken" in ui.RESULTS)
-
-    ui.MEMORY_TOKEN = real_token
-    ui.GATE = None
-    why = ui.decide_unavailable()
-    check("a missing gate is still reported, with its import error", "gate module" in why, why)
-    ui.GATE = gate
-    check("and availability returns once both are present", ui.decide_unavailable() == "")
-
-
-def check_failure_naming(ui):
-    print(NL + "[a read failure must not be reported as a write failure]")
-    # The operator saw `writefail=5` -- "hermes-memory rejected the state write" -- when the real
-    # failure was a 401 on the task LOOKUP and no write was ever attempted. Both halves of that
-    # message were wrong, and the branch that produced it logged nothing at all.
-    import urllib.error
-
-    class Failing(FakeGate):
-        def __init__(self, code):
-            super().__init__({"scout:a:b": {"agent": "model-scout", "state": "proposed",
-                                            "topic": "t"}})
-            self.code = code
-
-        def fetch_task(self, task_id):
-            raise urllib.error.HTTPError(task_id, self.code, "nope", None, None)
-
-    for code, expected in ((401, "unauthorized"), (403, "unauthorized"), (404, "nosuch"),
-                           (500, "readfail")):
-        g = Failing(code)
-        ui.GATE = g
-        got = ui.apply_decision("scout:a:b", "defer")
-        check("HTTP %d on the lookup reports %r, not writefail" % (code, expected),
-              got == expected, got)
-        check("  and nothing was written for HTTP %d" % code, g.state_writes == [],
-              str(g.state_writes))
-
-    check("`unauthorized` says the token is the problem and nothing was written",
-          "MEMORY_TOKEN" in ui.RESULTS["unauthorized"][1]
-          and "nothing was written" in ui.RESULTS["unauthorized"][1],
-          ui.RESULTS["unauthorized"][1])
-    check("`readfail` also says nothing was written",
-          "nothing was written" in ui.RESULTS["readfail"][1], ui.RESULTS["readfail"][1])
-    # writefail must now mean only what it says: the write itself was rejected.
-    g = FakeGate({"scout:a:b": {"agent": "model-scout", "state": "proposed", "topic": "t"}},
-                 write_ok=False)
-    ui.GATE = g
-    check("a genuine write rejection is still `writefail`",
-          ui.apply_decision("scout:a:b", "defer") == "writefail")
-
-    print(NL + "[every decide outcome leaves a journal line]")
-    src = (TOOLS / "hermes-fleetops-ui.py").read_text(encoding="utf-8")
-    body = src[src.index("def apply_decision"):src.index("def split_task_id")]
-    returns = [l.strip() for l in body.splitlines() if l.strip().startswith("return \"")]
-    check("apply_decision has a return for each outcome", len(returns) >= 8, str(len(returns)))
-    # The 401 branch returned bare, which is why the journal held only a 303.
-    check("no outcome returns without a log line nearby",
-          body.count("log(") >= 8, str(body.count("log(")))
-    check("the route logs the action and the candidates it was asked to act on",
-          "decide requested:" in src and "decide result:" in src)
+        ui.render_presenter_health = orig_presenter
 
 
 def main():
@@ -2168,30 +1371,20 @@ def main():
         tmp = Path(td)
         check_history_schema(ui)
         check_benchmark_ranking(ui, tmp)
-        check_backlog(ui, tmp)
-        check_recommended(ui, tmp)
         check_highlights(ui, tmp)
         check_models(ui)
         check_escaping(ui)
         check_degradation(ui)
         check_write_surface(ui)
         check_unit_sandbox()
-        check_gate_contract(ui)
         check_csrf(ui)
-        check_decisions(ui)
-        check_decide_unavailable(ui)
-        check_failure_naming(ui)
         check_attribution(ui)
-        check_multiselect(ui)
         check_csp(ui)
-        check_published(ui)
         check_swap_recommendations(ui)
         check_recommendations(ui, tmp)
         check_market(ui, tmp)
         check_system_status(ui, tmp)
-        check_minecraft(ui, tmp)
-        check_minecraft_control(ui, tmp)
-        check_minecraft_history(ui, tmp)
+        check_presenter_and_embed_health(ui, tmp)
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")
     if FAILURES:
