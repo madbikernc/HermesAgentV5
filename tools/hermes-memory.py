@@ -1,5 +1,32 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 1.7.0
+#
+# 1.7.0 (2026-12-08) — The proper fix for the gap flagged live in hermes-presenter.py 1.11.0 and
+# hermes-status.py 1.8.0, both landed earlier the same day: _create_turn() called embed()
+# synchronously and held the HTTP response open until it returned, so once the embed backend
+# moved off-Spark to a CPU-only HomeD13 instance that same day (infra/hermes-rag's own
+# 2026-12-08 entry), every /turns write took ~16s -- long enough to trip the 15s client timeout
+# every caller in the fleet defaulted to, intermittently (hermes-presenter.py) or outright
+# (hermes-status.py, stranding a task in "checking" forever). Patching every caller's timeout
+# upward, one file at a time, treats the symptom and never catches up with a new caller; the
+# real fix is here, where the latency actually lives.
+#
+# _create_turn() now inserts the `turns` row and responds 201 immediately, then hands the
+# embed()+vec_turns-insert off to a small background thread pool (_embed_executor,
+# _embed_and_store()) instead of doing it inline. Correctness trade-off, explicit: a turn is
+# durably stored and readable via GET /turns the instant this returns, same as before; it is
+# briefly (now ~16s, bounded by EMBED_TIMEOUT=30 either way) NOT YET semantically searchable via
+# GET /turns/search, where previously it was searchable the instant the write returned. No
+# caller in this fleet writes then immediately semantically searches its own turn in the same
+# request -- GET /turns (by task_id/conv_id) is the synchronous-read path everything actually
+# uses, and that is unaffected. An embed failure (backend down, dim mismatch, timeout) is now
+# logged loudly from the background thread and the turn is left un-embedded rather than ever
+# surfacing as a 502 to the writer -- same fail-loud-in-the-log principle this file's own
+# _dispatch() docstring already established for route-level errors, applied to a path that no
+# longer has an HTTP response to carry the failure back on. Thread safety: the background
+# insert acquires the same _db_lock + connect() pattern every other write path here already
+# uses, so no new race is introduced beyond what concurrent writers already share today (the
+# dims-migration rebuild included, since that also runs under _db_lock).
 #
 # 1.6.0 (2026-12-08) — Direct operator request to retire hermes-session-cap-guard.sh. Cleared the
 # bar this file's own header set for that first: wrote a unique phrase via POST /turns in one
@@ -100,7 +127,9 @@
 #   - turns        Dual-channel conversational memory (target §7.4): raw and presented content
 #                   stored separately, linked by task_id. The dispatcher-to-be (S6) reads raw;
 #                   Matrix always saw presented. Every turn's raw text is embedded into vec_turns
-#                   at write time for semantic recall.
+#                   shortly after write time (asynchronously, as of 1.7.0) for semantic recall --
+#                   GET /turns is available the instant POST /turns returns; GET /turns/search
+#                   lags by roughly one embed-backend round trip.
 #   - tasks         Handoff records for the pointer-not-payload invariant (target §7.3): a Buzz
 #                   envelope carries {task_id, memory_ref}, never inline context. Schema exists
 #                   from S2 on; nothing populates it for real until S3 (Buzz 2.0) and S6
@@ -143,6 +172,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -225,6 +255,12 @@ VEC_TABLE_SQL = (
 _VEC_DIMS_RE = re.compile(r"embedding float\[(\d+)\]")
 
 _db_lock = threading.Lock()
+
+# Bounded, not one-thread-per-write: a burst of writers (several specialists publishing results
+# at once) should queue behind a few embed calls, not spawn an unbounded number of threads all
+# contending for the same _db_lock on the insert side anyway. 4 comfortably covers this fleet's
+# real concurrency (a handful of specialists plus presenter), per 1.7.0's changelog above.
+_embed_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="embed")
 
 
 def _migrate_vec_turns_dims(conn):
@@ -387,6 +423,31 @@ def pack_vec(vec: list) -> bytes:
     return sqlite_vec.serialize_float32(vec)
 
 
+def _embed_and_store(turn_id, task_id, agent, raw):
+    """Runs on _embed_executor, off the request thread -- see 1.7.0's changelog. A failure here
+    has no HTTP response left to carry it back on, so it's logged loudly instead and the turn is
+    left un-embedded (readable via GET /turns, just not GET /turns/search) rather than retried
+    forever or silently dropped."""
+    try:
+        vec = embed(raw)
+    except Exception as exc:
+        log(f"turn {turn_id} (task {task_id}, agent {agent}): embedding failed, "
+            f"not semantically searchable: {exc}")
+        return
+
+    try:
+        with _db_lock, connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO vec_turns (turn_id, embedding) VALUES (?, ?)",
+                (turn_id, pack_vec(vec)),
+            )
+            conn.execute("COMMIT")
+    except Exception as exc:
+        log(f"turn {turn_id} (task {task_id}, agent {agent}): embedded but vec_turns insert "
+            f"failed, not semantically searchable: {exc}")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "hermes-memory/1.3.0"
 
@@ -535,12 +596,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": "invalid task_id (must match ^[A-Za-z0-9_.:-]{1,128}$)"})
             return
 
-        try:
-            vec = embed(raw)
-        except RuntimeError as exc:
-            self._send(502, {"error": str(exc)})
-            return
-
         now = time.time()
         with _db_lock, connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -550,14 +605,14 @@ class Handler(BaseHTTPRequestHandler):
                 (task_id, agent, role, raw, presented, conv_id, now),
             )
             turn_id = cur.lastrowid
-            conn.execute(
-                "INSERT INTO vec_turns (turn_id, embedding) VALUES (?, ?)",
-                (turn_id, pack_vec(vec)),
-            )
             conn.execute("COMMIT")
 
         log(f"turn {turn_id} recorded (task {task_id}, agent {agent}, role {role})")
         self._send(201, {"id": turn_id, "task_id": task_id})
+
+        # Embedding happens after the response is already on the wire -- see 1.7.0's changelog
+        # for why this moved off the request path entirely.
+        _embed_executor.submit(_embed_and_store, turn_id, task_id, agent, raw)
 
     def _list_turns(self, qs):
         task_id = (qs.get("task_id") or [None])[0]

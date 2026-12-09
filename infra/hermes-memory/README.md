@@ -1,6 +1,6 @@
 # hermes-memory — recreate checklist
 
-**Version:** 1.2.0
+**Version:** 1.3.0
 
 Ordered steps to stand up the fleet's shared memory service (HermesAgentV5's S2 —
 `../../HermesAgentV5/IMPLEMENTATION_PLAN.md`). For *why* this exists rather than the target
@@ -106,6 +106,28 @@ longer input outright. `embed()` therefore sends only the first `MEMORY_EMBED_MA
 2048 tokens (self-repair's whole-file drafts and reviews) came back as a 502 and was never
 stored. Check: `python3 infra/hermes-memory/tests/test_embed.py`.
 
+## Embedding happens off the request path (async, 1.7.0)
+
+`POST /turns` inserts the `turns` row and responds `201` immediately; the `embed()` call and the
+`vec_turns` insert run afterward on a small background thread pool (`_embed_executor`,
+`_embed_and_store()`). `GET /turns` sees a turn the instant the write returns; `GET
+/turns/search` lags by roughly one embed-backend round trip (as of 2026-12-08, that backend is
+`hermes-embed`'s CPU-only HomeD13 instance — see `../hermes-rag/README.md` §3b — so that round
+trip is now ~16s, not sub-second). An embed failure (backend down, timeout, dimension mismatch)
+is logged and the turn is left un-embedded rather than ever surfacing as an error to the writer;
+there is no HTTP response left by then to carry it on.
+
+Why this exists: before 1.7.0, `/turns` embedded synchronously and held the response open until
+the embed call returned. Once the embed backend moved off-Spark the same day, a real write took
+~16s — longer than every caller's own default client timeout (15s), which read as "it did not
+respond" (`hermes-presenter.py`) or stranded a task mid-flight forever (`hermes-status.py`). Both
+callers also got their own 15s→35s timeout bump as an immediate mitigation; this change is the
+actual fix, so no caller needs to keep tuning a timeout against this service's latency.
+
+Check: `python3 infra/hermes-memory/tests/test_async_embed.py` (exercises `_embed_and_store()` in
+isolation with `embed()`/`connect()` mocked out — the real `connect()` needs the `sqlite_vec`
+extension, only present in the fleet's own venv, not in a plain dev checkout).
+
 ## 4. What's still ahead
 
 - `tasks` table exists from S2 on but nothing populates it for real until S3 (Buzz 2.0) and S6
@@ -120,3 +142,4 @@ stored. Check: `python3 infra/hermes-memory/tests/test_embed.py`.
 | 1.0.0 | 2026-08-29 | Initial versioned baseline. |
 | 1.1.0 | 2026-11-10 | Added "Embedding long turns": `embed()` caps its input at `MEMORY_EMBED_MAX_CHARS` so turns over the embed backend's 2048-token context are stored instead of failing with a 502. |
 | 1.2.0 | 2026-12-08 | Direct operator request to retire `hermes-session-cap-guard.sh`: exercised §3's verification bar for real as that retirement's actual precondition (not just a smoke test) and recorded the result; §0/§4 updated from "guard is unmodified and still runs" to retired, past tense. See `../hermes-session-cap-guard-archive-12-2026/DECOMMISSION_INDEX.md`. |
+| 1.3.0 | 2026-12-08 | Direct operator request ("fix the other[s] properly") for the root cause behind the same day's `hermes-presenter.py`/`hermes-status.py` incident: `/turns` embedded synchronously, and once the embed backend moved off-Spark earlier that day (`../hermes-rag/README.md` §3b) a real write took ~16s, longer than every caller's 15s default timeout. Added "Embedding happens off the request path (async, 1.7.0)" documenting `hermes-memory.py` 1.7.0's fix: the `turns` row is inserted and `201` returned immediately, with `embed()`+`vec_turns` insert moved onto a background thread pool. New test, `tests/test_async_embed.py`. |
