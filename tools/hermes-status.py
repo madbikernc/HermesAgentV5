@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-# Version: 1.8.0
+# Version: 1.9.0
+#
+# 1.9.0 (2026-12-08) — Direct operator request to fix the general gap 1.8.0's own changelog
+# flagged but didn't close: "any exception between set_task_state('checking') and
+# publish_result() still leaves a task permanently stuck." process_one() now delegates the whole
+# claimed-task body (everything from the source dispatch onward) to a new _run_claimed_task(), and
+# wraps that call in a try/except that always reaches a terminal state no matter what breaks
+# downstream -- publish_result(task_id, memory_ref, False, ...) as the primary path, and a bare
+# set_task_state(task_id, "error") (which already never raises, see its own try/except) as the
+# fallback if publish_result() itself also fails. Previously a task could only ever resolve via
+# whichever `elif`/branch inside the old single function happened to run to completion; now the
+# claim boundary itself guarantees one. New test: tests/test_stranded_task.py (mocks claim_next/
+# fetch_raw_text/publish_result/set_task_state, forces _run_claimed_task() to raise, and a second
+# case where publish_result() raises too, asserting process_one() still returns normally and the
+# task still lands on a terminal state either way).
 #
 # 1.8.0 (2026-12-08) — Another instance of the exact stranded-task shape this file's own 1.7.0
 # entry just named ("silently stranded task, never answered, same failure shape already fixed
@@ -492,6 +506,30 @@ def process_one():
     set_task_state(task_id, "checking", topic="status")
     log(f"claim {claim_id}: task {task_id!r} -> source {source!r}")
 
+    try:
+        return _run_claimed_task(task_id, memory_ref, source, arg)
+    except Exception as exc:
+        # From here on the claim is gone and the task is "checking" -- there is no retry path
+        # left and nothing else will ever move it out of that state. Real bug found live
+        # 2026-12-08: a transient socket timeout inside publish_result() (hermes-memory.py's
+        # /turns taking longer than this file's own client timeout, since fixed at the root --
+        # hermes-memory.py 1.7.0) left a real pfsense-status task stranded in "checking" until
+        # hermes-presenter.py's own 5-minute generic fallback eventually fired a content-free
+        # "no specialist has completed this" message -- a real answer existed, it just never
+        # reached the task record. Same shape already fixed once for self-repair (2026-11-20,
+        # see this file's own 1.7.0 entry); closing it here too. publish_result() itself can
+        # raise (it's the thing that already failed once), so if it does, fall back to a bare
+        # set_task_state(), which never raises -- better an honest "error" state than silence.
+        log(f"task {task_id!r}: unhandled error after claim, marking error: {exc}")
+        try:
+            publish_result(task_id, memory_ref, False, f"This request failed unexpectedly: {exc}")
+        except Exception as exc2:
+            log(f"task {task_id!r}: publish_result also failed ({exc2}); forcing state to error")
+            set_task_state(task_id, "error")
+        return True
+
+
+def _run_claimed_task(task_id, memory_ref, source, arg):
     if source is None:
         publish_result(task_id, memory_ref, False,
                         f"I couldn't tell which system you're asking about. I can check: {KNOWN_SOURCE_NAMES}.")
