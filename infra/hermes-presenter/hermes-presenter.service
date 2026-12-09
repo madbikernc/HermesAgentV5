@@ -6,6 +6,7 @@ Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
+Environment="ROUTER_URL=http://10.129.1.16:8080"
 Type=simple
 User=pmoney
 Group=pmoney

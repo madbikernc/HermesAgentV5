@@ -1,10 +1,31 @@
 # hermes-presenter — recreate checklist
 
-**Version:** 1.0.0
+**Version:** 1.1.0
 
 The fleet's one interactive voice, thin (HermesAgentV5 S7, `../../HermesAgentV5/IMPLEMENTATION_PLAN.md`).
 **Builds the seam, not the voice** — no styling model call exists yet; every reply is passthrough
-(operator direction, deferred as a separate decision — see the plan's §4.4).
+(operator direction, deferred as a separate decision — see the plan's §4.4). Note: this section
+describes the 1.0.0/S7 state; `hermes-presenter.py` has since grown a real styling pass
+(`style_reply()`, §1.5 on) and other features this file was never updated to cover — see that
+file's own version header for the real current behavior. §1.2.0 below documents one specific,
+previously-silent bug in that styling pass, found and fixed 2026-12-08; it does not attempt to
+bring the rest of this file current.
+
+## 1.2.0 (2026-12-08) — styling pass was silently dead since the V6 router retirement
+
+`style_reply()` posts to `{ROUTER_URL}/v1/chat/completions`, and `ROUTER_URL` had no override in
+this unit — it fell back to the code's own stale default, `http://127.0.0.1:8080`, the old V5
+`hermes-router.py`'s address, retired earlier in the V6 migration. Every styling call failed with
+`Connection refused` and fell back to raw text (`style_reply()`'s own fail-open design, by
+construction never user-visible, never alerting) — found live only by reading this service's own
+journal after an unrelated test. `hermes-status.service` already carries the correct override
+(`ROUTER_URL=http://10.129.1.16:8080`, HomeD13, the real V6 dispatcher's OpenAI-compatible
+endpoint) for its own `modelreport` source; this unit never got the same fix when that one did.
+Added the identical `Environment=` line here. Verified live: the dispatcher endpoint answers a
+real `model: "dispatch"` chat-completion request correctly; a user-sent chat-shaped reply through
+Matrix was not separately re-verified in this pass (would have required sending as a real human
+account), but the only thing that changed is the destination address the already-tested code
+calls.
 
 ## 1. Matrix account
 
@@ -56,3 +77,4 @@ curl -s -X POST http://10.129.1.15:8102/tasks -H "Authorization: Bearer $MT" \
 | Version | Date | Change |
 |---|---|---|
 | 1.0.0 | 2026-08-29 | Initial version — S7: `hermes-presenter.py` built and deployed, Matrix account provisioned, verified end to end with a manually-completed task. |
+| 1.1.0 | 2026-12-08 | Found live while reviewing a round of user test messages in the new "Fleet Tools" room: this unit had no `ROUTER_URL` override, so `style_reply()`'s styling pass had been silently failing against the retired V5 router's old address and falling back to raw text since the V6 migration, unnoticed because the fallback is fail-open by design. Added `Environment="ROUTER_URL=http://10.129.1.16:8080"`, matching `hermes-status.service`'s already-correct override for the same real dispatcher endpoint. Deployed and restarted live on `dgx-spark`; the endpoint itself verified directly with a real chat-completion request. |
