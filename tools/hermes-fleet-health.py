@@ -1,5 +1,48 @@
 #!/usr/bin/env python3
-# Version: 1.8.0
+# Version: 1.10.0
+#
+# 1.10.0 (2026-12-09) — Same investigation as 1.9.0, one step further: after that fix landed (and
+# after hermes-node-health.py 1.4.0's disabled-is-not-critical fix was deployed everywhere), a fresh
+# run still reported "Fleet status: Critical". Root cause was a second, independent instance of the
+# exact same bug this file's own 1.9.0 and hermes-node-health.py's 1.4.0 just fixed elsewhere:
+# broker_status() probes hermes-broker's /health over plain HTTP, with no systemctl check at all, so
+# it had no way to know hermes-broker.service is disabled by direct operator instruction (left off
+# pending a later decision, see this repo's CLAUDE.md 1.19.0-era revision history) rather than
+# unexpectedly down -- `not broker["reachable"]` in build_report() forced Critical unconditionally
+# whenever the probe failed, intentional or not. Fixed the same way: broker_status() now checks
+# `systemctl is-enabled hermes-broker.service` first (this script already runs locally on Spark, so
+# no SSH hop needed); disabled/masked returns `reachable: None` (a new third state, distinct from
+# True/False) with an explanatory error string, and build_report()'s Critical test narrowed to
+# `broker["reachable"] is False` so None no longer trips it. render_text() and
+# hermes-fleetops-ui.py's render_system_status() (4.1.0) both gained a third branch so the broker
+# section reads "not targeted for use" instead of "UNREACHABLE" when disabled. Verified live:
+# `systemctl is-enabled hermes-broker.service` on Spark returns `disabled` (confirmed, matches the
+# operator's own "leave them off for now" instruction); a manual run of hermes-fleet-health.service
+# now reports `[Broker] not targeted for use` and, with every other identity otherwise healthy,
+# `fleet_status: Healthy` end to end through the real /status page, not just the JSON. Benchmark-
+# evaluation call: not needed -- a health-check false-positive fix, no model-role capability change.
+#
+# 1.9.0 (2026-12-09) — Found while chasing a false "Fleet status: Critical" on hermes-fleetops-ui's
+# /status page: the "Sintra" TARGETS entry ran this file's own identity-specific health check
+# against a checkout and config that turned out to be badly stale, not retired as this file's own
+# 2.0.0-era assumptions (see hermes-repo-sync.sh's history) had it. /home/sintra/HermesAgentV5's
+# last commit was from 2026-09-01 (hermes-node-health.py stuck at 1.2.0, two full versions and
+# ~2 months behind), because nothing has synced it since whatever redesign moved that job onto a
+# single shared `pmoney` checkout per host — Sintra's account/checkout were simply never
+# repointed, or retired, to match. Confirmed live before touching anything: her account has never
+# logged in, and all three of her own systemd units (hermes-fabrication-guard,
+# hermes-session-guardian-sintra, hermes-wiki-sync) are already-confirmed-dormant S8 leftovers —
+# fully vestigial. Replaced with a "Spark" entry reporting the same host's health as `pmoney`
+# instead (the identity every current fleet service actually runs as), backed by a freshly
+# written /home/pmoney/.hermes/config/node-health.json rather than a copy of Sintra's — her old
+# config was itself stale in ways beyond just being unsynced: it still listed `hermes-router`
+# (permanently retired, will never run again, unlike hermes-broker which is only temporarily off)
+# and four model_endpoints ports (8088-8091) with nothing live listening on any of them, both
+# verified live before being dropped rather than carried forward. The six `expected_timers`, the
+# queue-probe command, and the Firmament Wiki external check were all individually verified still
+# real and kept. See hermes-node-health.py 1.4.0's own changelog for the companion fix this same
+# investigation produced (disabled/masked units no longer count as critical) and
+# hermes-repo-sync.sh's own changelog for the matching fix on Amy's side of this same gap.
 #
 # 1.8.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
 # guard_status() and ROUTER_SSH_HOST (only ever used by it) are gone, along with the "guard" key
@@ -111,6 +154,7 @@ REPO_DIR = "/home/pmoney/HermesAgentV5"
 VAULT_GET = f"{REPO_DIR}/tools/vault-get-secret.sh"
 
 BROKER_URL = "http://10.129.1.15:8100"
+BROKER_SERVICE = "hermes-broker.service"
 EMAIL_TO = "notifications@canislupisnc.net"
 EMAIL_TO_NAME = "Fleet Notifications"
 
@@ -126,8 +170,16 @@ FLEET_HEALTH_SNAPSHOT_PATH = os.environ.get(
 CRITICAL_EXIT_CODE = 2
 
 TARGETS = [
-    {"label": "Sintra", "kind": "local-identity", "user": "sintra", "hermes_home": "/home/sintra/.hermes",
-     "repo_dir": "/home/sintra/HermesAgentV5"},
+    # Replaces the old "Sintra" entry (1.9.0): her Unix account/checkout turned out to still
+    # exist, contra this file's own long-standing assumption, but confirmed live 2026-12-09 to be
+    # fully vestigial -- never logged in, her own three systemd units already-dormant S8
+    # leftovers, her checkout's last commit from 2026-09-01. Reporting Spark's own health "as
+    # pmoney" instead, the same identity every other current fleet service actually runs as, and
+    # the same shape HomeD13's own entry below already uses. Needs no SSH/sudo hop at all since
+    # this script already runs as pmoney on Spark -- "local-identity" still applies cleanly since
+    # `sudo -u pmoney` as pmoney is a harmless no-op, and it avoids adding a third `kind`.
+    {"label": "Spark", "kind": "local-identity", "user": "pmoney", "hermes_home": "/home/pmoney/.hermes",
+     "repo_dir": "/home/pmoney/HermesAgentV5"},
     # Amy moved to spark-2 in Stage 7 (§6) -- "local-identity" (sudo -u amy)
     # stopped meaning anything the moment her Unix account left this host,
     # same gap already found and fixed in hermes-repo-sync.sh/hermes-nfs-
@@ -204,6 +256,15 @@ def _parse_report(label, out, err, rc):
 
 
 def broker_status():
+    """reachable: None (distinct from False) means the service is disabled/masked -- an admin's
+    own declaration that it isn't currently targeted for use, same principle hermes-node-health.py
+    1.4.0 applies per-identity, applied here directly since this is a standalone HTTP probe outside
+    that per-identity check. Must never count toward Critical the way a real False (actually down
+    while meant to be up) does."""
+    enabled, _, _ = run(["systemctl", "is-enabled", BROKER_SERVICE])
+    enabled = enabled.strip()
+    if enabled in ("disabled", "masked"):
+        return {"reachable": None, "error": f"{enabled} -- not currently targeted for use"}
     token, _, rc = run([VAULT_GET, "broker-token", "password"])
     token = token.strip()
     if rc != 0 or not token:
@@ -266,7 +327,7 @@ def build_report():
     unreachable = [r["label"] for r in identity_results if not r["reachable"]]
     comms_failed = [c["name"] for c in comms if not c["ok"]]
 
-    if unreachable or comms_failed or "Critical" in statuses or not broker["reachable"]:
+    if unreachable or comms_failed or "Critical" in statuses or broker["reachable"] is False:
         fleet_status = "Critical"
     elif "Degraded" in statuses or broker.get("dead_recent", 0) > 0:
         fleet_status = "Degraded"
@@ -305,7 +366,9 @@ def render_text(fleet):
             lines.append(f"    - {issue}")
     lines.append("")
     b = fleet["broker"]
-    if b["reachable"]:
+    if b["reachable"] is None:
+        lines.append(f"[Broker] not targeted for use — {b['error']}")
+    elif b["reachable"]:
         lines.append(f"[Broker] reachable — {b['total']} job(s) in history, "
                       f"{b['done']} done, {b['dead']} dead-lettered all-time "
                       f"({b['dead_recent']} in the last 24h), {b['in_flight']} in flight")

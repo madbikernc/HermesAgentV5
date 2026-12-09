@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 3.0.0
+# Version: 3.1.0
+#
+# 3.1.0 (2026-12-09) — coverage for hermes-fleetops-ui.py 4.1.0: a disabled (not currently targeted
+# for use) broker now reports `reachable: None`, distinct from True/False, and must render "not
+# targeted for use" rather than "UNREACHABLE" -- new check added to check_system_status() alongside
+# the existing reachable True/False coverage.
+#
+# 3.0.1 (2026-12-09) — coverage for hermes-fleetops-ui.py 4.0.1: hermes-fleet-health.py 1.9.0
+# retired its "Sintra" identity in favor of "Spark" (she turned out fully vestigial, see that
+# file's own changelog). This fixture's identity label and the assertion that checks for it are
+# updated to match the real data shape going forward.
 #
 # 3.0.0 (2026-12-08) — coverage for hermes-fleetops-ui.py 4.0.0: the `/backlog` tab and model-scout
 # gate are gone fleet-wide. Removed check_backlog()/check_recommended(), FakeGate/
@@ -1219,7 +1229,7 @@ def check_system_status(ui, tmp):
         "timestamp": "2026-10-27T06:00:03+00:00",
         "fleet_status": "Degraded",
         "identities": [
-            {"label": "Sintra", "reachable": True, "error": None, "report": {"summary": {
+            {"label": "Spark", "reachable": True, "error": None, "report": {"summary": {
                 "overall_status": "ok", "checks_ok": 40, "checks_warn": 0, "checks_critical": 0,
                 "checks_unknown": 0, "checks_na": 3, "issues": []},
                 "sections": {"compute": {
@@ -1248,7 +1258,7 @@ def check_system_status(ui, tmp):
         html = ui.render_system_status()
         check("the fleet-wide status appears", "Degraded" in html, html[:400])
         check("every identity label appears", all(
-            label in html for label in ("Sintra", "Amy", "HomeD13")), html)
+            label in html for label in ("Spark", "Amy", "HomeD13")), html)
         check("an unreachable identity renders UNREACHABLE with its error, not a crash",
               "UNREACHABLE" in html and "connection timed out" in html, html)
         check("a reachable identity's overall_status appears", "warn" in html, html)
@@ -1258,6 +1268,18 @@ def check_system_status(ui, tmp):
               "<script>steal()</script>" not in html and "&lt;script&gt;" in html, html)
         check("broker figures appear", "120" in html and "6" in html, html)
         check("inter-node comms render OK/FAIL", "FAIL" in html and "not mounted" in html, html)
+
+        print(NL + "[a disabled (not targeted for use) broker does not read as UNREACHABLE]")
+        disabled_broker_fleet = dict(
+            healthy_fleet, fleet_status="Healthy",
+            broker={"reachable": None, "error": "disabled -- not currently targeted for use"})
+        snapshot.write_text(json.dumps(disabled_broker_fleet))
+        disabled_html = ui.render_system_status()
+        check("a disabled broker renders 'not targeted for use', not UNREACHABLE",
+              "not targeted for use" in disabled_html.lower()
+              and "UNREACHABLE" not in disabled_html.split("<h3>Broker</h3>")[1].split("<h3>")[0],
+              disabled_html)
+        snapshot.write_text(json.dumps(healthy_fleet))
 
         print(NL + "[the assembled page carries the section, and the route is registered]")
         page = ui.page_system_status({}).decode()

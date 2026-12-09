@@ -1,5 +1,19 @@
 #!/usr/bin/env bash
-# Version: 2.1.1
+# Version: 2.2.0
+#
+# 2.2.0 (2026-12-09) — Found while chasing a false "Fleet status: Critical" on hermes-fleetops-ui's
+# /status page: Amy's own separate checkout (/home/amy/HermesAgentV5 on spark-2) was stuck at a
+# 2026-09-01 commit, because this script's own 2.0.0 rewrite dropped the old per-identity fan-out
+# entirely on the premise that Sintra and Amy had no accounts/checkouts left to sync at all — true
+# for neither of them, confirmed live: Sintra's turned out to be fully vestigial (retired instead,
+# see hermes-fleet-health.py 1.9.0), but Amy's is a real, actively-used desktop identity on
+# spark-2, just one that was silently dropped from this script's own sync coverage. New
+# sync_amy_checkout(), called only when NODE=spark2: a plain `sudo -u amy git pull --ff-only`
+# against her own checkout (pmoney has full sudo on spark-2, confirmed live) — no restart step,
+# since nothing of hers participates in the running fleet; this exists solely so
+# hermes-fleet-health.py's "Amy" identity check runs current code. Runs unconditionally on every
+# invocation on spark-2, before the "nothing to pull, exit early" branch below, so Amy's sync
+# never gets skipped just because pmoney's own checkout happened to have nothing new that run.
 #
 # 2.1.1 (2026-12-08) — Found live while surveying this script for HermesAgentV6
 # Migration_Plan.md Wave 4 ("needs porting" list): detect_node() turned out already correct --
@@ -255,6 +269,30 @@ notify_fleetops() {
   fi
 }
 
+# Amy's own separate checkout (spark-2 only; her account is a real, actively-used desktop
+# identity, not a retired one -- see hermes-fleet-health.py 1.9.0's own changelog for the
+# companion "Sintra" case, where the equivalent checkout turned out to be fully vestigial
+# instead and was retired rather than re-synced). Nothing else about her account participates in
+# the fleet, so this is just a plain `pull`, no restart step -- found live 2026-12-09 stuck at a
+# 2026-09-01 commit because this script's own 2.0.0 rewrite dropped the old per-identity fan-out
+# entirely on the (here, wrong) premise that Sintra and Amy had no accounts/checkouts left at all.
+sync_amy_checkout() {
+  local amy_repo="/home/amy/HermesAgentV5" amy_before amy_after
+  amy_before="$(sudo -u amy git -C "$amy_repo" rev-parse HEAD 2>&1)" || {
+    log "WARNING: could not read Amy's checkout HEAD: $amy_before"
+    return
+  }
+  if ! sudo -u amy git -C "$amy_repo" pull --ff-only 2>&1 | sed 's/^/[hermes-repo-sync:spark2:amy] /'; then
+    log "WARNING: Amy's checkout pull failed -- likely diverged/dirty, needs a human: sudo -u amy git -C $amy_repo status"
+    notify_fleetops "[repo-sync:spark2] Amy's own checkout git pull --ff-only FAILED -- likely diverged or dirty, needs a human"
+    return
+  fi
+  amy_after="$(sudo -u amy git -C "$amy_repo" rev-parse HEAD 2>&1)"
+  if [ "$amy_after" != "$amy_before" ]; then
+    log "Amy's checkout moved ${amy_before:0:8} -> ${amy_after:0:8}"
+  fi
+}
+
 NODE="$(detect_node)"
 before="$(git -C "$REPO_DIR" rev-parse HEAD)"
 log "node=$NODE, current HEAD=$before -- pulling"
@@ -263,6 +301,10 @@ if ! git -C "$REPO_DIR" pull --ff-only 2>&1 | sed "s/^/[hermes-repo-sync:$NODE] 
   log "ERROR: fast-forward pull failed -- likely a diverged/dirty checkout, needs a human"
   notify_fleetops "[repo-sync:$NODE] git pull --ff-only FAILED -- checkout likely diverged or dirty, needs a human: ssh $NODE git -C $REPO_DIR status"
   exit 1
+fi
+
+if [ "$NODE" = "spark2" ]; then
+  sync_amy_checkout
 fi
 
 after="$(git -C "$REPO_DIR" rev-parse HEAD)"

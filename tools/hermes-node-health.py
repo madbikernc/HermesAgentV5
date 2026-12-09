@@ -1,5 +1,22 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-09) — Direct operator instruction ("if the service is not currently targeted for
+# use, it should not be considered in the node health"), found live via hermes-fleetops-ui's
+# /status page: a 2026-12-07 bulk `systemctl stop/disable hermes-*` sweep (ahead of a TensorFold
+# rollout) left several services/timers disabled for two days, and the daily report kept calling
+# every one of them `critical` the whole time, exactly as if they had crashed. The check never
+# distinguished "stopped unexpectedly" from "an admin told systemd this shouldn't run right now" —
+# `is-active` was the only signal consulted. New `_systemctl_enabled()`, called only when a
+# service/timer is not active (so the common healthy path costs no extra subprocess): if
+# `is-enabled` comes back `disabled` or `masked`, that is itself the declaration of current
+# intent, so the check now reports `na` ("disabled — not currently targeted for use") instead of
+# `critical`. `na` never elevates overall_status (1.3.0's own distinction, reused here rather than
+# invented fresh). A service still enabled-but-not-active is unaffected and still reports
+# `critical`, same as before — this narrows what counts as a problem, it doesn't widen what
+# "healthy" covers. Smoke-tested live on dgx-spark against hermes-broker (disabled, inactive —
+# now `na`) and hermes-memory (enabled, active — still `ok`), no existing test suite for this file
+# to extend.
 #
 # 1.3.0 (2026-10-16) - S32 item (e): split the single `unknown` status into `unknown` (a real
 # probe failure/timeout/unreachable-when-expected) and `na` (routine non-applicability --
@@ -300,6 +317,17 @@ def _systemctl_status(name, scope):
     return out or "not-found"
 
 
+def _systemctl_enabled(name, scope):
+    """`disabled`/`masked` means an admin has explicitly said this unit should not currently be
+    running -- that is itself the declaration of intent, not a gap to flag. Only called when the
+    unit isn't active, so this never costs an extra subprocess on the common healthy path."""
+    if not IS_LINUX or not which("systemctl"):
+        return "unsupported"
+    args = ["systemctl"] + (["--user"] if scope == "user" else []) + ["is-enabled", name]
+    out, rc = run(args)
+    return out or "unknown"
+
+
 def section_services(cfg, quick=False):
     checks = []
     services_seen = []
@@ -307,9 +335,13 @@ def section_services(cfg, quick=False):
     for svc in cfg.get("services", []):
         name, scope = svc["name"], svc.get("scope", "system")
         status = _systemctl_status(name, scope)
-        services_seen.append({"name": name, "scope": scope, "status": status})
+        enabled = None if status in ("active", "unsupported") else _systemctl_enabled(name, scope)
+        services_seen.append({"name": name, "scope": scope, "status": status, "enabled": enabled})
         if status == "unsupported":
             checks.append(check(f"Service: {name} ({scope})", "na", status, "systemctl not available on this platform"))
+        elif enabled in ("disabled", "masked"):
+            checks.append(check(f"Service: {name} ({scope})", "na", status,
+                                 f"{enabled} -- not currently targeted for use"))
         else:
             checks.append(check(f"Service: {name} ({scope})", "ok" if status == "active" else "critical", status))
 
@@ -344,7 +376,12 @@ def section_services(cfg, quick=False):
         # failing daily while hermes-fleet-health.timer stayed active throughout).
         for timer in cfg.get("expected_timers", []):
             status = _systemctl_status(timer, "system")
-            checks.append(check(f"Timer: {timer}", "ok" if status == "active" else "critical", status))
+            enabled = None if status == "active" else _systemctl_enabled(timer, "system")
+            if enabled in ("disabled", "masked"):
+                checks.append(check(f"Timer: {timer}", "na", status,
+                                     f"{enabled} -- not currently targeted for use"))
+            else:
+                checks.append(check(f"Timer: {timer}", "ok" if status == "active" else "critical", status))
     else:
         checks.append(check("Systemd timers", "na", "systemctl not available"))
 

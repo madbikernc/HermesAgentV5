@@ -1,5 +1,22 @@
 #!/usr/bin/env python3
-# Version: 4.0.0
+# Version: 4.1.0
+#
+# 4.1.0 (2026-12-09) — Same investigation as 4.0.1, one step further: hermes-fleet-health.py 1.10.0
+# added a third broker state -- `reachable: None` for "disabled, not currently targeted for use"
+# (hermes-broker is deliberately off, per direct operator instruction), distinct from True/False --
+# so a deliberately-off broker stops forcing the whole /status page to "Fleet status: Critical".
+# render_system_status()'s broker section gained the matching third branch: "Not targeted for use —
+# <reason>" instead of "UNREACHABLE" when reachable is None. Verified live end to end after
+# redeploying both files: /status now reads "Fleet status: Healthy" with the broker section reading
+# "Not targeted for use — disabled -- not currently targeted for use", broker.service itself
+# untouched (still disabled, exactly as the operator asked). Benchmark-evaluation call: not needed —
+# a health-check false-positive fix, no model-role capability change.
+#
+# 4.0.1 (2026-12-09) — Found while chasing the false "Fleet status: Critical" that led to
+# hermes-fleet-health.py 1.9.0 retiring its own "Sintra" identity in favor of "Spark": this file's
+# two "Sintra/Amy/HomeD13 compute health..." strings (the home-page card and the /status page's
+# own section description) were cosmetic prose, not read from the live report, so they kept
+# saying "Sintra" after the underlying identity label changed. Both reworded to "Spark".
 #
 # 4.0.0 (2026-12-08) — Major, direct operator request ("do all" on seven options from a full audit
 # against the V6 architecture). Removed the entire `/backlog` tab and every supporting function --
@@ -977,7 +994,7 @@ def page_home():
          "and AI-hardware watchlists and any tag candidate the LLM-judged scout (S38h) has "
          "proposed and is awaiting a human reply on. Read-only."),
         ("System status and health", "/status",
-         "Sintra/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
+         "Spark/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
          "and inter-node-comms status, from hermes-fleet-health.py's daily rollup (S45). As fresh "
          "as that run's own last 06:00 pass. Read-only."),
         ("Observability (Grafana)", GRAFANA_URL,
@@ -2191,7 +2208,9 @@ def render_system_status():
 
     b = fleet.get("broker", {})
     out.append("<h3>Broker</h3>")
-    if b.get("reachable"):
+    if b.get("reachable") is None:
+        out.append(f'<p class="empty">Not targeted for use — {esc(b.get("error") or "")}</p>')
+    elif b.get("reachable"):
         out.append(table(["jobs (all-time)", "done", "dead-lettered", "dead (24h)", "in flight"],
                           [[b.get("total", 0), b.get("done", 0), b.get("dead", 0),
                             b.get("dead_recent", 0), b.get("in_flight", 0)]],
@@ -2274,7 +2293,7 @@ def render_embed_backlog():
 def page_system_status(query):
     body = section(
         "System status and health",
-        "Sintra/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
+        "Spark/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
         "and inter-node-comms status (S45) — read straight from "
         "<span class=\"mono\">hermes-fleet-health.py</span>'s own daily JSON snapshot, the same "
         "data its email already carries. This page is never fresher than that snapshot's last "
