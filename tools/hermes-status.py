@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-08) — Another instance of the exact stranded-task shape this file's own 1.7.0
+# entry just named ("silently stranded task, never answered, same failure shape already fixed
+# once for self-repair"): a real 'pfsense' request claimed, acked, and flipped to "checking"
+# cleanly, then publish_result()'s first call -- writing the turn via hermes-memory.py's /turns --
+# raised a bare socket timeout, uncaught, landing in main()'s top-level "unhandled error this
+# cycle" handler with no terminal state ever written. Root cause confirmed live, not assumed:
+# that /turns write now blocks on an embedding call to the embed backend the same day's RAG
+# relocation (infra/hermes-rag's own 2026-12-08 entry) moved off-Spark to a CPU-only HomeD13
+# instance -- a real write measured at ~16s, longer than this file's own 15s _post()/_get()
+# default. Bumped past that, and past hermes-memory.py's own internal EMBED_TIMEOUT=30, same fix
+# shape as hermes_rag_common.py's RERANK_TIMEOUT 15->30 earlier the same day and
+# hermes-presenter.py's identical fix (1.11.0) to the same cause, found moments earlier chasing
+# the live "it did not respond" report this task itself was part of. Does not fix the underlying
+# stranded-task shape in general -- any exception between set_task_state("checking") and
+# publish_result() still leaves a task permanently stuck until the presenter's own
+# TASK_TIMEOUT_SECONDS fallback fires; flagged, not fixed here, same as the wider 16-file
+# _post()-timeout gap flagged in hermes-presenter.py 1.11.0.
 #
 # 1.7.0 (2026-12-08) — Found live while verifying HermesAgentV6 Migration_Plan.md Wave 4:
 # run_model_report() still read entry["checkpoint"]/entry["backend_url"]/entry["abliterated"] from
@@ -273,7 +291,7 @@ def log(msg):
     print(f"[hermes-status] {msg}", flush=True)
 
 
-def _get(url, token=None, timeout=15):
+def _get(url, token=None, timeout=35):
     req = urllib.request.Request(url)
     if token:
         req.add_header("Authorization", f"Bearer {token}")
@@ -281,7 +299,7 @@ def _get(url, token=None, timeout=15):
         return json.loads(resp.read().decode())
 
 
-def _post(url, payload, token=None, timeout=15):
+def _post(url, payload, token=None, timeout=35):
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(), method="POST",
         headers={"Content-Type": "application/json"},

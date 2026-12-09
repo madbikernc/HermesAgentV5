@@ -1,5 +1,25 @@
 #!/usr/bin/env python3
-# Version: 1.10.0
+# Version: 1.11.0
+#
+# 1.11.0 (2026-12-08) -- real bug found live chasing "I accepted the tools room invite, it did
+# not respond to a message" (the room split above worked correctly -- it reached and dispatched
+# the message fine): hermes-memory.py's /turns write now blocks synchronously on an embedding
+# call to the resident embed backend, which the same day's RAG relocation (infra/hermes-rag's
+# own 2026-12-08 entry) moved off-Spark to a CPU-only HomeD13 instance -- a real write now takes
+# ~16s, measured live, up from a sub-second local-GPU call. _post()'s own default timeout here
+# (15s) was shorter than that, so handle_message()'s very first call -- writing the user's own
+# inbound turn -- raised a bare socket timeout on a large enough fraction of real messages to
+# read as "no response," caught by main()'s top-level handler and retried from an unmoved sync
+# token, which is also why the same message replayed and re-logged "first message, new
+# conversation" with a fresh conv_id each time it hit this race. Bumped past the real observed
+# latency with margin (also past hermes-memory.py's own internal EMBED_TIMEOUT=30, so this client
+# never gives up before the server would have). Same fix shape as hermes_rag_common.py's own
+# RERANK_TIMEOUT 15->30 earlier the same day, for the same underlying cause -- flagged to the
+# operator as a wider gap: 16 tools/*.py files write turns through their own 15s-default _post(),
+# all equally exposed; this is the one observed actually breaking live tonight, not the only one
+# with the mismatch. The real fix is making hermes-memory.py's embed step async so no caller ever
+# needs to tune a timeout against it again -- proposed, not done here, pending operator sign-off
+# given how central that write path is.
 #
 # 1.10.0 (2026-12-08) -- the room split 1.9.0's own changelog said would be the real fix,
 # direct operator instruction ("lets fix the chat") after a fresh, concrete failure: a plain
@@ -506,7 +526,7 @@ def _matrix_put(path, payload, timeout=15):
         return json.loads(resp.read().decode())
 
 
-def _post(url, payload, token=None, timeout=15):
+def _post(url, payload, token=None, timeout=35):
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(), method="POST",
         headers={"Content-Type": "application/json"},
@@ -527,7 +547,7 @@ def _matrix_post(path, payload, timeout=15):
         return json.loads(resp.read().decode())
 
 
-def _get(url, token=None, timeout=15):
+def _get(url, token=None, timeout=35):
     req = urllib.request.Request(url)
     if token:
         req.add_header("Authorization", f"Bearer {token}")
