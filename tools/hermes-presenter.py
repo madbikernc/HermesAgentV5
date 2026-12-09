@@ -1,5 +1,26 @@
 #!/usr/bin/env python3
-# Version: 1.9.0
+# Version: 1.10.0
+#
+# 1.10.0 (2026-12-08) -- the room split 1.9.0's own changelog said would be the real fix,
+# direct operator instruction ("lets fix the chat") after a fresh, concrete failure: a plain
+# "Pfsense status" in Fleet with no "hermes-presenter" mention never reached this presenter at
+# all under 1.9.0's mention-gate, so sintra's general-chat gateway handled it alone, hallucinated
+# a nonexistent `pfctl` shell command, and offered to install it -- the real pfsense specialist
+# this presenter already knows how to reach was simply unreachable from an unaddressed message.
+# 1.9.0 traded "two bots double-answer" for "plain tool-shaped requests silently miss the real
+# specialist"; both are real failures of making one room serve two incompatible jobs.
+#
+# Fixed by splitting rooms instead of adding another heuristic: this presenter left Fleet
+# entirely (now sintra-only, plain conversation, no mention-gating needed since nothing else is
+# there to conflict with) and moved to a new room, "Fleet Tools" (!xfdlX4lpcEFVahfWVg:spark,
+# sintra never invited, direct operator choice over a fallback-into-sintra alternative --
+# unrecognized tool requests there get this presenter's existing "I couldn't tell which system"
+# reply, not a second hallucination risk). FLEET_ROOM_ID/MENTION_SUBSTRING and the mention-gate
+# check in handle_message() are removed outright, not merely unused -- the conflict they existed
+# to patch no longer exists in any room this account is a member of, so keeping the gate "just in
+# case" would be a dead special case with no test ever exercising it again. Every room now gets
+# this presenter's original always-dispatch behavior, unconditionally, same as before Fleet ever
+# shared a room with a second bot at all.
 #
 # 1.9.0 (2026-12-08) — real bug found live within minutes of 1.8.0 landing: a plain "Say hello"
 # with no mention got answered TWICE -- once by this presenter (dispatched to a narrow specialist,
@@ -377,11 +398,6 @@ KNOWN_FLEET_BOT_SENDERS = {
     "@sintra:spark", "@amy:spark", "@fleetops:spark", "@hermes-ops-ctl:spark",
 }
 
-# The one room where this presenter currently shares space with a general-chat bot (see 1.9.0
-# above). Only this room requires an explicit mention before dispatching -- everywhere else keeps
-# the original always-dispatch behavior.
-FLEET_ROOM_ID = "!9K1P0HdO4NlssVwhZo:spark"
-MENTION_SUBSTRING = "hermes-presenter"
 MATRIX_ACCESS_TOKEN = os.environ.get("MATRIX_ACCESS_TOKEN", "")
 
 BUZZ_URL = os.environ.get("BUZZ_URL", f"http://{SPARK_IP}:8101").rstrip("/")
@@ -704,9 +720,6 @@ def handle_message(room_id, event):
     body = content.get("body", "")
     if not body:
         return
-
-    if room_id == FLEET_ROOM_ID and MENTION_SUBSTRING not in body.lower():
-        return  # Fleet room: only engage when explicitly addressed (see 1.9.0 above)
 
     stripped_for_help = body.strip().lower().strip(".,!?\"'")
     if stripped_for_help in HELP_PHRASES:
