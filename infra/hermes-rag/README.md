@@ -1,6 +1,6 @@
 # hermes-rag — recreate checklist
 
-**Version:** 1.6.0
+**Version:** 1.7.0
 
 Ordered steps to stand up Phase 30's RAG infrastructure (`IMPLEMENTATION_PLAN.md` §7) from scratch: the
 shared vector store, both embedding backends, all four corpus ingesters, the query tool, hourly source
@@ -20,9 +20,11 @@ LUKS container.
 
 | Component | Host | What it is |
 |---|---|---|
-| `hermes-embed.service` | Spark | Resident llama.cpp server, Qwen3-Embedding-8B-Q8_0 (2026-09-04, up from 0.6B), `127.0.0.1:8092` — query-time embedding for every reader (query tool, news digest, all ingesters running on the Spark) |
-| `hermes-embed-homed13.service` | HomeD13 | A second, independent instance of the **same model** (must track the Spark's choice exactly — see §3), own build (x86_64+CUDA vs. the Spark's aarch64), CPU-only (VRAM conflict with ComfyUI's resident SDXL checkpoint) — bulk-ingestion embedding for the podcast backfill, kept off the Spark's shared bus |
-| `hermes-embed-worker.service` | HomeD13 | Pulls `embed`-typed jobs from the broker, calls the HomeD13 backend above, reports back — the only consumer of `hermes-embed-homed13.service` |
+| `hermes-embed.service` | Spark | **Disabled 2026-12-08** (not deleted — see §3b). Was the resident llama.cpp server, Qwen3-Embedding-8B-Q8_0, `127.0.0.1:8092` |
+| `hermes-rerank.service` | Spark | **Disabled 2026-12-08** (not deleted — see §3b). Was the resident llama.cpp server, Qwen3-Reranker-0.6B-Q8_0, `127.0.0.1:8093` |
+| `hermes-embed-homed13.service` | HomeD13 | The **only** embedding backend as of 2026-12-08 — `0.0.0.0:8092`, CPU-only. Serves both the original bulk-ingestion worker below and, since 2026-12-08, every live query-time reader that used to hit the Spark's own instance (see §3b for why and the real latency cost) |
+| `hermes-embed-worker.service` | HomeD13 | Pulls `embed`-typed jobs from the broker, calls the HomeD13 backend above, reports back — originally the only consumer of `hermes-embed-homed13.service`, no longer true as of 2026-12-08 |
+| `hermes-rerank-homed13.service` | HomeD13 | New 2026-12-08 — `0.0.0.0:8093`, CPU-only, Qwen3-Reranker-0.6B-Q8_0. No prior HomeD13 counterpart existed (reranking is query-time only, nothing to repurpose); see §3b |
 | `hermes-rag-ingest-podcasts.{service,timer}` | Spark | 30c — podcast-archive corpus, broker-routed bulk embedding to HomeD13 |
 | `hermes-rag-ingest-ops.{service,timer}` | Spark | 30e — ops corpus (`hermes-node-health.py`'s own latest snapshot per identity) |
 | `hermes-rag-ingest-kb.{service,timer}` | Spark | 30f — personal-KB corpus, `RAGDocs` NAS share |
@@ -70,6 +72,8 @@ start until `hermes-unlock.sh` has unlocked the container after a reboot** — `
 wait rather than crash-loop, same as `hermes-broker.service`.
 
 ## 3. Embedding backends
+
+**Superseded 2026-12-08 for the Spark side — see §3b.** The commands below recreate the layout as it existed before that date; for current state (both backends on HomeD13 only), skip to §3b.
 
 **Spark** (query-time, port 8092, used by every reader on this host):
 
@@ -134,6 +138,61 @@ connects — no manual reindex trigger needed, and safe to leave alone. Two thin
 The first real request that hits each self-migration (one on `vectors.db`, one on `memory.db`) will
 be noticeably slower than normal — expected, it's re-embedding every existing chunk/turn inline,
 once, not a hang.
+
+## 3b. 2026-12-08 — embed + rerank moved off the Spark entirely
+
+**§3 above describes the pre-2026-12-08 topology and is now historical for the Spark side** — its
+`hermes-embed.service`/`hermes-rerank.service` setup commands would recreate the OLD, now-disabled
+layout. Current state, direct operator request to relieve memory pressure blocking GLM-5.3-Flash
+(TensorFold TP2 needs `MIN_AVAIL_GIB=100` free on the Spark; these two services' combined ~16.5GB
+resident RSS — 9.17GB embed + 7.33GB rerank — was most of a real, measured shortfall):
+
+- Both backends now live **only** on HomeD13, bound to `0.0.0.0` (not loopback) on their existing
+  ports: embed `10.129.1.16:8092`, rerank `10.129.1.16:8093`.
+- `hermes-embed.service`/`hermes-rerank.service` are stopped + disabled on the Spark, not deleted —
+  the unit files and `start-embed.sh`/`start-rerank.sh` stay in this directory as a known-good
+  fallback if HomeD13 ever becomes unsuitable.
+- Every caller gets the new address via two env vars `hermes_rag_common.py` already supported
+  (`HERMES_RAG_EMBED_URL`, `HERMES_RAG_RERANK_URL`) — added to `hermes-retrieve.service`,
+  `hermes-memory.service`, `hermes-feed-reader.service`, the three Spark-side unit files that call
+  `hermes_rag_common.search()`/`embed()`/`rerank()` directly. `hermes-latency-eval.py` already had
+  its own `--endpoint` override and needed no change.
+- `ufw` on HomeD13 opened 8092/8093 to `10.129.1.15` (the Spark) only, matching this fleet's
+  existing per-service allow-by-source-IP pattern (see rule list alongside the dispatcher's own
+  8080 rule).
+
+**Two real bugs found getting this working, not just a relocation:**
+
+1. **`--n-gpu-layers 0` does not mean CPU-only on this CUDA-linked `llama-server` build.** It still
+   allocates a CUDA compute buffer on device 0 at startup regardless. Confirmed live: the rerank
+   instance alone held ~1.5GB of this card's VRAM despite `--n-gpu-layers 0`, and stacked with the
+   embed instance's own attempt, that starved the card down to 342MB free and made embed fail
+   outright (`cudaMalloc failed: out of memory`). Fix: `export CUDA_VISIBLE_DEVICES=""` in both
+   start scripts, hiding the device entirely so the CUDA backend never initializes. Confirmed live
+   afterward: zero VRAM use from either process, only ComfyUI's own ~9.99GB showing in
+   `nvidia-smi --query-compute-apps`.
+2. **This build needs `libcublas.so.12` to even start, even with no GPU layers requested** —
+   `error while loading shared libraries: libcublas.so.12: cannot open shared object file`. No
+   native `libcublas-12-x` package resolved via this box's apt/cuda-keyring setup. Fix: both start
+   scripts set `LD_LIBRARY_PATH` to ComfyUI's own venv-vendored copy
+   (`/opt/comfyui/venv/lib/python3.13/site-packages/nvidia/cublas/lib`) rather than installing
+   anything new. **Fragile** — if that venv is ever rebuilt or removed, both backends stop starting;
+   revisit then, not before.
+
+**Real, measured latency cost — read before assuming this is free:**
+
+| | Old (Spark, GPU) | New (HomeD13, CPU) |
+|---|---|---|
+| Single `search()` call, real chunk-length candidates | ~0.7–0.8s | ~18.6s |
+
+`hermes_rag_common.py`'s `RERANK_TIMEOUT` was hardcoded at 15s — below the real ~18s CPU rerank
+time, so every single real query was silently timing out on rerank and falling back to unreranked
+plain-KNN order, 100% of the time, not occasionally. Raised to 30s in `hermes_rag_common.py` 1.12.0
+so reranking actually runs again. The ~18.6s figure is the **accepted** cost, not a problem still
+open — direct operator sign-off after being shown the measured number: "move both to HomeD13, 18.6s
+is fine." If this ever needs to come back down, the cheapest lever is `RERANK_WIDEN` (candidate pool
+size fed to the reranker, currently 4x `top_k`) — reranking fewer candidates costs some retrieval
+quality for a roughly proportional latency cut, untried so far.
 
 ## 4. Ingesters (four corpora, one pattern each)
 
@@ -343,6 +402,7 @@ ssh <host-alias> /opt/hermes/venvs/rag/bin/python3 /home/pmoney/HermesAgentV5/to
 
 | Version | Date | Change |
 |---|---|---|
+| 1.7.0 | 2026-12-08 | Direct operator request: embed + rerank backends moved off the Spark entirely to HomeD13 (CPU-only there), relieving the memory pressure that was blocking GLM-5.3-Flash restarts (MIN_AVAIL_GIB=100). New section 3b documents the move, two real bugs found doing it (--n-gpu-layers 0 not actually CPU-only on this CUDA-linked build; libcublas.so.12 missing even for CPU-only startup), and the measured ~0.7s -> ~18.6s per-query latency cost, accepted by direct operator sign-off after seeing the real number. Components table updated; hermes-embed.service/hermes-rerank.service disabled (not deleted) on the Spark. |
 | 1.6.0 | 2026-12-04 | Direct operator request: §5a's resolution-budget description updated for the real Tavily monthly credit cap (1,000/month, tracked persistently) plus Brave as a second resolver once it's exhausted — matches `hermes-rag-discovery-acquire.py` 1.1.0. |
 | 1.5.0 | 2026-12-03 | New §5a: `hermes-rag-discovery-acquire.{service,timer}` (S48) — the first real acquisition tool against `discovery_candidates`, closing the gap §5's own text has always named ("never acquires or indexes a resource itself"). Components table and the shared-venv list updated to include it. Also corrects this file's own header, which had drifted to 1.3.0 while the table below already recorded 1.4.0. |
 | 1.4.0 | 2026-09-09 | Direct request: the `fleet-docs` corpus is retired — this repo's own documentation is no longer a RAG target. That corpus had exactly one source (`hermes-rag-ingest-docs.py --repo ~/HermesAgentV5`), so the ingester and its `.service`/`.timer` are deleted rather than disabled, `fleet-docs` is dropped from `hermes-rag-mcp.py`'s `CORPORA` and `hermes-rag-eval.py`'s corpus list, and the 946 already-indexed chunks (79 sources) are purged from `vectors.db` — a corpus removed from `CORPORA` but left in the table would still be reachable by a `corpus=None` search. |

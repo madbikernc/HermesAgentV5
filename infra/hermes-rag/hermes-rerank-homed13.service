@@ -1,0 +1,13 @@
+[Unit]
+Description=llama.cpp server - Qwen3-Reranker-0.6B-Q8_0 (HomeD13 query-time reranking, moved from Spark 2026-12-08)
+After=network.target
+
+[Service]
+Type=simple
+User=pmoney
+ExecStart=/opt/llama.cpp/start-rerank-homed13.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,5 +1,5 @@
 [Unit]
-Description=llama.cpp server - Qwen3-Embedding-8B-Q8_0 (HomeD13 bulk-ingestion embedding, Phase 30c)
+Description=llama.cpp server - Qwen3-Embedding-8B-Q8_0 (HomeD13 bulk-ingestion + Spark query-time embedding, Phase 30c, moved 2026-12-08)
 After=network.target
 
 [Service]

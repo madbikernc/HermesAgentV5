@@ -1,5 +1,38 @@
 #!/usr/bin/env python3
-# Version: 1.7.1
+# Version: 1.9.0
+#
+# 1.9.0 (2026-12-08) — real bug found live within minutes of 1.8.0 landing: a plain "Say hello"
+# with no mention got answered TWICE -- once by this presenter (dispatched to a narrow specialist,
+# "code" this time, which then failed with a live 502 against the still-down GLM-5.3-Flash
+# backend flagged but not fixed in HermesAgentV6/Migration_Plan.md 1.16.0/1.17.0) and once by the
+# fleet's general-chat gateway (@sintra:spark, relocated into this same Fleet room this session),
+# which answers every plain message unconditionally. 1.8.0's KNOWN_FLEET_BOT_SENDERS fix stopped
+# this presenter from treating the OTHER bot's own messages as user requests; it did nothing for
+# the real remaining conflict -- two bots independently answering the SAME human message. This
+# presenter was built (S7) to be "the fleet's ONE interactive voice" back when it was the only bot
+# in its room; it no longer is. Rather than silently drop narrow-specialist access or make the
+# general-chat gateway mention-gated instead (which would have left plain "Say hello" unanswered
+# by anything useful, the exact complaint this whole session started from), gated THIS presenter's
+# own dispatch behind an explicit mention of it, scoped to the one room that actually has this
+# conflict (FLEET_ROOM_ID) -- every other room it may be in keeps today's always-dispatch
+# behavior, unchanged. No structured Matrix mention data to rely on (confirmed live: a real
+# message's own `m.mentions` came through as an empty `{}` from this room's client), so matched on
+# a plain, case-insensitive "hermes-presenter" substring instead. Plain conversational messages in
+# Fleet now get exactly one reply (general chat); narrow specialists stay reachable there by
+# addressing this presenter by name.
+#
+# 1.8.0 (2026-12-08) — real bug found live: sync_once()'s sender filter only ever skipped our own
+# messages (line "if event.get('sender') == MATRIX_USER_ID"), never any OTHER bot account. The
+# operator just moved the fleet's general-chat gateway (@sintra:spark) into this same Fleet room
+# alongside this presenter -- its own plain messages (a startup notice, membership chatter) were
+# getting dispatched here as if they were real user requests, producing spurious Buzz tasks and
+# confusing "I couldn't tell which system" replies with no human request behind them at all.
+# Fixed with a small KNOWN_FLEET_BOT_SENDERS skip-list (sintra/amy/fleetops/ops-ctl -- every
+# non-human matrix-* vault identity this fleet currently has, not just sintra) rather than a
+# single hardcoded exception, so the next fleet bot invited into a shared room doesn't reproduce
+# this same gap. Not a general allowlist-of-humans approach: that would also need maintaining and
+# risks silently dropping a legitimate new human member; denying known bots is the narrower,
+# safer fix for the actual failure mode found.
 #
 # 1.7.1 (2026-11-04) — comment-only: STYLE_MODEL's note ruled out `muse` as "confirmed abliterated
 # live". Since S44 (2026-10-27) muse is NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-Reasoning, stock, on
@@ -337,6 +370,18 @@ import hermes_conversation_common  # noqa: E402
 SPARK_IP = os.environ.get("SPARK_LAN_IP", "10.129.1.15")
 MATRIX_HOMESERVER = os.environ.get("MATRIX_HOMESERVER", f"http://{SPARK_IP}:6167").rstrip("/")
 MATRIX_USER_ID = os.environ.get("MATRIX_USER_ID", "")
+
+# Other non-human fleet accounts that may share a room with this presenter (see 1.8.0 above).
+# Not MATRIX_USER_ID itself -- that's still filtered separately below, unchanged.
+KNOWN_FLEET_BOT_SENDERS = {
+    "@sintra:spark", "@amy:spark", "@fleetops:spark", "@hermes-ops-ctl:spark",
+}
+
+# The one room where this presenter currently shares space with a general-chat bot (see 1.9.0
+# above). Only this room requires an explicit mention before dispatching -- everywhere else keeps
+# the original always-dispatch behavior.
+FLEET_ROOM_ID = "!9K1P0HdO4NlssVwhZo:spark"
+MENTION_SUBSTRING = "hermes-presenter"
 MATRIX_ACCESS_TOKEN = os.environ.get("MATRIX_ACCESS_TOKEN", "")
 
 BUZZ_URL = os.environ.get("BUZZ_URL", f"http://{SPARK_IP}:8101").rstrip("/")
@@ -660,6 +705,9 @@ def handle_message(room_id, event):
     if not body:
         return
 
+    if room_id == FLEET_ROOM_ID and MENTION_SUBSTRING not in body.lower():
+        return  # Fleet room: only engage when explicitly addressed (see 1.9.0 above)
+
     stripped_for_help = body.strip().lower().strip(".,!?\"'")
     if stripped_for_help in HELP_PHRASES:
         send_room_message(room_id, HELP_MESSAGE)
@@ -722,6 +770,8 @@ def sync_once(since):
                 continue
             if event.get("sender") == MATRIX_USER_ID:
                 continue  # never react to our own messages
+            if event.get("sender") in KNOWN_FLEET_BOT_SENDERS:
+                continue  # never dispatch another fleet bot's own messages as a user request
             handle_message(room_id, event)
 
     return result.get("next_batch", since)

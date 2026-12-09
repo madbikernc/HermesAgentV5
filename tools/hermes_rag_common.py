@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-# Version: 1.11.0
+# Version: 1.12.0
+#
+# 1.12.0 (2026-12-08) -- direct operator request: embed/rerank backends moved off the Spark to
+# HomeD13 (CPU-only there) to relieve memory pressure blocking GLM-5.3-Flash. RERANK_TIMEOUT
+# raised 15 -> 30s -- real CPU reranking of a live top_k*RERANK_WIDEN candidate pool against
+# actual chunk-length text measured at ~17-18s on HomeD13's 8 cores (vs sub-second on the
+# Spark's GPU); the old 15s ceiling fired first on every real query, so search() was silently
+# falling back to unreranked KNN order on 100% of calls, not occasionally -- a real correctness
+# bug this move exposed, not a tuning knob left alone. 30s has headroom over the measured
+# ~18s; still fires if the HomeD13 backend is ever truly down, same fail-open contract as
+# before. See infra/hermes-rag/README.md's own 2026-12-08 entry for the full move (model
+# placement, HERMES_RAG_EMBED_URL/HERMES_RAG_RERANK_URL now pointing at 10.129.1.16).
 #
 # 1.11.0 (2026-12-04) — direct operator request: hermes-rag-discovery-acquire.py's Tavily
 # resolution gained a real monthly credit budget (the operator's actual Tavily plan is
@@ -151,7 +162,7 @@ EMBED_URL = os.environ.get("HERMES_RAG_EMBED_URL", "http://127.0.0.1:8092/v1/emb
 EMBED_DIMS = 4096
 EMBED_TIMEOUT = 30
 RERANK_URL = os.environ.get("HERMES_RAG_RERANK_URL", "http://127.0.0.1:8093/rerank")
-RERANK_TIMEOUT = 15
+RERANK_TIMEOUT = 30
 RERANK_WIDEN = 4  # candidate pool fetched before reranking = top_k * RERANK_WIDEN
 
 SCHEMA = """
