@@ -1,0 +1,16 @@
+[Unit]
+Description=vLLM - Qwen3-8B-AWQ (HermesAgentV6 dispatcher backend, loopback only)
+After=network.target
+
+[Service]
+Type=simple
+User=pmoney
+Group=pmoney
+WorkingDirectory=/opt/hermes-dispatch
+ExecStart=/opt/hermes-dispatch/venv/bin/vllm serve Qwen/Qwen3-8B-AWQ --host 127.0.0.1 --port 8001 --max-model-len 8192 --gpu-memory-utilization 0.85 --served-model-name Qwen3-8B --enable-auto-tool-choice --tool-call-parser hermes
+Restart=always
+RestartSec=5
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

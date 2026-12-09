@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+# Version: 1.0.0
+#
+# 1.0.0 (2026-12-08) -- first check-in. This file has run live on homed13 since V6's dispatcher
+# stood up (Migration_Plan.md Wave 1/2) with no git-tracked source anywhere in V5 or V6 -- a real
+# gap flagged repeatedly (1.16.0, 1.19.0) and finally closed here, direct operator request. The
+# content below is NOT freshly written at 1.0.0 -- it already carries several live fixes made
+# before this file was ever tracked, each already documented narratively in
+# HermesAgentV6/Migration_Plan.md rather than in a changelog that didn't exist yet:
+#   - the streaming/SSE fix (always forces stream:false to the backend, repackages a complete
+#     response as one chat.completion.chunk + [DONE] for a caller that asked for stream:true) --
+#     Migration_Plan.md 1.16.0.
+#   - temporary-then-kept diagnostic request/response-body logging on any non-5xx backend error,
+#     to /opt/hermes-dispatch/400-debug.log (neither this service's nor vLLM's own journal logs
+#     response bodies) -- Migration_Plan.md 1.19.0.
+# Going forward, real changes to this file get a version bump and a changelog entry here, per the
+# standing project convention -- the gap was never having a baseline to bump from, not an
+# exemption from the rule.
+"""HermesAgentV6 dispatcher - homed13.
+
+Binds 0.0.0.0:8080 (LAN-reachable; restricted to PMWin11/HomeNUC by a ufw rule, not by this
+process). OpenAI-compatible surface for the two existing external callers that were already
+hitting hermes-router.py directly on the Spark side in V5 (IMPLEMENTATION_PLAN.md §7a).
+
+Routing (§8 item 10): the eight live V5 role names are accepted as aliases rather than requiring
+a coordinated client-side change at cutover. Seven alias onto the shared GLM-5.3-Flash backend
+(whichever of Option A/B is actually live - today, Option B/TensorFold TP2 on dgx-spark);
+`dispatch` is answered directly by this host's own local Qwen3-8B, never proxied. Anything else
+gets the same fail-closed 400 hermes-router.py already used.
+
+`log-analyst` added here (Migration_Plan.md Wave 4) rather than patched in hermes-logs.py's own
+fallback logic, because its one caller already has a working 502/503 fallback-to-`super` path
+that a bare 400 for an unrecognized role would bypass -- the real gap was this table never having
+heard of the role, not a bug in the caller.
+
+Standing health monitor (§8 item 9, Option B path): polls dgx-spark's rank-0 HTTP /health every
+60s. Rank 1 (dgx-spark2) exposes no HTTP server of its own - confirmed live, contrary to this
+plan's own text assuming otherwise - so its liveness is checked the same way stop.sh/safestart.sh
+already do: `docker inspect` over SSH. Escalates via hermes_alert_common after 2 consecutive
+failures on the same target. A client-triggered proxy failure feeds the same counter, since real
+traffic can surface a wedge before the next poll tick. No auto-remediation - alert only; a human
+runs docs/safestart.sh, same posture this fleet already settled on.
+"""
+import asyncio
+import json
+import subprocess
+import sys
+import time
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+import uvicorn
+
+sys.path.insert(0, "/home/pmoney/HermesAgentV5/tools")
+from hermes_alert_common import matrix_notice, send_email  # noqa: E402
+
+GLM_HEALTH_URL = "http://10.129.1.15:8020/health"
+GLM_CHAT_URL = "http://10.129.1.15:8020/v1/chat/completions"
+RANK1_HOST = "dgx-spark2"
+RANK1_CONTAINER = "glm53-spark"
+LOCAL_CHAT_URL = "http://127.0.0.1:8001/v1/chat/completions"
+LOCAL_HEALTH_URL = "http://127.0.0.1:8001/health"
+
+GLM_ALIASES = {"super", "coder", "coder2", "muse", "omni", "reflector", "log-analyst"}
+ALL_ROLES = GLM_ALIASES | {"dispatch"}
+
+MONITOR_INTERVAL_S = 60
+SMOKE_INTERVAL_S = 15 * 60
+FAILURE_THRESHOLD = 2
+
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    asyncio.create_task(_monitor_loop())
+    yield
+
+
+app = FastAPI(lifespan=_lifespan)
+client = httpx.AsyncClient(timeout=30.0)
+
+_state = {
+    "rank0_fail": 0, "rank0_escalated": False,
+    "rank1_fail": 0, "rank1_escalated": False,
+}
+_lock = asyncio.Lock()
+
+
+async def _record_failure(target: str, detail: str):
+    async with _lock:
+        key = f"{target}_fail"
+        esc_key = f"{target}_escalated"
+        _state[key] += 1
+        if _state[key] >= FAILURE_THRESHOLD and not _state[esc_key]:
+            _state[esc_key] = True
+            msg = (f"[CRITICAL] HermesAgentV6 dispatcher: {target} unhealthy "
+                   f"({_state[key]} consecutive failures) - {detail}")
+            matrix_notice(msg)
+            send_email(f"HermesAgentV6: {target} unhealthy", msg, priority="critical")
+
+
+async def _record_success(target: str):
+    async with _lock:
+        _state[f"{target}_fail"] = 0
+        _state[f"{target}_escalated"] = False
+
+
+async def _check_rank0():
+    try:
+        r = await client.get(GLM_HEALTH_URL, timeout=8.0)
+        r.raise_for_status()
+        await _record_success("rank0")
+    except Exception as e:
+        await _record_failure("rank0", f"GET {GLM_HEALTH_URL} failed: {e!r}")
+
+
+async def _check_rank1():
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", RANK1_HOST,
+            f"docker inspect {RANK1_CONTAINER} --format '{{{{.State.Status}}}}'",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+        status = out.decode().strip()
+        if proc.returncode != 0 or status != "running":
+            raise RuntimeError(f"rc={proc.returncode} status={status!r} err={err.decode()[:200]!r}")
+        await _record_success("rank1")
+    except Exception as e:
+        await _record_failure("rank1", f"docker inspect over ssh to {RANK1_HOST} failed: {e!r}")
+
+
+async def _smoke_test():
+    try:
+        r = await client.post(GLM_CHAT_URL, json={
+            "model": "GLM-5.3-Flash",
+            "messages": [{"role": "user", "content": "Reply with exactly: pong"}],
+            "max_tokens": 10,
+        }, timeout=30.0)
+        r.raise_for_status()
+        content = r.json()["choices"][0]["message"]["content"]
+        if "pong" not in content.lower():
+            raise RuntimeError(f"unexpected completion content: {content!r}")
+    except Exception as e:
+        matrix_notice(f"[CRITICAL] HermesAgentV6 dispatcher: end-to-end smoke test failed - {e!r}")
+        send_email("HermesAgentV6: smoke test failed",
+                   f"Periodic /v1/chat/completions smoke test through the dispatcher's own "
+                   f"forwarding path failed: {e!r}", priority="critical")
+
+
+async def _monitor_loop():
+    last_smoke = 0.0
+    while True:
+        await asyncio.gather(_check_rank0(), _check_rank1())
+        now = time.monotonic()
+        if now - last_smoke >= SMOKE_INTERVAL_S:
+            await _smoke_test()
+            last_smoke = now
+        await asyncio.sleep(MONITOR_INTERVAL_S)
+
+
+@app.get("/health")
+async def health():
+    try:
+        r = await client.get(LOCAL_HEALTH_URL, timeout=5.0)
+        local_ok = r.status_code == 200
+    except Exception:
+        local_ok = False
+    return {"status": "ok" if local_ok else "degraded", "local_dispatch_backend": local_ok}
+
+
+@app.get("/v1/models")
+async def list_models():
+    data = []
+    for role in sorted(ALL_ROLES):
+        if role == "dispatch":
+            desc = "Answered locally on homed13 (Qwen3-8B, vLLM) - never proxied to Spark."
+        else:
+            desc = ("Legacy V5 role name, now an alias onto the shared GLM-5.3-Flash backend "
+                    "(TensorFold TP2, dgx-spark/dgx-spark2) - distinct V5 backends per role no "
+                    "longer exist in V6.")
+        data.append({"id": role, "object": "model", "owned_by": "hermes", "description": desc})
+    return {"object": "list", "data": data}
+
+
+def _as_single_sse_chunk(completion: dict):
+    """Repackage one complete chat.completion as a one-shot SSE stream.
+
+    This dispatcher always calls the backend with stream=False (see chat_completions) and never
+    relays incremental deltas, so a streaming caller gets the whole answer as a single well-formed
+    chunk instead of the token-by-token UI experience - still a valid OpenAI streaming response,
+    just not an incremental one.
+    """
+    choice = completion["choices"][0]
+    base = {
+        "id": completion.get("id", ""),
+        "object": "chat.completion.chunk",
+        "created": completion.get("created", int(time.time())),
+        "model": completion.get("model", ""),
+    }
+    delta_chunk = {**base, "choices": [{
+        "index": choice.get("index", 0),
+        "delta": {"role": "assistant", "content": choice.get("message", {}).get("content", "")},
+        "finish_reason": None,
+    }]}
+    yield f"data: {json.dumps(delta_chunk)}\n\n"
+    final_chunk = {**base, "choices": [{
+        "index": choice.get("index", 0),
+        "delta": {},
+        "finish_reason": choice.get("finish_reason", "stop"),
+    }]}
+    yield f"data: {json.dumps(final_chunk)}\n\n"
+    yield "data: [DONE]\n\n"
+
+
+@app.post("/v1/chat/completions")
+async def chat_completions(request: Request):
+    body = await request.json()
+    role = body.get("model")
+    want_stream = bool(body.get("stream"))
+
+    if role not in ALL_ROLES:
+        return JSONResponse(status_code=400, content={
+            "error": f"unknown model/role {role!r} - expected one of {sorted(ALL_ROLES)}"
+        })
+
+    # Backend is always called non-streaming: this dispatcher has no incremental SSE relay, and
+    # forwarding the caller's own stream=true verbatim used to make the backend return an SSE body
+    # that r.json() then choked on (surfaced as a false "backend unreachable" - and, for GLM-aliased
+    # roles, falsely fed the rank0 failure counter below).
+    if role == "dispatch":
+        target_url = LOCAL_CHAT_URL
+        forward_body = {**body, "model": "Qwen3-8B", "stream": False}
+        forward_body.setdefault("chat_template_kwargs", {"enable_thinking": False})
+        fail_target = None
+    else:
+        target_url = GLM_CHAT_URL
+        forward_body = {**body, "model": "GLM-5.3-Flash", "stream": False}
+        fail_target = "rank0"
+
+    attempts = 2 if fail_target else 1
+    last_exc = None
+    for attempt in range(attempts):
+        try:
+            r = await client.post(target_url, json=forward_body,
+                                   timeout=8.0 if attempt == 0 and attempts > 1 else 120.0)
+            r.raise_for_status()
+            if fail_target:
+                await _record_success(fail_target)
+            data = r.json()
+            if want_stream:
+                return StreamingResponse(_as_single_sse_chunk(data), media_type="text/event-stream")
+            return JSONResponse(status_code=r.status_code, content=data)
+        except Exception as e:
+            last_exc = e
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500:
+                try:
+                    with open("/opt/hermes-dispatch/400-debug.log", "a") as f:
+                        f.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} role={role} status={e.response.status_code} ---\n")
+                        f.write("REQUEST: " + json.dumps(forward_body)[:4000] + "\n")
+                        f.write("RESPONSE: " + e.response.text[:4000] + "\n")
+                except Exception:
+                    pass
+            if fail_target:
+                await _record_failure(fail_target, f"proxied request failed: {e!r}")
+
+    return JSONResponse(status_code=502, content={
+        "error": f"backend for role {role!r} unreachable: {last_exc!r}"
+    })
+
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="0.0.0.0", port=8080)
