@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 1.6.1
+#
+# 1.6.1 (2026-12-11) — fixed a self-deadlock in set_category_correction(): it opened its own
+# write connection unconditionally, but its one real caller (hermes-fleetops-ui.py's
+# /budget/review_bulk approve_selected loop) calls it from inside an already-open, uncommitted
+# write transaction on a separate connection. The second connection's write blocked waiting for
+# the first connection's lock, held by the same thread now blocked inside the call -- a guaranteed
+# "database is locked" after the full busy_timeout, every single bulk approval with at least one
+# row, not an intermittent contention issue. Now takes the caller's connection like every sibling
+# write helper here (apply_category(), apply_correction_retroactively()) instead of opening its
+# own; the caller's existing conn.commit() at the end of its loop covers it.
 #
 # 1.6.0 (2026-12-10) — direct operator request ("Dedicated section, and the correction cache."),
 # after being asked to choose between a dedicated AI Review section vs. folding review into the
@@ -620,27 +630,24 @@ def classify_category(conn, payee_raw, category_rules):
     return categorize_transaction(payee_raw, category_rules)
 
 
-def set_category_correction(payee_raw, category):
+def set_category_correction(con, payee_raw, category):
     """Upserts a human-confirmed payee->category correction (AI Review's approve/override action)
-    into the cache find_category_correction() reads -- the one function that holds a non-read-only
-    connection for this table, mirroring set_budget_classification()'s role for the bucket/field
-    layer. A blank/unparseable payee is a no-op, not an error: there is nothing useful to key a
-    correction on."""
+    into the cache find_category_correction() reads, on the caller's own connection -- the same
+    shape apply_category()/apply_correction_retroactively() already use, not a second connection
+    of its own: its one real caller holds an outer write transaction open across a bulk loop, and
+    a second connection trying to write while that transaction sits uncommitted self-deadlocks on
+    the same thread. A blank/unparseable payee is a no-op, not an error: there is nothing useful
+    to key a correction on."""
     payee_norm = normalize_payee(payee_raw)
     if not payee_norm:
         return
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    con = connect(readonly=False)
-    try:
-        con.execute("""
-            INSERT INTO category_corrections (payee_norm, category, corrected_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT (payee_norm) DO UPDATE SET
-                category=excluded.category, corrected_at=excluded.corrected_at
-        """, (payee_norm, category, now))
-        con.commit()
-    finally:
-        con.close()
+    con.execute("""
+        INSERT INTO category_corrections (payee_norm, category, corrected_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT (payee_norm) DO UPDATE SET
+            category=excluded.category, corrected_at=excluded.corrected_at
+    """, (payee_norm, category, now))
 
 
 def apply_category(con, source, txn_id, payee, category, budget_rules):

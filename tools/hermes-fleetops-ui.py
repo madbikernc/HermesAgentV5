@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 4.3.0
+# Version: 4.3.1
+#
+# 4.3.1 (2026-12-11) — fixed /budget/review_bulk's approve_selected action: it self-deadlocked
+# on the very first row with a category, every time, with "database is locked" after a 30s hang
+# (reported live as "fleetops ui is not working"). Root cause was in
+# finance_common.set_category_correction() opening a second write connection while this loop's
+# own conn sat on an uncommitted transaction -- see hermes_finance_common.py 1.6.1. Fix here is
+# just passing this loop's own conn through, matching the apply_category()/
+# apply_correction_retroactively() calls right next to it.
 #
 # 4.3.0 (2026-12-10) — Direct operator request ("Dedicated section, and the correction cache."),
 # after being asked to choose between folding review into Planning vs. a dedicated section, and a
@@ -3160,7 +3168,7 @@ class Handler(BaseHTTPRequestHandler):
                         conn.execute(
                             "UPDATE category_proposals SET state = 'approved', decided_at = ? "
                             "WHERE source = ? AND txn_id = ?", (now, source, txn_id))
-                        finance_common.set_category_correction(payee, category)
+                        finance_common.set_category_correction(conn, payee, category)
                         retro_fixed += finance_common.apply_correction_retroactively(
                             conn, payee, category, budget_rules, skip={(source, txn_id)})
                         changed += 1

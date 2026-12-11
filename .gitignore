@@ -14,3 +14,7 @@ node_modules/
 
 # Claude Code's own local tool config (per-machine permission settings) -- never committed.
 .claude/
+
+# PiG's own per-project trust/settings dir (created on demand when PiG runs with this repo
+# as cwd) -- per-machine, never committed.
+.pig/

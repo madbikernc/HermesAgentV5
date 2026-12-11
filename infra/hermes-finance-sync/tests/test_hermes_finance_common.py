@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 1.6.1
+#
+# 1.6.1 (2026-12-11) — updated for hermes_finance_common.py 1.6.1: set_category_correction() now
+# takes the caller's connection (fixed a self-deadlock, see that file's own changelog) instead of
+# opening its own, so every call here now opens a connection first and passes it through.
 #
 # 1.6.0 (2026-12-10) — coverage for 1.6.0's new correction cache: set_category_correction()/
 # find_category_correction() (exact match, substring match, longest-match-wins over a shorter
@@ -358,7 +362,10 @@ def main():
     con.close()
 
     print("\n[set_category_correction / find_category_correction: the correction cache]")
-    mod.set_category_correction("Whole Foods Market #456", "Groceries")
+    con = mod.connect(readonly=False)
+    mod.set_category_correction(con, "Whole Foods Market #456", "Groceries")
+    con.commit()
+    con.close()
     con = mod.connect(readonly=True)
     check("an exact normalized payee match is found",
           mod.find_category_correction(con, "whole foods market #456") == "Groceries")
@@ -369,14 +376,20 @@ def main():
     check("a falsy payee finds nothing", mod.find_category_correction(con, "") is None)
     con.close()
 
-    mod.set_category_correction("Amazon", "Shopping")
-    mod.set_category_correction("Amazon Prime Video", "Entertainment")
+    con = mod.connect(readonly=False)
+    mod.set_category_correction(con, "Amazon", "Shopping")
+    mod.set_category_correction(con, "Amazon Prime Video", "Entertainment")
+    con.commit()
+    con.close()
     con = mod.connect(readonly=True)
     check("the longest matching correction wins over a shorter, more generic one",
           mod.find_category_correction(con, "Amazon Prime Video Monthly Charge") == "Entertainment")
     con.close()
 
-    mod.set_category_correction("Whole Foods Market #456", "Dining")  # changed mind
+    con = mod.connect(readonly=False)
+    mod.set_category_correction(con, "Whole Foods Market #456", "Dining")  # changed mind
+    con.commit()
+    con.close()
     con = mod.connect(readonly=True)
     check("re-setting the same payee updates in place, not a second row",
           mod.find_category_correction(con, "whole foods market #456") == "Dining")
@@ -384,8 +397,9 @@ def main():
 
     con = mod.connect(readonly=False)
     before_count = con.execute("SELECT COUNT(*) FROM category_corrections").fetchone()[0]
+    mod.set_category_correction(con, "   ", "Groceries")
+    con.commit()
     con.close()
-    mod.set_category_correction("   ", "Groceries")
     con = mod.connect(readonly=True)
     after_count = con.execute("SELECT COUNT(*) FROM category_corrections").fetchone()[0]
     con.close()
@@ -394,7 +408,10 @@ def main():
 
     print("\n[classify_category: the correction cache wins over the static rule chain]")
     crules = [("Shopping", "keyword", "whole foods")]
-    mod.set_category_correction("Whole Foods Market #789", "Groceries")
+    con = mod.connect(readonly=False)
+    mod.set_category_correction(con, "Whole Foods Market #789", "Groceries")
+    con.commit()
+    con.close()
     con = mod.connect(readonly=True)
     check("a corrected payee returns the correction, not the static rule's verdict",
           mod.classify_category(con, "whole foods market #789", crules) == "Groceries")
