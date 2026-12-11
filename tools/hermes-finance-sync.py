@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-11) — direct operator request: upsert_transaction() now also auto-applies any
+# label correction (hermes_finance_common.py 1.7.0's find_label_correction()/add_labels()) a
+# freshly-synced transaction's payee was already taught, the same ingest-time pre-screening
+# precedence classify_category() already gives category corrections. A genuinely new row only,
+# same guard the budget_classifications insert right above it already uses.
 #
 # 1.3.0 (2026-12-10) — direct operator request, the correction-cache half of "Dedicated section,
 # and the correction cache.": apply_category() moved out of this file into
@@ -291,6 +297,14 @@ def upsert_transaction(con, source, category_rules, budget_rules, txn_id, accoun
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (source, txn_id) DO NOTHING
     """, (source, txn_id, bucket, field, classified_by, reviewed, now, now if reviewed else None))
+    # A freshly-synced transaction from a payee already taught one or more labels (AI Review or
+    # Planning, either page) gets them right away, the same pre-screening precedence
+    # classify_category() already gives category corrections. add_labels(), not set_labels(): this
+    # is an automatic application, not a human stating the row's complete label set, and it must
+    # never re-teach the correction it's only reading.
+    label_hits = fc.find_label_correction(con, payee)
+    if label_hits:
+        fc.add_labels(con, source, txn_id, label_hits, "correction")
 
 
 def delete_transaction(con, source, txn_id):

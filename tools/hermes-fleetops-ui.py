@@ -1,5 +1,46 @@
 #!/usr/bin/env python3
-# Version: 4.3.1
+# Version: 4.4.0
+#
+# 4.4.0 (2026-12-11) — direct operator request: free-text metadata labels on transactions ("Dad
+# Expenses", "Gavin Expenses", "Discretionary", or anything else typed), settable on any
+# transaction-review page, feeding the same pre-screening/correction-cache pipeline category
+# corrections already use, plus a whole-database re-scan button. Design settled via three direct
+# answers to clarifying questions: labels are multi-valued (a transaction can carry several at
+# once), the vocabulary is open free-text with autocomplete (not a fixed list), and the re-scan
+# sweeps EVERY transaction in the database and CAN overwrite a row already reviewed differently --
+# not just the filtered/visible set, not conservative. New schema (hermes_finance_common.py 1.7.0):
+# transaction_labels (multi-row per transaction) and label_corrections (payee-normalized, mirrors
+# category_corrections' exact-then-longest-substring precedence exactly) -- add_labels() (additive,
+# no teaching, used by ingest/retroactive/rescan) vs. set_labels() (full-replace + teaches the
+# correction cache, used by a human editing a row) split the same way apply_category() vs. the
+# review flow's teaching call already do. render_budget() and render_ai_review() both gained a
+# "labels" column (comma-joined input + a shared <datalist> of every known label, for
+# autocomplete) alongside hidden payee_N/orig_label_N fields so a diff against what was submitted
+# can tell a real edit from an unchanged row. /budget/classify_bulk's and /budget/review_bulk's
+# POST handlers both diff label_N against orig_label_N per row and call set_labels()+
+# apply_labels_retroactively() when it changed -- independently of that row's own select_N
+# checkbox or save/approve/reject action, since a label edit is its own kind of change, not tied
+# to either. classify_bulk (no outer open connection) writes labels through a short-lived
+# connection of its own; review_bulk (already holds one open conn across its whole loop) reuses
+# that SAME conn for its label writes -- deliberately, this file's OWN self-deadlock fix one
+# version ago (4.3.1) is exactly the bug a second connection here would reintroduce. New write
+# route, /budget/rescan (this file's fourth): no row data at all, just CSRF+return_to -- calls the
+# new finance_common.rescan_corrections(), which walks every transactions row once, applies
+# find_category_correction()/find_label_correction(), and (only for a row actually touched)
+# writes budget_classifications as classified_by='rescan', reviewed=1 -- an explicit overwrite of
+# reviewed=1 rows already reviewed differently, per the operator's own answer. New "Re-scan all
+# transactions" button on the Planning and AI Review tabs (not Report, which is read-only and
+# never claimed to be a review surface) with its own new data-confirm-always PAGE_SCRIPT branch
+# rather than the existing data-confirm handler, which is wired to the bulk-select checkbox count
+# and would silently no-op a button with no select_N checkboxes on its page at all -- and not an
+# inline onclick attribute either, which this page's nonced-script-only CSP (no inline-script
+# grant at all) would have silently dropped, exactly the class of bug check_csp() exists to catch.
+# tools/hermes-finance-sync.py
+# (1.4.0) picks up label corrections at ingest time too, right next to its existing category-
+# correction hook in upsert_transaction(). MAX_DECIDE_BODY raised 1 MiB -> 2 MiB for the 3 new
+# per-row fields (label_N/orig_label_N/payee_N) a full 500-row page now carries. Benchmark-
+# evaluation call: not needed -- UI/schema/correction-cache work over existing finance data, no
+# hermes-router.py/dispatcher chat-completions role touched.
 #
 # 4.3.1 (2026-12-11) — fixed /budget/review_bulk's approve_selected action: it self-deadlocked
 # on the very first row with a category, every time, with "database is locked" after a 30s hang
@@ -759,7 +800,11 @@ MAX_TAG_PROPOSAL_ROWS = 400
 # guessed, and comfortably clears the 256 KiB the old backlog bulk-select page needed. See
 # do_POST's own comment for why it must never be raised without also keeping the "reject without
 # reading, then close the connection" discipline this cap enforces.
-MAX_DECIDE_BODY = 1 << 20  # 1 MiB
+# Raised again 1.7.0 (1 MiB -> 2 MiB): freeform labels added 3 more indexed fields per row
+# (payee_N, label_N, orig_label_N) to both bulk forms, and a comma-separated multi-label value is
+# naturally longer than a single bucket/field string -- the same 500-row worst case now carries
+# ~12 fields each instead of 9.
+MAX_DECIDE_BODY = 2 << 20  # 2 MiB
 # A chart stays responsive even once `prices` holds many years of daily history -- even-stride
 # decimation above this many points, always keeping the first/last point so the window's real
 # endpoints never shift. Today's longest series (~1255 points for a 5-year window) never hits it.
@@ -903,6 +948,10 @@ document.addEventListener('click', function (e) {
     var n = selected();
     if (!n) { e.preventDefault(); return; }
     if (!window.confirm(act.dataset.confirm.replace('{n}', n))) { e.preventDefault(); }
+  }
+  var always = e.target.closest('button[data-confirm-always]');
+  if (always) {
+    if (!window.confirm(always.dataset.confirmAlways)) { e.preventDefault(); }
   }
 });
 document.addEventListener('change', function (e) {
@@ -2509,11 +2558,13 @@ def render_budget(query):
             LIMIT ?
         """
         rows = conn.execute(sql, params + [MAX_BUDGET_ROWS + 1]).fetchall()
+        truncated = len(rows) > MAX_BUDGET_ROWS
+        rows = rows[:MAX_BUDGET_ROWS]
+        known_lbls = finance_common.known_labels(conn)
+        labels_by_txn = finance_common.get_labels_for_transactions(
+            conn, [(source, txn_id) for source, txn_id, *_ in rows])
     finally:
         conn.close()
-
-    truncated = len(rows) > MAX_BUDGET_ROWS
-    rows = rows[:MAX_BUDGET_ROWS]
 
     bucket_opts = ['<option value="">(any)</option>',
                    '<option value="__unclassified__"'
@@ -2547,7 +2598,11 @@ def render_budget(query):
             f'in one action -- editing bucket/field always marks that row reviewed, same as '
             f'before. A reviewed row is reused to classify future transactions from the same (or '
             f'a similar) payee automatically — treat it like a standing correction, not a '
-            f'one-off.')
+            f'one-off. The labels column is independent of bucket/field/reviewed: a '
+            f'comma-separated list of any freeform tags (e.g. "Dad Expenses, Discretionary") — '
+            f'"save changes" writes a changed label list on its own, even on a row whose bucket/'
+            f'field/reviewed stayed the same, and teaches the same payee\'s future transactions '
+            f'to pick it up automatically too.')
 
     # Strip any "saved" param the CURRENT page's own URL already carries (from a previous save's
     # redirect) before embedding it as this form's own return_to -- found live, real production
@@ -2568,12 +2623,15 @@ def render_budget(query):
             status = '<span class="pill">unreviewed</span>'
         field_list_attr = f' list="budget-fields-{budget_slug(bucket)}"' if bucket else ""
         select_cell = f'<input type="checkbox" name="select_{i}" value="1">'
+        row_labels = ", ".join(labels_by_txn.get((source, txn_id), []))
         classify_cell = (
             f'<input type="hidden" name="source_{i}" value="{esc(source)}">'
             f'<input type="hidden" name="txn_id_{i}" value="{esc(txn_id)}">'
+            f'<input type="hidden" name="payee_{i}" value="{esc(payee)}">'
             f'<input type="hidden" name="orig_bucket_{i}" value="{esc(bucket or "")}">'
             f'<input type="hidden" name="orig_field_{i}" value="{esc(field or "")}">'
             f'<input type="hidden" name="orig_reviewed_{i}" value="{1 if reviewed else 0}">'
+            f'<input type="hidden" name="orig_label_{i}" value="{esc(row_labels)}">'
             f'<input type="text" name="bucket_{i}" list="budget-buckets" '
             f'value="{esc(bucket or "")}" placeholder="(unclassified)" size="20"> '
             f'<input type="text" name="field_{i}"{field_list_attr} '
@@ -2581,9 +2639,11 @@ def render_budget(query):
             f'<label><input type="checkbox" name="reviewed_{i}" value="1"'
             f'{" checked" if reviewed else ""}> reviewed</label>'
         )
+        label_cell = (f'<input type="text" name="label_{i}" list="known-labels" '
+                      f'value="{esc(row_labels)}" placeholder="(none)" size="24">')
         body_rows.append([select_cell, esc(date), esc(display_name or account_id), esc(payee),
                            f'<span class="num">{amount}</span>', esc(category or ""), status,
-                           classify_cell])
+                           classify_cell, label_cell])
 
     # One <datalist> for the bucket column (every known bucket, static ∪ operator-added), plus one
     # PER BUCKET for the field column -- direct operator request: the field column only ever
@@ -2597,6 +2657,12 @@ def render_budget(query):
         datalists.append(
             f'<datalist id="budget-fields-{budget_slug(bucket_name)}">'
             + "".join(f'<option value="{esc(f)}">' for f in field_names) + '</datalist>')
+    # Labels are freeform and multi-valued (direct operator choice) -- one comma-separated text
+    # input per row, same "plain text + datalist" idiom as bucket/field above rather than a new
+    # multi-select widget, with the full known vocabulary (DEFAULT_LABELS ∪ every label ever used)
+    # suggested regardless of which row/bucket it's on.
+    datalists.append('<datalist id="known-labels">'
+                      + "".join(f'<option value="{esc(l)}">' for l in known_lbls) + '</datalist>')
     datalists = "".join(datalists)
 
     bulk_bar = (
@@ -2611,8 +2677,8 @@ def render_budget(query):
         'Mark selected reviewed</button>'
         '</p>'
     )
-    table_html = table(["", "date", "account", "payee", "amount", "category", "status", "classify"],
-                        body_rows, numeric={4})
+    table_html = table(["", "date", "account", "payee", "amount", "category", "status", "classify",
+                        "labels"], body_rows, numeric={4})
 
     bulk_form = (
         f'<form method="post" action="/budget/classify_bulk" class="budget-form">'
@@ -2663,17 +2729,22 @@ def render_ai_review(query):
             ORDER BY p.decided_at DESC, p.proposed_at DESC
             LIMIT 50
         """).fetchall()
+        truncated = len(rows) > MAX_PROPOSAL_ROWS
+        rows = rows[:MAX_PROPOSAL_ROWS]
+        known_lbls = finance_common.known_labels(conn)
+        labels_by_txn = finance_common.get_labels_for_transactions(
+            conn, [(source, txn_id) for source, txn_id, *_ in rows])
     finally:
         conn.close()
-
-    truncated = len(rows) > MAX_PROPOSAL_ROWS
-    rows = rows[:MAX_PROPOSAL_ROWS]
 
     note = (f'{len(rows)}{"+" if truncated else ""} of up to {MAX_PROPOSAL_ROWS} pending '
             'proposals shown, newest first. Edit the category before approving to override the '
             'candidate — either way, approving teaches the correction cache, so the same payee is '
             'never queued again and every other never-reviewed transaction from it is fixed too. '
-            'Rejecting leaves the transaction unclassified, for Planning to pick up by hand.')
+            'Rejecting leaves the transaction unclassified, for Planning to pick up by hand. The '
+            'labels column saves independently of approve/reject -- a comma-separated freeform '
+            'list (e.g. "Dad Expenses, Discretionary") that teaches the same payee\'s other '
+            'transactions to pick it up too, whether this row is approved, rejected, or neither.')
 
     # Same "saved"/"retro" stacking fix 4.2.1 gave render_budget's own return_to -- both query
     # params this page's redirect can add must be stripped before being re-embedded, or each
@@ -2683,6 +2754,9 @@ def render_ai_review(query):
 
     category_list = ('<datalist id="review-categories">'
                       + "".join(f'<option value="{esc(c)}">' for c in known_categories)
+                      + '</datalist>'
+                      + '<datalist id="known-labels">'
+                      + "".join(f'<option value="{esc(l)}">' for l in known_lbls)
                       + '</datalist>')
 
     body_rows = []
@@ -2690,14 +2764,19 @@ def render_ai_review(query):
             rationale) in enumerate(rows):
         amount = f"{amount_cents / 100:,.2f}"
         select_cell = f'<input type="checkbox" name="select_{i}" value="1">'
+        row_labels = ", ".join(labels_by_txn.get((source, txn_id), []))
         review_cell = (
             f'<input type="hidden" name="source_{i}" value="{esc(source)}">'
             f'<input type="hidden" name="txn_id_{i}" value="{esc(txn_id)}">'
+            f'<input type="hidden" name="payee_{i}" value="{esc(payee)}">'
+            f'<input type="hidden" name="orig_label_{i}" value="{esc(row_labels)}">'
             f'<input type="text" name="category_{i}" list="review-categories" '
             f'value="{esc(candidate or "")}" size="24">'
         )
+        label_cell = (f'<input type="text" name="label_{i}" list="known-labels" '
+                      f'value="{esc(row_labels)}" placeholder="(none)" size="24">')
         body_rows.append([select_cell, esc(date), esc(payee), f'<span class="num">{amount}</span>',
-                           esc(confidence or ""), esc(rationale or ""), review_cell])
+                           esc(confidence or ""), esc(rationale or ""), review_cell, label_cell])
 
     bulk_bar = (
         '<p class="note">'
@@ -2712,8 +2791,8 @@ def render_ai_review(query):
         'Reject selected</button>'
         '</p>'
     )
-    table_html = table(["", "date", "payee", "amount", "confidence", "rationale", "category"],
-                        body_rows, numeric={3})
+    table_html = table(["", "date", "payee", "amount", "confidence", "rationale", "category",
+                        "labels"], body_rows, numeric={3})
     bulk_form = (
         f'<form method="post" action="/budget/review_bulk">'
         f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
@@ -2888,6 +2967,21 @@ def page_budget(query=None):
             banner += (f' Also retroactively fixed {retro_n} other never-reviewed transaction(s) '
                        'from the same payee.')
         banner += '</p>'
+    rescanned_raw = (query.get("rescanned") or [""])[0]
+    try:
+        rescanned_n = int(rescanned_raw)
+        relabeled_n = int((query.get("relabeled") or ["0"])[0])
+    except ValueError:
+        rescanned_n = None
+        relabeled_n = 0
+    if rescanned_n is not None:
+        if rescanned_n == 0 and relabeled_n == 0:
+            banner += '<p class="note">Re-scan: no transactions needed a category or label update.</p>'
+        else:
+            banner += (f'<p class="note">Re-scan: updated the category on {rescanned_n} '
+                       f'transaction(s) and the labels on {relabeled_n} transaction(s), against '
+                       'every known correction -- across the whole database, not just what was '
+                       'on screen.</p>')
     mode = (query.get("mode") or [""])[0]
     if mode not in ("report", "ai_review"):
         mode = "planning"
@@ -2911,13 +3005,32 @@ def page_budget(query=None):
                  '(§2/§2b) remain not started. A CSV-only path '
                  '(<span class="mono">tools/hermes-budget-import.py</span>) still works too, for '
                  'anything outside the live sync\'s coverage.</p>')
+    return_to_value = "/budget" + (f"?mode={mode}" if mode != "planning" else "")
+    rescan_form = (
+        '<form method="post" action="/budget/rescan" class="budget-form">'
+        f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+        f'<input type="hidden" name="return_to" value="{esc(return_to_value)}">'
+        '<p class="note">'
+        # Not data-confirm: that delegated handler is wired to the bulk-select checkbox count
+        # (see 2.26.0's note above) and would silently no-op a selection-less button like this
+        # one. Not an inline onclick either -- this page's script tag is the only one with a CSP
+        # nonce, with no grant for an inline handler attribute, so the browser would silently
+        # drop it, exactly the bug check_csp() exists to catch (see its own note). A new
+        # unconditional data-confirm-always branch in that one nonced <script> block instead.
+        '<button type="submit" data-confirm-always="Re-scan EVERY transaction in the database '
+        'against the current category and label corrections? This can overwrite a category or '
+        'label on a row already marked reviewed.">Re-scan all transactions</button> '
+        'applies every known category/label correction to every transaction in the database, '
+        'flagging each one touched as reviewed -- including ones already reviewed differently.'
+        '</p></form>'
+    )
     if mode == "report":
         body = banner + tabs + sync_note + section(
             "Budget — Report",
             "A worksheet-shaped view of one month at a time, not a sortable list — see "
             "Planning to fix a category.", lambda: render_budget_report(query))
     elif mode == "ai_review":
-        body = banner + tabs + sync_note + section(
+        body = banner + tabs + sync_note + rescan_form + section(
             "Budget — AI Review",
             "S47d's LLM categorization fallback (tools/hermes-finance-sync.py) queues anything "
             "it isn't confident enough to auto-apply here. Approve (with or without editing the "
@@ -2925,7 +3038,7 @@ def page_budget(query=None):
             "so the same payee is never queued again.",
             lambda: render_ai_review(query))
     else:
-        body = banner + tabs + sync_note + section(
+        body = banner + tabs + sync_note + rescan_form + section(
             "Budget — Planning",
             "Fidelity's Budget Worksheet taxonomy applied to every synced transaction "
             "(tools/hermes-budget-import.py), built on top of this page's own granular "
@@ -3018,23 +3131,27 @@ class Handler(BaseHTTPRequestHandler):
                                            f'{esc(type(exc).__name__)}: {esc(exc)}</div>'))
 
     def do_POST(self):
-        """This service's only three write routes.
+        """This service's only four write routes.
 
         A GET never changes state — every write arrives here as a form POST, so a link, a
         prefetch or a crawler cannot add a monitored ticker or bulk-save budget rows.
-        Body-length cap and CSRF check are shared by all three routes below; only the field names
+        Body-length cap and CSRF check are shared by all four routes below; only the field names
         and the action taken differ. /budget/classify_bulk (direct operator request, 4.2.0)
         replaced the original one-form-per-row /budget/classify: the whole visible page of rows
         now posts as one indexed form (source_N/txn_id_N/bucket_N/field_N/reviewed_N/select_N,
         0 <= N < row_count), so a bulk "mark selected reviewed" and a multi-row "save changes" are
         both a single POST rather than N of them. /budget/review_bulk (1.6.0, same "Dedicated
         section, and the correction cache." request) follows the identical indexed-row shape for
-        AI Review's approve_selected/reject_selected actions."""
+        AI Review's approve_selected/reject_selected actions. /budget/rescan (4.4.0, the same
+        operator request that added labels) carries no row data at all -- it sweeps every
+        transaction in the database through the correction caches, so its only fields are the
+        CSRF token and return_to."""
         parsed = urllib.parse.urlparse(self.path)
         if not self._authed():
             return
         path = parsed.path.rstrip("/")
-        if path not in ("/market/monitor/add", "/budget/classify_bulk", "/budget/review_bulk"):
+        if path not in ("/market/monitor/add", "/budget/classify_bulk", "/budget/review_bulk",
+                         "/budget/rescan"):
             self._send(404, shell("Not found", '<p class="empty">No such route.</p>'))
             return
         try:
@@ -3107,21 +3224,42 @@ class Handler(BaseHTTPRequestHandler):
                     changed += 1
                     continue
                 # action == "save_changes" (the default/only other real value): only a row whose
-                # bucket/field/reviewed actually differs from what the page was rendered with gets
-                # written -- an untouched row sitting on the same page is left alone, so it never
-                # gets its classified_by silently flipped from "rule"/"reviewed_match" to "manual"
-                # just because it shared a bulk submission with rows that WERE edited.
+                # bucket/field/reviewed OR labels actually differs from what the page was rendered
+                # with gets written -- an untouched row sitting on the same page is left alone, so
+                # it never gets its classified_by silently flipped from "rule"/"reviewed_match" to
+                # "manual" just because it shared a bulk submission with rows that WERE edited.
+                # The two are independent: a label-only edit never touches bucket/field/reviewed,
+                # and vice versa.
                 orig_bucket = (form.get(f"orig_bucket_{i}") or [""])[0].strip() or None
                 orig_field = (form.get(f"orig_field_{i}") or [""])[0].strip() or None
                 orig_reviewed = (form.get(f"orig_reviewed_{i}") or ["0"])[0] == "1"
-                if (bucket, field, reviewed_checked) == (orig_bucket, orig_field, orig_reviewed):
+                fields_changed = ((bucket, field, reviewed_checked)
+                                   != (orig_bucket, orig_field, orig_reviewed))
+                new_labels = {l.strip() for l in
+                              (form.get(f"label_{i}") or [""])[0].split(",") if l.strip()}
+                orig_labels = {l.strip() for l in
+                               (form.get(f"orig_label_{i}") or [""])[0].split(",") if l.strip()}
+                labels_changed = new_labels != orig_labels
+                if not fields_changed and not labels_changed:
                     continue
-                # Same rule the single-row route used: changing bucket/field always implies
-                # reviewed, regardless of the checkbox -- the operator just made a decision.
-                reviewed = (True if (bucket, field) != (orig_bucket, orig_field)
-                            else reviewed_checked)
-                finance_common.set_budget_classification(txn_id, source, bucket, field, reviewed,
-                                                          who=who)
+                if fields_changed:
+                    # Same rule the single-row route used: changing bucket/field always implies
+                    # reviewed, regardless of the checkbox -- the operator just made a decision.
+                    reviewed = (True if (bucket, field) != (orig_bucket, orig_field)
+                                else reviewed_checked)
+                    finance_common.set_budget_classification(txn_id, source, bucket, field,
+                                                              reviewed, who=who)
+                if labels_changed:
+                    payee = (form.get(f"payee_{i}") or [""])[0].strip()
+                    label_conn = finance_common.connect(readonly=False)
+                    try:
+                        finance_common.set_labels(label_conn, source, txn_id, payee, new_labels,
+                                                   who=who)
+                        finance_common.apply_labels_retroactively(
+                            label_conn, payee, new_labels, skip={(source, txn_id)})
+                        label_conn.commit()
+                    finally:
+                        label_conn.close()
                 changed += 1
             log(f"/budget/classify_bulk: action={action!r} {changed} of {row_count} row(s) "
                 f"changed by {who or 'unidentified'}")
@@ -3143,48 +3281,86 @@ class Handler(BaseHTTPRequestHandler):
             now = datetime.datetime.now(datetime.timezone.utc).isoformat()
             changed = 0
             retro_fixed = 0
+            label_retro_fixed = 0
             conn = finance_common.connect(readonly=False)
             try:
                 for i in range(row_count):
-                    if (form.get(f"select_{i}") or [""])[0] != "1":
-                        continue
                     source = (form.get(f"source_{i}") or [""])[0].strip()
                     txn_id = (form.get(f"txn_id_{i}") or [""])[0].strip()
                     if not source or not txn_id:
                         continue  # a malformed/truncated row is skipped, not fatal to the rest
-                    if action == "approve_selected":
-                        category = (form.get(f"category_{i}") or [""])[0].strip()
-                        if not category:
-                            # Cleared entirely: stays queued for next time, never guessed.
-                            continue
-                        payee_row = conn.execute(
-                            "SELECT payee_raw FROM transactions WHERE source = ? AND txn_id = ?",
-                            (source, txn_id)).fetchone()
-                        if payee_row is None:
-                            continue
-                        payee = payee_row[0]
-                        finance_common.apply_category(conn, source, txn_id, payee, category,
-                                                        budget_rules)
-                        conn.execute(
-                            "UPDATE category_proposals SET state = 'approved', decided_at = ? "
-                            "WHERE source = ? AND txn_id = ?", (now, source, txn_id))
-                        finance_common.set_category_correction(conn, payee, category)
-                        retro_fixed += finance_common.apply_correction_retroactively(
-                            conn, payee, category, budget_rules, skip={(source, txn_id)})
-                        changed += 1
-                    elif action == "reject_selected":
-                        conn.execute(
-                            "UPDATE category_proposals SET state = 'rejected', decided_at = ? "
-                            "WHERE source = ? AND txn_id = ?", (now, source, txn_id))
+                    touched = False
+                    # Labels save independently of approve/reject and of this row's own select
+                    # checkbox -- a label can be set on a row being rejected, or on one not
+                    # otherwise touched this submission at all, the same "edit anything, save
+                    # everything that changed" shape classify_bulk's save_changes already gives
+                    # bucket/field.
+                    new_labels = {l.strip() for l in
+                                  (form.get(f"label_{i}") or [""])[0].split(",") if l.strip()}
+                    orig_labels = {l.strip() for l in
+                                   (form.get(f"orig_label_{i}") or [""])[0].split(",") if l.strip()}
+                    if new_labels != orig_labels:
+                        payee = (form.get(f"payee_{i}") or [""])[0].strip()
+                        finance_common.set_labels(conn, source, txn_id, payee, new_labels, who=who)
+                        label_retro_fixed += finance_common.apply_labels_retroactively(
+                            conn, payee, new_labels, skip={(source, txn_id)})
+                        touched = True
+                    if (form.get(f"select_{i}") or [""])[0] == "1":
+                        if action == "approve_selected":
+                            category = (form.get(f"category_{i}") or [""])[0].strip()
+                            if category:
+                                # Cleared entirely: stays queued for next time, never guessed.
+                                payee_row = conn.execute(
+                                    "SELECT payee_raw FROM transactions "
+                                    "WHERE source = ? AND txn_id = ?", (source, txn_id)).fetchone()
+                                if payee_row is not None:
+                                    payee = payee_row[0]
+                                    finance_common.apply_category(conn, source, txn_id, payee,
+                                                                    category, budget_rules)
+                                    conn.execute(
+                                        "UPDATE category_proposals SET state = 'approved', "
+                                        "decided_at = ? WHERE source = ? AND txn_id = ?",
+                                        (now, source, txn_id))
+                                    finance_common.set_category_correction(conn, payee, category)
+                                    retro_fixed += finance_common.apply_correction_retroactively(
+                                        conn, payee, category, budget_rules, skip={(source, txn_id)})
+                                    touched = True
+                        elif action == "reject_selected":
+                            conn.execute(
+                                "UPDATE category_proposals SET state = 'rejected', decided_at = ? "
+                                "WHERE source = ? AND txn_id = ?", (now, source, txn_id))
+                            touched = True
+                    if touched:
                         changed += 1
                 conn.commit()
             finally:
                 conn.close()
             log(f"/budget/review_bulk: action={action!r} {changed} of {row_count} row(s) changed "
-                f"({retro_fixed} retroactively fixed) by {who or 'unidentified'}")
+                f"({retro_fixed} category, {label_retro_fixed} label retroactively fixed) "
+                f"by {who or 'unidentified'}")
             base = return_to[:-1] if return_to.endswith("?") else return_to
             sep = '&' if '?' in base else '?'
             self._redirect(f"{base}{sep}saved={changed}&retro={retro_fixed}")
+            return
+
+        if path == "/budget/rescan":
+            return_to = (form.get("return_to") or [""])[0]
+            if not (return_to == "/budget" or return_to.startswith("/budget?")):
+                return_to = "/budget"
+            who = tailnet_identity(self.headers)
+            budget_rules, _bb_bad = finance_common.load_budget_buckets()
+            conn = finance_common.connect(readonly=False)
+            try:
+                categories_changed, labels_changed = finance_common.rescan_corrections(
+                    conn, budget_rules)
+                conn.commit()
+            finally:
+                conn.close()
+            log(f"/budget/rescan: {categories_changed} categor{'y' if categories_changed == 1 else 'ies'} "
+                f"changed, {labels_changed} label set(s) changed, by {who or 'unidentified'}")
+            base = return_to[:-1] if return_to.endswith("?") else return_to
+            sep = '&' if '?' in base else '?'
+            self._redirect(f"{base}{sep}rescanned={categories_changed}&relabeled={labels_changed}")
             return
 
     def _redirect(self, location):

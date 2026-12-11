@@ -1,5 +1,17 @@
 #!/usr/bin/env python3
-# Version: 1.6.1
+# Version: 1.7.0
+#
+# 1.7.0 (2026-12-11) — coverage for 1.7.0's freeform metadata labels: known_labels() (DEFAULT_LABELS
+# always present), set_labels() (full-replace-plus-teach, reports change/no-change correctly),
+# find_label_correction() (substring precedence, returns every label ever taught for the winning
+# payee, not just the current set), get_labels_for_transactions() (batched, every requested pair
+# present), add_labels() (additive only, never teaches), apply_labels_retroactively() (same
+# never-reviewed/never-proposed scope apply_correction_retroactively() already has), and
+# rescan_corrections() (can overwrite an already-reviewed row, by design; leaves an untouched row
+# exactly alone). rescan_corrections()'s own section repoints mod.FINANCE_DB at a second, fresh
+# temp file first -- it's the one function here that scans every transaction unconditionally, so
+# it needs isolation from every earlier section's accumulated state (same file every prior check
+# in this suite shares) to keep its counts exact.
 #
 # 1.6.1 (2026-12-11) — updated for hermes_finance_common.py 1.6.1: set_category_correction() now
 # takes the caller's connection (fixed a self-deadlock, see that file's own changelog) instead of
@@ -486,6 +498,167 @@ def main():
           row_ar4 == (None,), row_ar4)
     check("a payee with no matching rows returns 0, not an error",
           mod.apply_correction_retroactively(con, "Totally Unrelated Payee", "X", brules) == 0)
+    con.close()
+
+    print("\n[known_labels / set_labels / find_label_correction / get_labels_for_transactions: "
+          "freeform metadata labels]")
+    con = mod.connect(readonly=False)
+    defaults = mod.known_labels(con)
+    check("DEFAULT_LABELS all show up even with nothing in the database yet",
+          set(mod.DEFAULT_LABELS) <= set(defaults), defaults)
+    seed_transaction(con, "lb1", "Costco Wholesale #55")
+    con.commit()
+    changed = mod.set_labels(con, "test", "lb1", "Costco Wholesale #55",
+                              ["Dad Expenses", "Discretionary"], who="tester")
+    con.commit()
+    check("set_labels reports a change when the set actually changes", changed is True, changed)
+    lb1_labels = sorted(r[0] for r in con.execute(
+        "SELECT label FROM transaction_labels WHERE source='test' AND txn_id='lb1'").fetchall())
+    check("both labels landed on the transaction",
+          lb1_labels == ["Dad Expenses", "Discretionary"], lb1_labels)
+    changed_again = mod.set_labels(con, "test", "lb1", "Costco Wholesale #55",
+                                    ["Dad Expenses", "Discretionary"], who="tester")
+    con.commit()
+    check("setting the identical set again reports no change", changed_again is False, changed_again)
+    mod.set_labels(con, "test", "lb1", "Costco Wholesale #55", ["Gavin Expenses"], who="tester")
+    con.commit()
+    lb1_labels2 = sorted(r[0] for r in con.execute(
+        "SELECT label FROM transaction_labels WHERE source='test' AND txn_id='lb1'").fetchall())
+    check("set_labels REPLACES the set -- the two dropped labels are gone, only the new one remains",
+          lb1_labels2 == ["Gavin Expenses"], lb1_labels2)
+    hit = mod.find_label_correction(con, "Costco Wholesale #55 Gas")
+    check("find_label_correction matches a substring superset of the taught payee, same precedence "
+          "find_category_correction() uses, and returns every label that payee ever taught "
+          "(both Dad Expenses/Discretionary from the first set_labels call, and Gavin Expenses "
+          "from the second -- teaching is add-only, a removed label is never un-taught)",
+          set(hit) == {"Dad Expenses", "Discretionary", "Gavin Expenses"}, hit)
+    check("an unrelated payee has no label correction", mod.find_label_correction(con, "Nobody Here") == [])
+    seed_transaction(con, "lb2", "Unrelated Merchant")
+    con.commit()
+    batch = mod.get_labels_for_transactions(con, [("test", "lb1"), ("test", "lb2"),
+                                                   ("test", "doesnotexist")])
+    check("get_labels_for_transactions returns every requested pair, even ones with no labels",
+          set(batch) == {("test", "lb1"), ("test", "lb2"), ("test", "doesnotexist")}, batch)
+    check("lb1's batched labels match a direct lookup",
+          batch[("test", "lb1")] == ["Gavin Expenses"], batch)
+    check("lb2 (never labeled) comes back empty, not missing",
+          batch[("test", "lb2")] == [], batch)
+    con.close()
+
+    print("\n[add_labels: additive only, no teaching]")
+    con = mod.connect(readonly=False)
+    seed_transaction(con, "al1", "Add Labels Merchant")
+    con.commit()
+    added = mod.add_labels(con, "test", "al1", ["Discretionary"], "correction")
+    con.commit()
+    check("the first add reports a change", added is True, added)
+    added_again = mod.add_labels(con, "test", "al1", ["Discretionary"], "correction")
+    con.commit()
+    check("adding a label the transaction already has reports no change",
+          added_again is False, added_again)
+    mod.add_labels(con, "test", "al1", ["Dad Expenses"], "correction")
+    con.commit()
+    al1_labels = sorted(r[0] for r in con.execute(
+        "SELECT label FROM transaction_labels WHERE source='test' AND txn_id='al1'").fetchall())
+    check("a second add_labels call ADDS to the existing set rather than replacing it",
+          al1_labels == ["Dad Expenses", "Discretionary"], al1_labels)
+    taught = con.execute(
+        "SELECT COUNT(*) FROM label_corrections WHERE payee_norm = ?",
+        (mod.normalize_payee("Add Labels Merchant"),)).fetchone()[0]
+    check("add_labels never teaches the correction cache, unlike set_labels", taught == 0, taught)
+    con.close()
+
+    print("\n[apply_labels_retroactively: additive sweep over never-reviewed, never-proposed siblings]")
+    con = mod.connect(readonly=False)
+    seed_transaction(con, "lr1", "Target Store T-1234", category=None)
+    seed_transaction(con, "lr2", "Target Store T-1234", category=None)
+    seed_transaction(con, "lr3", "Target Store T-1234", category=None)
+    con.execute("""INSERT INTO budget_classifications
+                    (source, txn_id, bucket, field, classified_by, reviewed, classified_at, reviewed_at)
+                    VALUES ('test', 'lr2', 'Shopping', 'Other', 'manual', 1,
+                            '2026-12-10T00:00:00+00:00', '2026-12-10T00:00:00+00:00')""")
+    con.execute("""INSERT INTO category_proposals
+                    (source, txn_id, candidate_category, rationale, confidence, state, proposed_at)
+                    VALUES ('test', 'lr3', 'other', 'low confidence', 'low', 'proposed',
+                            '2026-12-10T00:00:00+00:00')""")
+    con.commit()
+    lr_fixed = mod.apply_labels_retroactively(con, "Target Store T-1234", ["Discretionary"],
+                                               skip={("test", "lr1")})
+    con.commit()
+    check("none of the three qualify yet: lr1 is skipped, lr2 is already reviewed, lr3 has a "
+          "pending proposal, so the sweep touches nothing here", lr_fixed == 0, lr_fixed)
+    seed_transaction(con, "lr4", "Target Store T-1234", category=None)
+    con.commit()
+    lr_fixed2 = mod.apply_labels_retroactively(con, "Target Store T-1234", ["Discretionary"],
+                                                skip={("test", "lr1")})
+    con.commit()
+    check("lr4 (never-reviewed, no pending proposal) IS fixed this time", lr_fixed2 == 1, lr_fixed2)
+    lr4_labels = [r[0] for r in con.execute(
+        "SELECT label FROM transaction_labels WHERE source='test' AND txn_id='lr4'").fetchall()]
+    check("lr4 got the label", lr4_labels == ["Discretionary"], lr4_labels)
+    lr2_labels = [r[0] for r in con.execute(
+        "SELECT label FROM transaction_labels WHERE source='test' AND txn_id='lr2'").fetchall()]
+    check("lr2 (already reviewed) is untouched by the automatic sweep", lr2_labels == [], lr2_labels)
+    con.close()
+
+    print("\n[rescan_corrections: the manual, broad sweep that CAN overwrite an already-reviewed row]")
+    # rescan_corrections() scans EVERY transaction in the database, unlike every other function
+    # tested above -- a fresh, isolated finance.db (not the one every earlier section shares)
+    # keeps its counts exact instead of also catching leftover rows/corrections from those
+    # sections (e.g. lb1's accumulated label_corrections history from the set_labels section
+    # above, which would otherwise get re-applied here too and inflate label_changed).
+    mod.FINANCE_DB = Path(tempfile.mkdtemp()) / "finance.db"
+    con = mod.connect(readonly=False)
+    seed_transaction(con, "rs1", "Rescan Payee One", category="Old Category")
+    con.execute("""INSERT INTO budget_classifications
+                    (source, txn_id, bucket, field, classified_by, reviewed, classified_at, reviewed_at)
+                    VALUES ('test', 'rs1', 'Old Bucket', 'Old Field', 'manual', 1,
+                            '2026-12-10T00:00:00+00:00', '2026-12-10T00:00:00+00:00')""")
+    seed_transaction(con, "rs2", "Rescan Payee Two", category="Untouched Category")
+    con.commit()
+    mod.set_category_correction(con, "Rescan Payee One", "New Category")
+    con.commit()
+    cat_changed, label_changed = mod.rescan_corrections(con, brules)
+    con.commit()
+    check("rescan reports exactly one category change (rs1) and zero label changes "
+          "(no label correction taught in this section yet)",
+          (cat_changed, label_changed) == (1, 0), (cat_changed, label_changed))
+    rs1_row = con.execute(
+        "SELECT category FROM transactions WHERE source='test' AND txn_id='rs1'").fetchone()
+    check("rescan overwrote rs1's category even though it was already reviewed -- the one place "
+          "in this module where that's allowed by design",
+          rs1_row == ("New Category",), rs1_row)
+    rs1_bc = con.execute("""SELECT classified_by, reviewed
+                             FROM budget_classifications WHERE source='test' AND txn_id='rs1'""").fetchone()
+    check("the touched row is stamped classified_by='rescan', reviewed=1",
+          rs1_bc == ("rescan", 1), rs1_bc)
+    rs2_row = con.execute(
+        "SELECT category FROM transactions WHERE source='test' AND txn_id='rs2'").fetchone()
+    check("rs2, which no correction touches, is left exactly as it was",
+          rs2_row == ("Untouched Category",), rs2_row)
+    rs2_bc = con.execute(
+        "SELECT classified_by FROM budget_classifications WHERE source='test' AND txn_id='rs2'"
+    ).fetchone()
+    check("rs2 never got a budget_classifications row at all -- rescan only writes rows it "
+          "actually changes", rs2_bc is None, rs2_bc)
+
+    seed_transaction(con, "rs3", "Rescan Label Payee", category=None)
+    con.execute("""INSERT INTO budget_classifications
+                    (source, txn_id, bucket, field, classified_by, reviewed, classified_at, reviewed_at)
+                    VALUES ('test', 'rs3', 'Some Bucket', 'Some Field', 'manual', 1,
+                            '2026-12-10T00:00:00+00:00', '2026-12-10T00:00:00+00:00')""")
+    seed_transaction(con, "rs-teacher", "Rescan Label Payee")
+    con.commit()
+    mod.set_labels(con, "test", "rs-teacher", "Rescan Label Payee", ["Discretionary"], who="tester")
+    con.commit()
+    cat_changed2, label_changed2 = mod.rescan_corrections(con, brules)
+    con.commit()
+    check("this pass finds one label change (rs3) and no category change",
+          (cat_changed2, label_changed2) == (0, 1), (cat_changed2, label_changed2))
+    rs3_labels = [r[0] for r in con.execute(
+        "SELECT label FROM transaction_labels WHERE source='test' AND txn_id='rs3'").fetchall()]
+    check("rs3 picked up the label correction even though it was already reviewed",
+          rs3_labels == ["Discretionary"], rs3_labels)
     con.close()
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")

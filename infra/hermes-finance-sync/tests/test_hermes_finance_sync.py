@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.2.1
+# Version: 1.3.0
+#
+# 1.3.0 (2026-12-11) — coverage for 1.3.0/1.4.0's ingest-time label hook: a brand-new transaction
+# from a payee already taught a label correction is labeled automatically; a modified (is_new=
+# False) row never re-runs the hook, same guard the budget_classifications insert right above it
+# in upsert_transaction() already uses.
 #
 # 1.2.1 (2026-12-10) — coverage for 1.2.1's confirmation gate: a regression test reproducing the
 # real live finding (a batched verdict misattributing a different position's reasoning onto
@@ -156,6 +161,29 @@ def main():
     check("a removed transaction's row is gone", row is None)
     check("its budget_classifications row is gone too, no orphan left behind", bclass is None)
     con.commit()
+
+    print("\n[upsert_transaction: a new row picks up any label correction its payee already taught]")
+    mod.fc.set_labels(con, "plaid", "label-teacher", "COSTCO WHSE #99", ["Discretionary"],
+                       who="tester")
+    con.commit()
+    mod.upsert_transaction(con, "plaid", category_rules, budget_rules, "txn2", "acc1",
+                            "2026-12-05", -4200, "COSTCO WHSE #99", is_new=True)
+    con.commit()
+    labels = sorted(r[0] for r in con.execute(
+        "SELECT label FROM transaction_labels WHERE source='plaid' AND txn_id='txn2'").fetchall())
+    check("a brand-new transaction from an already-labeled payee is labeled automatically at ingest",
+          labels == ["Discretionary"], labels)
+    con.execute("""UPDATE transactions SET payee_raw='COSTCO WHSE #99 UPDATED'
+                    WHERE source='plaid' AND txn_id='txn2'""")
+    con.commit()
+    mod.upsert_transaction(con, "plaid", category_rules, budget_rules, "txn2", "acc1",
+                            "2026-12-05", -4300, "COSTCO WHSE #99", is_new=False)
+    con.commit()
+    labels_after = sorted(r[0] for r in con.execute(
+        "SELECT label FROM transaction_labels WHERE source='plaid' AND txn_id='txn2'").fetchall())
+    check("a modified (not new) row never re-runs the label hook, same guard budget_classifications "
+          "already uses -- still just the one label from ingest, nothing added or removed",
+          labels_after == ["Discretionary"], labels_after)
 
     print("\n[privacy_amount_to_cents: already integer cents, just sign-negated]")
     check("a purchase (Privacy-positive) becomes a negative expense",

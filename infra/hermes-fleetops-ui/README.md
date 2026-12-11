@@ -1,6 +1,6 @@
 # hermes-fleetops-ui — recreate checklist
 
-**Version:** 3.2.0
+**Version:** 3.3.0
 
 S21. One browser page for the human-facing surfaces this fleet already has: what each role name
 resolves to under V6 (plus usage volume), benchmark results, the news digest's stored highlights,
@@ -16,9 +16,11 @@ worksheet's own layout, one month at a time) modes. Runs on **Watch (spark)** on
 ## Scope — read this before adding to it
 
 Read-only reports, plus a small number of deliberately narrow write routes: the market
-watchlist's add form, and the Budget tab's bulk category fix. Each is its own route in the one
-`do_POST` handler; the first writes to a flat local YAML file, the second writes directly to
-`finance.db` through `hermes_finance_common.py`'s own `set_budget_classification()`.
+watchlist's add form, and the Budget tab's bulk category/label fix and whole-database re-scan.
+Each is its own route in the one `do_POST` handler; the first writes to a flat local YAML file,
+the rest write directly to `finance.db` through `hermes_finance_common.py`'s own shared helpers
+(`set_budget_classification()`, `set_labels()`/`apply_labels_retroactively()`,
+`rescan_corrections()`).
 
 **Services are not started, stopped or restarted from here.** That stays an SSH + `systemctl`
 operator action, like every other privileged action in this fleet (`tools/hermes-confirm-gate.sh`
@@ -176,6 +178,7 @@ missing-table crash on first run — is the concrete precedent.
 | `/status` (embed backlog) | `GET {MEMORY_URL}/health`'s `embed_backlog` field | not a direct read — see below |
 | `/budget` | `transactions`/`budget_classifications` in `finance.db` | live Plaid + Privacy.com sync for four institutions, plus CSV-only import; see the sync-status note on the page itself |
 | `/budget` (AI Review mode) | `category_proposals`/`category_corrections` in `finance.db` | S47d's LLM categorization queue, plus the correction cache approving a row writes to — see below |
+| `/budget` (both modes, labels column) | `transaction_labels`/`label_corrections` in `finance.db` | freeform metadata tags (e.g. "Dad Expenses"), independent of category/bucket/field — see below |
 
 **`/models` reads live from the V6 dispatcher, named `ROUTER_URL` for a convention it has
 outgrown.** `read_router_models()` was built against V5's `hermes-router.py`, which answered one
@@ -203,16 +206,46 @@ here, `hermes-memory.py` 1.8.0 added the one count that matters (`turns` rows ol
 no matching `vec_turns` row — a failed background embed, silent since 1.7.0 moved embedding off
 the request path) to its own `/health` response, which every caller already polls unauthenticated.
 
-**AI Review's approve action is the one write route in this file that opens its own read-write
-`finance.db` connection, rather than delegating every write to a single named function in the
-shared module.** Approving a row needs three things to commit together — `apply_category()`,
-a `category_proposals.state` transition, and `set_category_correction()`/
+**AI Review's approve action, classify_bulk's own label-write helper, and the new `/budget/rescan`
+route are now three write routes in this file that open their own read-write `finance.db`
+connection, rather than delegating every write to a single named function in the shared module.**
+Approving a row needs three things to commit together — `apply_category()`, a
+`category_proposals.state` transition, and `set_category_correction()`/
 `apply_correction_retroactively()` — so `/budget/review_bulk` opens
 `finance_common.connect(readonly=False)` itself and calls all three inside one transaction, the
-one deliberate exception `check_write_surface()` asserts by name rather than letting slide under
-its older "every connect() here is readonly=True" blanket check. Rejecting only flips the
-proposal's own state; it never touches `transactions.category` or the correction cache — the
-operator disagreed with *that* candidate, not necessarily with "unclassified."
+first of three deliberate exceptions `check_write_surface()` asserts by name rather than letting
+slide under its older "every connect() here is readonly=True" blanket check. Rejecting only flips
+the proposal's own state; it never touches `transactions.category` or the correction cache — the
+operator disagreed with *that* candidate, not necessarily with "unclassified." The other two
+exceptions are new in 4.4.0 (see "Freeform labels" below): `/budget/classify_bulk`'s label-only
+edits open a short-lived connection of their own (that route holds no outer connection open across
+its loop at all), and `/budget/rescan` opens one connection for its single whole-database sweep.
+`/budget/review_bulk`'s OWN label writes deliberately do **not** open a fourth connection — they
+reuse the same `conn` its category-approval logic already holds open, the exact shape this file's
+own 4.3.1 self-deadlock fix (see Changelog) exists to protect: a second connection taking a write
+lock while the first already holds one, on the same thread, is a guaranteed deadlock, not a race.
+
+**Freeform labels (4.4.0, direct operator request): multi-valued, open-vocabulary metadata tags
+on any transaction, independent of category/bucket/field, fed into the same pre-screening pipeline
+category corrections already use.** A transaction can carry any number of labels at once (not a
+single value); the vocabulary is open free-text with autocomplete (`known_labels()`: the three
+`DEFAULT_LABELS` seeds — "Dad Expenses", "Gavin Expenses", "Discretionary" — union everything ever
+used), not a fixed closed list. `add_labels()` (additive only, no teaching) backs ingest-time
+pickup, `apply_labels_retroactively()`, and `rescan_corrections()`; `set_labels()` (full replace,
+and teaches `label_corrections`) backs a human editing one row's complete label set directly on
+either Planning or AI Review — both pages render a `label_N` input plus a shared `known-labels`
+`<datalist>` and a hidden `orig_label_N`/`payee_N` pair per row, so the write route can tell a real
+edit from an unchanged row and knows which payee to teach. A new write route, `/budget/rescan`
+(this file's fourth), takes no row data at all — just CSRF and `return_to` — and calls the new
+`finance_common.rescan_corrections()`, which walks every transaction in the database once and
+re-applies the current category/label correction caches, **overwriting a row already marked
+reviewed with a different value** if the cache now disagrees with it (the operator's own explicit
+choice: broad and occasionally destructive-to-a-prior-manual-call, not conservative). Its button
+lives on Planning and AI Review, not Report (read-only, never a review surface), and fires a new
+unconditional `data-confirm-always` confirmation — not the existing `data-confirm` handler, which
+is wired to the bulk-select checkbox count and would silently no-op a button with no `select_N`
+checkboxes on its page at all, and not an inline `onclick` attribute either, which this page's
+nonced-script-only CSP (§5) would silently drop.
 
 **Benchmark entries hold several suites, not one.** A history row is
 `{model_id, date, role_or_endpoint, suites: {<name>: {metric, value}}, notes}` — the `value` key is
@@ -272,8 +305,8 @@ route, since even with a stolen CSRF token a form on someone else's page cannot 
 
 ## 6. Tests
 
-`tests/test_fleetops_ui.py` — 260 offline checks (grown well past the original 231 as the Budget
-tab and its AI Review mode were built; found stale while touching this exact section, 3.3.0), no
+`tests/test_fleetops_ui.py` — 280 offline checks (grown well past the original 231 as the Budget
+tab, its AI Review mode, and freeform labels + the whole-database re-scan were built), no
 network, no live store, no socket bound. The
 fixtures are the real schemas read off the live stores on 2026-10-09, because the first draft got
 two of them wrong from the plan's own prose. Also asserts the things that are easy to break
@@ -323,6 +356,7 @@ this file.
 
 | Version | Date | Change |
 |---|---|---|
+| 3.3.0 | 2026-12-11 | **Freeform metadata labels on transactions, plus a whole-database re-scan button, direct operator request** (`hermes-fleetops-ui.py` 4.4.0, `hermes_finance_common.py` 1.7.0). Full account in §4's new "Freeform labels" paragraph and the updated §4 opening paragraph (now three deliberate `finance_common.connect(readonly=False)` exceptions, not one — the third, classify_bulk's own label-write helper, predates this row but was never previously documented here either). §4's routes table, §6's test count (280, up from 260), and §2's scope paragraph all updated to match. Also folds in `hermes-fleetops-ui.py` 4.3.1's self-deadlock fix (2026-12-11, `/budget/review_bulk`'s approve action), which shipped without its own README row — referenced directly in the new label-writes paragraph since this feature's own review_bulk label writes had to deliberately avoid reintroducing that exact bug. Minor bump — new capability, nothing in this README's own scope reversed. |
 | 3.2.0 | 2026-12-10 | **New third `/budget` mode, "AI Review," direct operator request ("Dedicated section, and the correction cache.") closing the open item 3.1.0 left behind.** `hermes-fleetops-ui.py` 4.3.0 adds `render_ai_review()`/`category_known_values()` and a new write route, `/budget/review_bulk`, following the same indexed-row bulk-form pattern 3.1.0's own Planning rewrite established: a select checkbox per pending `category_proposals` row, its category input pre-filled with the LLM's own candidate and free to edit, then "Approve selected"/"Reject selected" for the whole selection in one POST. A read-only, most-recent-50 feed of already-`auto_applied` rows sits below it. Approving writes through the new correction cache (`category_corrections` table, `hermes_finance_common.py` 1.6.0) — the one deliberate exception to this file's "every write delegates to a shared-module function, never SQL embedded here" rule is this route's own `category_proposals.state` transition, bracketed inside the one `finance_common.connect(readonly=False)` this file now opens (documented in §4 below, asserted by name in `check_write_surface()` rather than left to slip past its older blanket check). `test_fleetops_ui.py` bumped to 3.3.0 (new `check_ai_review()`; the write-surface checks' route/connection-count expectations updated for three routes and one real write connection; 260 checks total, up from 245). §4's table and §6's stale test count (231, unmaintained since 3.0.0) both corrected while in this exact area. Minor bump — a new mode added to an already-built tab, nothing in this README's own scope reversed. |
 | 3.1.1 | 2026-12-10 | Bug fix, found in this service's own real production logs right after 3.1.0/4.2.0 restarted: the operator's prior use of the old single-row route had already stacked its redirect into `GET /budget?saved=1&saved=1&...` (13 copies by the fourth save); 4.2.0's new bulk form inherited the identical bug. `hermes-fleetops-ui.py` 4.2.1 strips any `saved` param from the current page's own URL before embedding it as the next save's `return_to`. `test_fleetops_ui.py` 3.2.1 (new regression check, 245/245). |
 | 3.1.0 | 2026-12-10 | **Four concrete `/budget` Planning review-workflow gaps, direct operator request, fixed in `hermes-fleetops-ui.py` 4.2.0.** The account column (and its pre-existing filter dropdown) now shows each account's human-readable `display_name`, not the raw opaque `account_id` Plaid/Privacy actually use — falls back to the raw id only when no `accounts` row exists. The one-form-per-row classify UI is replaced by a single bulk form over the whole table: an indexed select checkbox per row feeds "Mark selected reviewed" (bulk-approves as shown), and every row's own editable bucket/field/reviewed feeds "Save changes" (writes only the rows that actually changed, in one POST). New write route `/budget/classify_bulk` replaces `/budget/classify` outright — same "editing bucket/field always implies reviewed" rule as before, just applied per row. Also corrected the `/budget` sync-status note, found stale while touching this exact page: it still said "not a live sync... still not started" long after `FINANCE_TRACKER_DESIGN.md`'s S47a-d actually landed. `test_fleetops_ui.py` bumped to 3.2.0 (new `check_budget_bulk()`, 243/243 checks). Minor bump — a feature revision and a doc correction, nothing in this README's own scope reversed. |

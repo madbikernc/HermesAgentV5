@@ -1,5 +1,25 @@
 #!/usr/bin/env python3
-# Version: 3.3.0
+# Version: 3.4.0
+#
+# 3.4.0 (2026-12-11) — coverage for hermes-fleetops-ui.py 4.4.0's new freeform metadata labels
+# and whole-database re-scan (direct operator request: label a transaction with "Dad Expenses"/
+# "Gavin Expenses"/"Discretionary" or anything else on any review page, feed it into the
+# pre-screening pipeline, and a button to re-apply every correction fleet-wide). check_write_surface()
+# extended for the new write route: four named routes now, not three; the readonly=False exception
+# count raised from one to three (review_bulk, classify_bulk's label-write helper, and the new
+# /budget/rescan); new checks confirm classify_bulk/review_bulk each diff label_N against
+# orig_label_N exactly once and call set_labels()/apply_labels_retroactively() exactly once each,
+# review_bulk's label writes reuse its own already-open conn rather than a second one (the exact
+# shape 4.3.1's self-deadlock fix exists to prevent), and /budget/rescan carries no row data at
+# all and calls the shared rescan_corrections() exactly once on its own freshly committed
+# connection. check_budget_bulk()/check_ai_review() extended with a labeled row in each fixture,
+# confirming the labels column, the known-labels datalist (DEFAULT_LABELS plus anything used),
+# and the hidden orig_label_N/payee_N fields render correctly on both pages. New check_rescan():
+# page_budget()'s re-scan button renders on Planning and AI Review but not Report, uses the new
+# data-confirm-always branch rather than data-confirm (which would silently no-op with no
+# select_N checkboxes present) or an inline onclick (which this page's nonced-script-only CSP
+# would silently drop), and its rescanned/relabeled banner reports both counts, a plain no-op
+# message, or nothing at all when absent from the query.
 #
 # 3.3.0 (2026-12-10) — coverage for hermes-fleetops-ui.py 4.3.0's new "AI Review" /budget mode and
 # /budget/review_bulk route (direct operator request, "Dedicated section, and the correction
@@ -578,15 +598,16 @@ def check_degradation(ui):
 
 
 def check_write_surface(ui):
-    print(NL + "[the write surface is exactly one guarded dispatcher, three named routes]")
+    print(NL + "[the write surface is exactly one guarded dispatcher, four named routes]")
     src = (TOOLS / "hermes-fleetops-ui.py").read_text(encoding="utf-8")
     check("there is exactly one write handler", src.count("def do_POST") == 1)
     start = src.index("path not in (") + len("path not in (")
     end = src.index("):", start)
     routes_text = src[start:end]
-    expected_routes = ["/market/monitor/add", "/budget/classify_bulk", "/budget/review_bulk"]
-    check("and it serves only three named routes -- /market/monitor/add, /budget/classify_bulk, "
-          "/budget/review_bulk",
+    expected_routes = ["/market/monitor/add", "/budget/classify_bulk", "/budget/review_bulk",
+                        "/budget/rescan"]
+    check("and it serves only four named routes -- /market/monitor/add, /budget/classify_bulk, "
+          "/budget/review_bulk, /budget/rescan",
           all(f'"{r}"' in routes_text for r in expected_routes)
           and routes_text.count('"') == 2 * len(expected_routes), routes_text)
     check("this file runs no subprocess at all",
@@ -600,22 +621,24 @@ def check_write_surface(ui):
     check("nor do_PUT or do_DELETE", "def do_PUT" not in src and "def do_DELETE" not in src)
     check("every literal sqlite3.connect() call in this file goes through the read-only helper",
           src.count("sqlite3.connect(") == 1 and "mode=ro" in src)
-    check("/budget/review_bulk is the one deliberate exception to 'never opens finance.db "
-          "read-write itself' -- exactly one finance_common.connect(readonly=False), inside its "
-          "own transaction, so its two category_proposals state-transition UPDATEs and the "
-          "shared-helper calls they bracket (apply_category/set_category_correction/"
-          "apply_correction_retroactively) commit together; every other finance_common.connect() "
+    check("/budget/review_bulk, /budget/rescan, and classify_bulk's own label-write helper are "
+          "the three deliberate exceptions to 'never opens finance.db read-write itself' -- "
+          "exactly three finance_common.connect(readonly=False) calls, each inside its own "
+          "transaction (committed once, closed in a finally); every other finance_common.connect() "
           "call in this file stays explicitly readonly=True",
-          src.count("finance_common.connect(readonly=False)") == 1
+          src.count("finance_common.connect(readonly=False)") == 3
           and src.count("finance_common.connect(")
-          == src.count("finance_common.connect(readonly=True)") + 1)
+          == src.count("finance_common.connect(readonly=True)") + 3)
     check("the budget classifier's only real write is a single named function in the shared "
           "module, not SQL embedded here -- called from both bulk actions (save_changes, "
           "mark_selected_reviewed), never more than those two call sites",
           src.count("finance_common.set_budget_classification(") == 2)
     check("a bulk save only writes a row whose bucket/field/reviewed actually changed from what "
-          "the page was rendered with",
-          '(bucket, field, reviewed_checked) == (orig_bucket, orig_field, orig_reviewed)' in src)
+          "the page was rendered with -- labels are the one independent exception, since a "
+          "label-only edit never touches bucket/field/reviewed at all",
+          '(bucket, field, reviewed_checked)\n                                   != '
+          '(orig_bucket, orig_field, orig_reviewed)' in src
+          and "if not fields_changed and not labels_changed:" in src)
     check("a bulk 'mark selected reviewed' requires that row's own select checkbox, not just "
           "being present in the form",
           'if (form.get(f"select_{i}") or [""])[0] != "1":' in src)
@@ -634,10 +657,33 @@ def check_write_surface(ui):
           "real category_proposals outcomes this route can produce, each its own named branch",
           "state = 'approved'" in review_bulk_body and "state = 'rejected'" in review_bulk_body)
     check("an approval with a blank/cleared category is skipped, not silently guessed",
-          "if not category:" in review_bulk_body)
+          "if category:" in review_bulk_body
+          and "Cleared entirely: stays queued for next time, never guessed." in review_bulk_body)
     check("the retroactive sweep always excludes the row the caller is already applying this "
           "same correction to directly, so it's never double-counted",
           "skip={(source, txn_id)}" in review_bulk_body)
+    check("both classify_bulk and review_bulk diff label_N against orig_label_N and call "
+          "set_labels/apply_labels_retroactively exactly once each -- independently of that "
+          "row's own select_N checkbox or action, since a label edit is its own kind of change",
+          src.count("finance_common.set_labels(") == 2
+          and src.count("finance_common.apply_labels_retroactively(") == 2
+          and src.count("new_labels != orig_labels") == 2)
+    check("review_bulk's label writes reuse its own already-open conn, never a second "
+          "connection -- the exact shape of this file's own 4.3.1 self-deadlock fix, deliberately "
+          "not reintroduced here",
+          "finance_common.set_labels(conn, source, txn_id, payee, new_labels, who=who)"
+          in review_bulk_body
+          and "finance_common.set_labels(label_conn," not in review_bulk_body)
+    rescan_start = src.index('if path == "/budget/rescan":')
+    rescan_body = src[rescan_start:src.index("def _redirect", rescan_start)]
+    check("/budget/rescan carries no row data at all -- just CSRF and return_to, since it "
+          "sweeps the whole database rather than the rendered page",
+          "row_count" not in rescan_body)
+    check("it calls the shared rescan_corrections() exactly once, on its own fresh "
+          "finance_common.connect(readonly=False), committed once",
+          rescan_body.count("finance_common.rescan_corrections(") == 1
+          and rescan_body.count("finance_common.connect(readonly=False)") == 1
+          and rescan_body.count("conn.commit()") == 1)
     check("auth is compared with hmac.compare_digest, not ==",
           "hmac.compare_digest" in src)
     check("the service refuses to start unauthenticated",
@@ -1475,6 +1521,7 @@ def check_budget_bulk(ui, tmp):
         conn.execute("""INSERT INTO budget_classifications
                         (source, txn_id, bucket, field, classified_by, reviewed, classified_at)
                         VALUES ('plaid', 'txn1', 'Groceries', 'Food', 'rule', 0, ?)""", (now,))
+        ui.finance_common.add_labels(conn, "plaid", "txn1", ["Dad Expenses"], "test")
         conn.commit()
         conn.close()
 
@@ -1495,6 +1542,25 @@ def check_budget_bulk(ui, tmp):
               html.count('name="csrf"') == 1, html)
         check("a row's existing bucket is pre-filled for editing",
               'value="Groceries"' in html, html)
+        # Default sort is date_desc, so txn2 (2026-12-02, no label) renders at index 0 and txn1
+        # (2026-12-01, the labeled one) at index 1.
+        check("a row's existing label is pre-filled in both the editable input and the hidden "
+              "orig_label field, comma-joined",
+              'name="label_1" list="known-labels" value="Dad Expenses"' in html
+              and 'name="orig_label_1" value="Dad Expenses"' in html, html)
+        check("the three seed labels plus anything already used are offered as a known-labels "
+              "datalist, for autocomplete over an open vocabulary",
+              '<datalist id="known-labels">' in html
+              and '<option value="Dad Expenses">' in html
+              and '<option value="Gavin Expenses">' in html
+              and '<option value="Discretionary">' in html, html)
+        check("a row with no labels at all renders an empty (not missing) orig_label field",
+              'name="orig_label_0" value=""' in html, html)
+        check("each row carries its own hidden payee field, needed to teach the correction "
+              "cache on a label-only edit",
+              'name="payee_1" value="Test Merchant"' in html, html)
+        check("labels has its own table column, independent of bucket/field/reviewed",
+              '>labels<' in html, html)
 
         print(NL + "[a stale 'saved' param on the current page never stacks onto the next "
                    "return_to]")
@@ -1538,6 +1604,7 @@ def check_ai_review(ui, tmp):
                          proposed_at, decided_at)
                         VALUES ('plaid', 'a1', 'Dining', 'coffee-shaped payee', 'high',
                                 'auto_applied', ?, ?)""", (now, now))
+        ui.finance_common.add_labels(conn, "plaid", "p1", ["Gavin Expenses"], "test")
         conn.commit()
         conn.close()
 
@@ -1563,6 +1630,18 @@ def check_ai_review(ui, tmp):
               "Starbucks #42" in html and "Recently auto-applied" in html, html)
         check("the audit feed's own payee never gets an editable category_N input",
               'name="category_0" list="review-categories" value="Dining"' not in html, html)
+        check("the pending proposal's existing label is pre-filled in both the editable input "
+              "and the hidden orig_label field",
+              'name="label_0" list="known-labels" value="Gavin Expenses"' in html
+              and 'name="orig_label_0" value="Gavin Expenses"' in html, html)
+        check("the pending proposal's row also carries a hidden payee field, needed to teach "
+              "the correction cache on a label-only edit",
+              'name="payee_0" value="Trader Joes #10"' in html, html)
+        check("AI Review offers the same known-labels datalist as Planning, for autocomplete",
+              '<datalist id="known-labels">' in html
+              and '<option value="Gavin Expenses">' in html, html)
+        check("labels has its own table column here too, independent of approve/reject",
+              '>labels<' in html, html)
 
         html_after_save = ui.render_ai_review({"saved": ["1"], "retro": ["2"]})
         m = re.search(r'name="return_to" value="([^"]*)"', html_after_save)
@@ -1573,6 +1652,47 @@ def check_ai_review(ui, tmp):
               "once already for render_budget()",
               "saved=" not in return_to_value and "retro=" not in return_to_value,
               return_to_value)
+    finally:
+        ui.finance_common.FINANCE_DB = orig_db
+
+
+def check_rescan(ui, tmp):
+    print(NL + "[Budget: the whole-database re-scan button and its result banner]")
+    db = tmp / "finance-rescan-missing.db"
+    orig_db = ui.finance_common.FINANCE_DB
+    ui.finance_common.FINANCE_DB = db
+    try:
+        html_planning = ui.page_budget({}).decode()
+        check("Planning carries the re-scan form, posting to /budget/rescan",
+              'action="/budget/rescan"' in html_planning, html_planning)
+        check("the re-scan button uses the unconditional data-confirm-always confirm, not "
+              "data-confirm (which would silently no-op with no select_N checkboxes on this "
+              "form) or an inline onclick (which this page's nonced CSP would silently drop)",
+              'data-confirm-always="Re-scan EVERY transaction' in html_planning
+              and "onclick=" not in html_planning, html_planning)
+
+        html_review = ui.page_budget({"mode": ["ai_review"]}).decode()
+        check("AI Review also carries the re-scan form",
+              'action="/budget/rescan"' in html_review, html_review)
+
+        html_report = ui.page_budget({"mode": ["report"]}).decode()
+        check("Report does NOT carry the re-scan form -- it's read-only, never a review surface",
+              'action="/budget/rescan"' not in html_report, html_report)
+
+        html_none = ui.page_budget({"rescanned": ["0"], "relabeled": ["0"]}).decode()
+        check("a no-op re-scan (nothing needed updating) says so plainly",
+              "no transactions needed a category or label update" in html_none, html_none)
+
+        html_some = ui.page_budget({"rescanned": ["3"], "relabeled": ["5"]}).decode()
+        check("a real re-scan reports both counts, and says it swept the WHOLE database, not "
+              "just what was on screen",
+              "updated the category on 3 transaction(s)" in html_some
+              and "the labels on 5 transaction(s)" in html_some
+              and "across the whole database" in html_some, html_some)
+
+        html_absent = ui.page_budget({}).decode()
+        check("with no rescanned param at all, no re-scan banner line appears",
+              "Re-scan:" not in html_absent, html_absent)
     finally:
         ui.finance_common.FINANCE_DB = orig_db
 
@@ -1600,6 +1720,7 @@ def main():
         check_presenter_and_embed_health(ui, tmp)
         check_budget_bulk(ui, tmp)
         check_ai_review(ui, tmp)
+        check_rescan(ui, tmp)
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")
     if FAILURES:

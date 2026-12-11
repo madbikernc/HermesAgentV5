@@ -1,5 +1,22 @@
 #!/usr/bin/env python3
-# Version: 1.6.1
+# Version: 1.7.0
+#
+# 1.7.0 (2026-12-11) — direct operator request: freeform metadata labels ("Dad Expenses",
+# "Gavin Expenses", "Discretionary", or any other value typed in) reviewable on any transaction-
+# review page, feeding the same pre-screening/correction-cache mechanism category corrections
+# already use, plus a manual "re-scan" sweep. Unlike bucket/field/category, a transaction can
+# carry any number of labels at once (direct operator choice), so this is a membership table
+# (transaction_labels) plus a (payee_norm, label) correction cache (label_corrections), not a
+# column. New: DEFAULT_LABELS, known_labels(), get_labels_for_transactions(),
+# find_label_correction() (mirrors find_category_correction()'s exact-then-longest-substring
+# precedence, extended to return every label tied to the winning payee rather than one winner),
+# add_labels() (additive-only, no teaching -- ingest/retroactive/rescan's shape),
+# set_labels() (full-replace-plus-teach -- a human editing one row's complete label set, mirrors
+# apply_category()+set_category_correction() together), apply_labels_retroactively() (mirrors
+# apply_correction_retroactively()'s exact never-reviewed/never-proposed scope), and
+# rescan_corrections() (direct operator choice: unlike every other correction path here, this one
+# CAN overwrite an already-reviewed row, since the whole point of a manual re-scan is letting a
+# newer correction win over an older decision; marks every row it touches classified_by 'rescan').
 #
 # 1.6.1 (2026-12-11) — fixed a self-deadlock in set_category_correction(): it opened its own
 # write connection unconditionally, but its one real caller (hermes-fleetops-ui.py's
@@ -244,6 +261,20 @@ CREATE TABLE IF NOT EXISTS category_corrections (
     payee_norm   TEXT NOT NULL PRIMARY KEY,
     category     TEXT NOT NULL,
     corrected_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS transaction_labels (
+    source      TEXT NOT NULL,
+    txn_id      TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    applied_by  TEXT NOT NULL,
+    applied_at  TEXT NOT NULL,
+    PRIMARY KEY (source, txn_id, label)
+);
+CREATE TABLE IF NOT EXISTS label_corrections (
+    payee_norm   TEXT NOT NULL,
+    label        TEXT NOT NULL,
+    corrected_at TEXT NOT NULL,
+    PRIMARY KEY (payee_norm, label)
 );
 """
 
@@ -708,3 +739,198 @@ def apply_correction_retroactively(con, payee_raw, category, budget_rules, skip=
         apply_category(con, source, txn_id, row_payee, category, budget_rules)
         fixed += 1
     return fixed
+
+
+# Freeform metadata labels (direct operator request): an orthogonal dimension from bucket/field/
+# category -- a transaction can carry any number of them at once ("Dad Expenses" AND
+# "Discretionary" together), so transaction_labels is a (source, txn_id, label) membership table,
+# not a column on budget_classifications. label_corrections mirrors category_corrections but keyed
+# on (payee_norm, label) rather than payee_norm alone, for the same multi-valued reason -- the
+# correction cache for one payee can teach several labels, not one winner.
+DEFAULT_LABELS = ["Dad Expenses", "Gavin Expenses", "Discretionary"]
+
+
+def known_labels(conn):
+    """Every label ever applied to a transaction or taught as a correction, union DEFAULT_LABELS
+    -- the same static-set-union-operator-added shape budget_known_taxonomy() already gives
+    bucket/field, so the three seed labels always suggest even before anything has used them."""
+    rows = conn.execute("""
+        SELECT label FROM transaction_labels
+        UNION SELECT label FROM label_corrections
+    """).fetchall()
+    return sorted(set(DEFAULT_LABELS) | {r[0] for r in rows if r[0]})
+
+
+def get_labels_for_transactions(conn, pairs):
+    """{(source, txn_id): [label, ...]} for a batch of transactions, one query per distinct
+    source instead of one per row -- both review pages render up to several hundred rows at
+    once. `pairs` is an iterable of (source, txn_id); every pair is present in the result, with
+    an empty list if the transaction carries no labels."""
+    result = {p: [] for p in pairs}
+    by_source = {}
+    for source, txn_id in result:
+        by_source.setdefault(source, []).append(txn_id)
+    for source, txn_ids in by_source.items():
+        placeholders = ",".join("?" * len(txn_ids))
+        rows = conn.execute(
+            f"SELECT txn_id, label FROM transaction_labels "
+            f"WHERE source = ? AND txn_id IN ({placeholders})",
+            [source] + txn_ids).fetchall()
+        for txn_id, label in rows:
+            result[(source, txn_id)].append(label)
+    for labels in result.values():
+        labels.sort()
+    return result
+
+
+def find_label_correction(conn, payee_raw):
+    """Every label taught for the best-matching payee -- the same exact-then-longest-substring
+    precedence find_category_correction() uses to pick ONE winning payee_norm, extended to return
+    every label tied to that winner rather than a single winning value, since one payee can teach
+    more than one label. Returns a (possibly empty) list, never None."""
+    target = normalize_payee(payee_raw)
+    if not target:
+        return []
+    candidates = {r[0] for r in conn.execute(
+        "SELECT DISTINCT payee_norm FROM label_corrections").fetchall() if r[0]}
+    best, best_len = None, -1
+    for payee_norm in candidates:
+        if payee_norm == target:
+            best = payee_norm
+            break
+        if payee_norm in target or target in payee_norm:
+            if len(payee_norm) > best_len:
+                best, best_len = payee_norm, len(payee_norm)
+    if best is None:
+        return []
+    return [r[0] for r in conn.execute(
+        "SELECT label FROM label_corrections WHERE payee_norm = ?", (best,)).fetchall()]
+
+
+def add_labels(con, source, txn_id, labels, applied_by):
+    """Additive only: inserts whatever labels in `labels` the transaction doesn't already carry,
+    never removes one and never teaches the correction cache -- the shape an automatic sweep
+    (ingest, apply_labels_retroactively(), rescan_corrections()) needs, as opposed to
+    set_labels()'s full-replace-plus-teach shape for a human editing one row's complete label set
+    directly. A blank/falsy label is dropped. Returns True if anything was actually added."""
+    wanted = {l.strip() for l in labels if l and l.strip()}
+    if not wanted:
+        return False
+    existing = {r[0] for r in con.execute(
+        "SELECT label FROM transaction_labels WHERE source = ? AND txn_id = ?",
+        (source, txn_id)).fetchall()}
+    new = wanted - existing
+    if not new:
+        return False
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    for label in new:
+        con.execute(
+            "INSERT INTO transaction_labels (source, txn_id, label, applied_by, applied_at) "
+            "VALUES (?, ?, ?, ?, ?)", (source, txn_id, label, applied_by, now))
+    return True
+
+
+def set_labels(con, source, txn_id, payee_raw, labels, who=""):
+    """A human setting one transaction's COMPLETE label set, on the caller's own connection like
+    every sibling write helper here (apply_category(), set_category_correction()) -- replaces
+    (adds what's missing, removes what's no longer wanted) rather than only adding, since the
+    operator is stating the full set, not contributing one more label to it. Also teaches
+    label_corrections for every label in the resulting set -- add-only, same precedent
+    set_category_correction() already set: removing a label from one transaction never un-teaches
+    it for the next one from the same payee. Returns True if the transaction's own label set
+    actually changed."""
+    wanted = {l.strip() for l in labels if l and l.strip()}
+    existing = {r[0] for r in con.execute(
+        "SELECT label FROM transaction_labels WHERE source = ? AND txn_id = ?",
+        (source, txn_id)).fetchall()}
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    for label in wanted - existing:
+        con.execute(
+            "INSERT INTO transaction_labels (source, txn_id, label, applied_by, applied_at) "
+            "VALUES (?, ?, ?, ?, ?)", (source, txn_id, label, who or "manual", now))
+    for label in existing - wanted:
+        con.execute(
+            "DELETE FROM transaction_labels WHERE source = ? AND txn_id = ? AND label = ?",
+            (source, txn_id, label))
+    payee_norm = normalize_payee(payee_raw)
+    if payee_norm:
+        for label in wanted:
+            con.execute("""
+                INSERT INTO label_corrections (payee_norm, label, corrected_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT (payee_norm, label) DO UPDATE SET corrected_at=excluded.corrected_at
+            """, (payee_norm, label, now))
+    return wanted != existing
+
+
+def apply_labels_retroactively(con, payee_raw, labels, skip=()):
+    """apply_correction_retroactively()'s exact scope (never-reviewed, never-proposed siblings
+    from the same exact normalized payee) extended to labels -- but additive via add_labels()
+    rather than a replace: a label is independent metadata, not a bucket/field/category decision,
+    so gaining one doesn't imply the sibling's classification is now reviewed, and a sibling's own
+    other labels (set by hand, or by an earlier correction) are never removed just because this
+    particular correction doesn't mention them. `skip` excludes the (source, txn_id) the caller is
+    already applying this correction to directly. Returns how many sibling transactions were
+    actually touched."""
+    payee_norm = normalize_payee(payee_raw)
+    wanted = {l.strip() for l in labels if l and l.strip()}
+    if not payee_norm or not wanted:
+        return 0
+    rows = con.execute("""
+        SELECT t.source, t.txn_id FROM transactions t
+        LEFT JOIN budget_classifications b ON b.source = t.source AND b.txn_id = t.txn_id
+        WHERE LOWER(TRIM(t.payee_raw)) = ?
+          AND (b.reviewed IS NULL OR b.reviewed = 0)
+          AND NOT EXISTS (SELECT 1 FROM category_proposals p
+                          WHERE p.source = t.source AND p.txn_id = t.txn_id)
+    """, (payee_norm,)).fetchall()
+    fixed = 0
+    for source, txn_id in rows:
+        if (source, txn_id) in skip:
+            continue
+        if add_labels(con, source, txn_id, wanted, "correction"):
+            fixed += 1
+    return fixed
+
+
+def rescan_corrections(con, budget_rules):
+    """Direct operator request: a manual, broad re-apply of the CURRENT category and label
+    correction caches to every transaction in the database -- unlike
+    apply_correction_retroactively()/apply_labels_retroactively()'s automatic, conservative,
+    never-reviewed-only sweep, this one can overwrite a transaction already marked reviewed, by
+    design: the whole point of a manual re-scan is letting a correction taught AFTER a row was
+    reviewed win over that earlier decision. Every row a correction actually changes (its category,
+    or a new label) is (re)marked reviewed, classified_by 'rescan', so it stays distinguishable
+    from an ordinary rule match or a manual edit. A row no correction touches is left exactly as
+    it was, reviewed state included. Labels are still only ever added here, never removed --
+    rescan can promote an old decision, it was never asked to erase one. Returns
+    (categories_changed, labels_changed), counting transactions, not individual labels."""
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    categories_changed = 0
+    labels_changed = 0
+    rows = con.execute("SELECT source, txn_id, payee_raw, category FROM transactions").fetchall()
+    for source, txn_id, payee_raw, category in rows:
+        corrected_category = find_category_correction(con, payee_raw)
+        category_changed = corrected_category is not None and corrected_category != category
+        effective_category = corrected_category if corrected_category is not None else category
+        label_hits = find_label_correction(con, payee_raw)
+        label_touched = add_labels(con, source, txn_id, label_hits, "rescan") if label_hits else False
+        if category_changed:
+            con.execute("UPDATE transactions SET category = ? WHERE source = ? AND txn_id = ?",
+                        (corrected_category, source, txn_id))
+            categories_changed += 1
+        if label_touched:
+            labels_changed += 1
+        if category_changed or label_touched:
+            bucket, field, _classified_by, _reviewed = classify_budget(con, effective_category,
+                                                                        payee_raw, budget_rules)
+            con.execute("""
+                INSERT INTO budget_classifications
+                    (source, txn_id, bucket, field, classified_by, reviewed, classified_at,
+                     reviewed_at)
+                VALUES (?, ?, ?, ?, 'rescan', 1, ?, ?)
+                ON CONFLICT (source, txn_id) DO UPDATE SET
+                    bucket=excluded.bucket, field=excluded.field, classified_by='rescan',
+                    reviewed=1, reviewed_at=excluded.reviewed_at
+            """, (source, txn_id, bucket, field, now, now))
+    return categories_changed, labels_changed
