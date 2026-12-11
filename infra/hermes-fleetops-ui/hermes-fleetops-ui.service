@@ -63,7 +63,7 @@ NoNewPrivileges=true
 # and relocating a live 50MB database, so it is recorded as a follow-up rather than done here.
 ReadWritePaths=/home/pmoney/.hermes/state
 # A second, narrower exception: /mnt/hermes-data/finance specifically, for the budget
-# classifier's one write route (/budget/classify, direct operator request). Every other read on
+# classifier's one write route (/budget/classify_bulk, direct operator request). Every other read on
 # this page stays read-only via the same mode=ro URI pattern market.db/memory.db already use;
 # this is the first feature on this page whose own job IS to let the operator correct a stored
 # record, not just report on one, and finance.db is where that correction has to land. Found live,

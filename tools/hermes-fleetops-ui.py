@@ -1,5 +1,80 @@
 #!/usr/bin/env python3
-# Version: 4.1.0
+# Version: 4.3.0
+#
+# 4.3.0 (2026-12-10) — Direct operator request ("Dedicated section, and the correction cache."),
+# after being asked to choose between folding review into Planning vs. a dedicated section, and a
+# correction-cache vs. fine-tuning feedback loop: new third /budget mode, "AI Review"
+# (render_ai_review(), category_known_values(), MAX_PROPOSAL_ROWS=300), surfacing S47d's
+# category_proposals queue (state='proposed') as the same bulk-editable-form pattern 4.2.0 already
+# built for Planning -- select rows, optionally override the category input (prefilled with the
+# LLM's own candidate), "Approve selected"/"Reject selected". New write route
+# /budget/review_bulk: approving calls finance_common.apply_category() (moved there this same
+# round from tools/hermes-finance-sync.py), marks the proposal 'approved', teaches the new
+# correction cache (finance_common.set_category_correction()), and sweeps every OTHER
+# never-reviewed transaction sharing the exact same payee via
+# finance_common.apply_correction_retroactively() -- reported back to the operator as a "also
+# retroactively fixed N other transaction(s)" banner line (new `retro` redirect param,
+# page_budget()'s banner logic extended to show it). Rejecting only marks the proposal 'rejected',
+# touching neither transactions.category nor the correction cache. A read-only, last-50
+# recently-auto_applied feed gives visibility into what S47d already decided on its own, with no
+# new undo mechanism -- fixing a wrong one is a normal Planning-tab edit. render_ai_review()'s own
+# return_to strips both "saved" and "retro" from the query before re-embedding it, the same
+# stacking-bug shape 4.2.1 already fixed once for render_budget(). Benchmark-evaluation call: not
+# needed -- no new model call, this reviews/acts on category_proposals rows an earlier LLM call
+# already produced, same reasoning as 4.2.0's own Planning bulk-edit UI work.
+#
+# 4.2.1 (2026-12-10) — Bug fix, found live in this exact service's own real production logs right
+# after 4.2.0's restart, not reasoned about in advance: the operator had been using the old
+# single-row /budget/classify route moments earlier, and its redirects had already stacked into
+# "GET /budget?saved=1&saved=1&saved=1&saved=1...&saved=1" (13 copies by the fourth save seen in
+# the log) -- render_budget()'s own return_to_value embedded whatever `saved` param the CURRENT
+# page's URL already carried, so each subsequent save's redirect kept appending one more "&saved=N"
+# on top of the last. 4.2.0's own new bulk form inherited the identical bug (confirmed by reading
+# its own return_to construction, same shape). Fixed by stripping any `saved` key from `query`
+# before building return_to_value, so a save's own redirect is always the only `saved=N` the next
+# page carries. New regression check in check_budget_bulk() (test_fleetops_ui.py 3.2.1): rendering
+# with query={"saved": ["3"]} must produce a return_to with no "saved=" in it at all.
+#
+# 4.2.0 (2026-12-10) — Direct operator request, four concrete /budget Planning review-workflow
+# gaps: (1) the account column showed each row's raw, opaque account_id (a ~37-char Plaid token or
+# a Privacy card UUID) instead of a human-readable label -- render_budget()'s SELECT now LEFT
+# JOINs `accounts` for display_name, falling back to the raw account_id only when no accounts row
+# exists (checked live: for Plaid/Privacy rows specifically, that fallback is the actual gap being
+# fixed -- CSV-import rows already used a human-typed account_id, so they never needed it). (2) the
+# account filter dropdown already existed (2.23.0) but showed the same opaque id as its own option
+# label -- now shows display_name there too, filtering still by the underlying account_id value
+# (unambiguous across sources in practice: Plaid's token, Privacy's UUID, and CSV's typed text
+# don't collide). (3)/(4) the per-row one-form-per-row classify UI (one Save button per
+# transaction) is replaced with ONE bulk form wrapping the whole table: every row gets an indexed
+# select_N checkbox plus its own bucket_N/field_N/reviewed_N inputs (pre-filled, still backed by
+# the same bucket/field <datalist> live-repointing this page already had), and two submit buttons
+# -- "Mark selected reviewed" (bulk-approves every checked row's CURRENT bucket/field as-is,
+# forcing reviewed regardless of the checkbox) and "Save changes" (writes every row whose bucket/
+# field/reviewed actually differs from what the page was rendered with, in one POST; an untouched
+# row sitting on the same page is left alone, so it never gets its classified_by silently flipped
+# from "rule"/"reviewed_match" to "manual" just because it shared a bulk submission with rows that
+# WERE edited). New write route /budget/classify_bulk replaces /budget/classify outright -- same
+# "changing bucket/field always implies reviewed" rule the old single-row route used, just applied
+# per row inside the loop. Repurposed, rather than duplicated, the backlog-era bulk-checkbox JS
+# that 4.0.0's /backlog removal had left dead in PAGE_SCRIPT (selected()/refresh()/data-select/
+# data-confirm/data-count/data-needs-selection, keyed on a hardcoded `task_id` checkbox name) --
+# regeneralized to match any `select_` prefix, found and fixed as a real structural dead-code gap
+# while working this exact area, not a new mechanism built alongside an old unused one. Also fixed,
+# found stale while touching this exact page: the /budget sync-status note still said "not a live
+# sync... still not started" long after FINANCE_TRACKER_DESIGN.md's S47a-d actually landed (Plaid
+# sync for Wells Fargo/Fidelity/Merrill Lynch/Truliant FCU, Privacy.com sync+correlation, and the
+# LLM categorization fallback are all live) -- corrected to name what's actually running and what
+# (Schwab, Intuit) genuinely remains not started. The saved=1 redirect flag is now a row count
+# (saved=N) so the banner can say "Saved N row(s)" or "No changes to save" instead of a flat
+# "Saved."; page_budget()'s banner parsing updated to match. MAX_DECIDE_BODY raised 256 KiB -> 1
+# MiB -- computed against a real MAX_BUDGET_ROWS=500-row bulk form's worst-case indexed-field
+# encoding, not guessed, since the old cap was sized for a single-row/single-ticker POST, never a
+# 500-row one. infra/hermes-fleetops-ui/hermes-fleetops-ui.service's own comment text updated to
+# name the new route. test_fleetops_ui.py (3.2.0) updated to match (two call sites for
+# set_budget_classification() now, one per bulk action) plus new check_budget_bulk() coverage
+# (account display-name/fallback, the one-bulk-form shape, row_count, single shared CSRF token);
+# 243/243 checks pass. Benchmark-evaluation call: not needed -- UI/review-workflow work over an
+# existing data source, no model-role capability touched.
 #
 # 4.1.0 (2026-12-09) — Same investigation as 4.0.1, one step further: hermes-fleet-health.py 1.10.0
 # added a third broker state -- `reachable: None` for "disabled, not currently targeted for use"
@@ -670,11 +745,13 @@ MAX_MARKET_ROWS = 400
 MAX_TAG_PROPOSAL_ROWS = 400
 
 # A multi-row POST's body: one selected-row field per row plus the CSRF token and the action.
-# Kept at this size (raised from an original 8 KiB on 2026-10-25, against a 400-row bulk-select
-# page this service no longer serves) as real headroom for whatever largest bulk form remains --
-# see do_POST's own comment for why it must never be raised without also keeping the "reject
-# without reading, then close the connection" discipline that cap enforces.
-MAX_DECIDE_BODY = 1 << 18  # 256 KiB
+# Raised again 4.2.0 (256 KiB -> 1 MiB): /budget/classify_bulk's own worst case is MAX_BUDGET_ROWS
+# (500) indexed rows times ~9 fields each, some holding a long Plaid investment_transaction_id or
+# an operator-typed bucket/field string -- computed against real field-name/value lengths, not
+# guessed, and comfortably clears the 256 KiB the old backlog bulk-select page needed. See
+# do_POST's own comment for why it must never be raised without also keeping the "reject without
+# reading, then close the connection" discipline this cap enforces.
+MAX_DECIDE_BODY = 1 << 20  # 1 MiB
 # A chart stays responsive even once `prices` holds many years of daily history -- even-stride
 # decimation above this many points, always keeping the first/last point so the window's real
 # endpoints never shift. Today's longest series (~1255 points for a 5-year window) never hits it.
@@ -791,7 +868,7 @@ def esc(x):
 # per-response nonce. No external script is loaded, and nothing here is built from page data.
 PAGE_SCRIPT = """
 function selected() {
-  return document.querySelectorAll('input[name="task_id"]:checked').length;
+  return document.querySelectorAll('input[name^="select_"]:checked').length;
 }
 function refresh() {
   var n = selected();
@@ -809,7 +886,7 @@ document.addEventListener('click', function (e) {
   var all = e.target.closest('[data-select]');
   if (all) {
     var on = all.dataset.select === 'all';
-    document.querySelectorAll('input[name="task_id"]').forEach(function (b) { b.checked = on; });
+    document.querySelectorAll('input[name^="select_"]').forEach(function (b) { b.checked = on; });
     refresh();
     return;
   }
@@ -821,7 +898,7 @@ document.addEventListener('click', function (e) {
   }
 });
 document.addEventListener('change', function (e) {
-  if (e.target.name === 'task_id') { refresh(); }
+  if (e.target.name.indexOf('select_') === 0) { refresh(); }
 });
 // Budget Planning: a row's field input only ever suggests ITS bucket's own values (direct
 // operator request) -- budgetSlug() must match hermes-fleetops-ui.py's own budget_slug()
@@ -831,10 +908,11 @@ function budgetSlug(s) {
   return (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 }
 document.addEventListener('change', function (e) {
-  if (e.target.name !== 'bucket') { return; }
-  var row = e.target.closest('.budget-row');
+  if (e.target.name.indexOf('bucket_') !== 0) { return; }
+  var row = e.target.closest('.budget-form');
   if (!row) { return; }
-  var fieldInput = row.querySelector('input[name="field"]');
+  var idx = e.target.name.slice('bucket_'.length);
+  var fieldInput = row.querySelector('input[name="field_' + idx + '"]');
   if (!fieldInput) { return; }
   var s = budgetSlug(e.target.value);
   if (s) { fieldInput.setAttribute('list', 'budget-fields-' + s); }
@@ -2312,6 +2390,7 @@ def page_system_status(query):
 # ── Budget (Fidelity Budget Worksheet classification, direct operator request) ──────────────────
 
 MAX_BUDGET_ROWS = 500
+MAX_PROPOSAL_ROWS = 300
 
 BUDGET_SORT_OPTIONS = {
     "date_desc": ("date", "DESC"), "date_asc": ("date", "ASC"),
@@ -2346,6 +2425,14 @@ def budget_known_taxonomy(conn):
     return all_buckets, {b: sorted(fs) for b, fs in fields_by_bucket.items()}
 
 
+def category_known_values(conn):
+    """The flat granular-category vocabulary for AI Review's category-override <datalist> --
+    unlike budget_known_taxonomy()'s bucket/field split, a category has no further nesting to
+    offer per-value."""
+    return sorted(r[0] for r in conn.execute(
+        "SELECT DISTINCT category FROM transactions WHERE category IS NOT NULL"))
+
+
 # connect(readonly=True) opens the DB file by URI with `mode=ro`, which -- unlike a plain
 # read-write connect() -- cannot create a missing file and instead raises sqlite3.OperationalError
 # ("unable to open database file"). Both render functions below check this FIRST and return a
@@ -2358,12 +2445,13 @@ FINANCE_DB_MISSING_NOTE = ('<p class="empty">No transactions imported yet — ru
 
 def render_budget(query):
     """Bucket/payee/account filters and payee/amount sort all arrive as GET query params, the
-    same server-side-filter shape render_backlog's own `state` dropdown already uses -- not a new
-    client-side mechanism. Each row gets its OWN small form (bucket + field as free-text inputs
-    with a <datalist> of the worksheet's own vocabulary, so a future bucket/field the worksheet
-    never named still needs no code change, plus a reviewed checkbox) -- a new interaction shape
-    for this file (every other write route here is a bulk checkbox-select over same-shaped rows,
-    never a per-row inline edit), posting to /budget/classify."""
+    same server-side-filter shape render_backlog's own `state` dropdown used to use -- not a new
+    client-side mechanism. The whole table is ONE form (direct operator request: select multiple
+    rows and bulk-mark them reviewed, or edit several rows' bucket/field/reviewed and save every
+    changed one in a single action), posting to /budget/classify_bulk. Each row's bucket/field
+    inputs stay free-text with a <datalist> of the worksheet's own vocabulary (so a future
+    bucket/field the worksheet never named still needs no code change), same as the single-row
+    form this replaced."""
     if not finance_common.FINANCE_DB.is_file():
         return FINANCE_DB_MISSING_NOTE
     bucket_filter = (query.get("bucket") or [""])[0]
@@ -2376,8 +2464,16 @@ def render_budget(query):
 
     conn = finance_common.connect(readonly=True)
     try:
-        accounts = [r[0] for r in conn.execute(
-            "SELECT DISTINCT account_id FROM transactions ORDER BY account_id")]
+        # account_id alone is the filter/group key, same as before this version -- in practice
+        # never ambiguous across sources: Plaid's own account_id is a ~37-char opaque token,
+        # Privacy's is a card UUID, and CSV-import's is operator-typed text, three shapes that
+        # don't collide. display_name is ONLY for the human-readable label; a.display_name can be
+        # NULL for an account_id finance.db has transactions for but no accounts row (e.g. a
+        # pre-join-era row), so every use below falls back to the raw account_id.
+        account_rows = conn.execute("""
+            SELECT DISTINCT t.account_id, a.display_name FROM transactions t
+            LEFT JOIN accounts a ON a.source = t.source AND a.account_id = t.account_id
+        """).fetchall()
         all_buckets, fields_by_bucket = budget_known_taxonomy(conn)
 
         where = ["1=1"]
@@ -2395,10 +2491,11 @@ def render_budget(query):
             params.append(account_filter)
 
         sql = f"""
-            SELECT t.source, t.txn_id, t.date, t.account_id, t.payee_raw, t.amount_cents,
-                   t.category, b.bucket, b.field, b.classified_by, b.reviewed
+            SELECT t.source, t.txn_id, t.date, t.account_id, a.display_name, t.payee_raw,
+                   t.amount_cents, t.category, b.bucket, b.field, b.classified_by, b.reviewed
             FROM transactions t
             LEFT JOIN budget_classifications b ON b.source = t.source AND b.txn_id = t.txn_id
+            LEFT JOIN accounts a ON a.source = t.source AND a.account_id = t.account_id
             WHERE {' AND '.join(where)}
             ORDER BY {sort_col} {sort_dir}
             LIMIT ?
@@ -2418,9 +2515,10 @@ def render_budget(query):
         sel = " selected" if b == bucket_filter else ""
         bucket_opts.append(f'<option value="{esc(b)}"{sel}>{esc(b)}</option>')
     account_opts = ['<option value="">(any)</option>']
-    for a in accounts:
-        sel = " selected" if a == account_filter else ""
-        account_opts.append(f'<option value="{esc(a)}"{sel}>{esc(a)}</option>')
+    for account_id, display_name in sorted(account_rows, key=lambda r: (r[1] or r[0]).lower()):
+        sel = " selected" if account_id == account_filter else ""
+        label = display_name or account_id
+        account_opts.append(f'<option value="{esc(account_id)}"{sel}>{esc(label)}</option>')
     sort_opts = "".join(
         f'<option value="{k}"{" selected" if k == sort else ""}>{esc(k.replace("_", " "))}</option>'
         for k in BUDGET_SORT_OPTIONS)
@@ -2435,15 +2533,24 @@ def render_budget(query):
         f'<button type="submit">show</button></form>'
     )
 
-    note = (f'{len(rows)}{"+" if truncated else ""} of up to {MAX_BUDGET_ROWS} shown. Fixing a '
-            f'category always marks it reviewed; the reviewed checkbox can also be set on its '
-            f'own. A reviewed row is reused to classify future transactions from the same (or a '
-            f'similar) payee automatically — treat it like a standing correction, not a one-off.')
+    note = (f'{len(rows)}{"+" if truncated else ""} of up to {MAX_BUDGET_ROWS} shown. Check rows '
+            f'and "mark selected reviewed" to bulk-approve them as-is, or edit any bucket/field/'
+            f'reviewed cell and hit "save changes" to write every row that actually changed, all '
+            f'in one action -- editing bucket/field always marks that row reviewed, same as '
+            f'before. A reviewed row is reused to classify future transactions from the same (or '
+            f'a similar) payee automatically — treat it like a standing correction, not a '
+            f'one-off.')
 
-    return_to_value = f"/budget?{urllib.parse.urlencode(query, doseq=True)}"
+    # Strip any "saved" param the CURRENT page's own URL already carries (from a previous save's
+    # redirect) before embedding it as this form's own return_to -- found live, real production
+    # logs, 4.2.1: without this, each subsequent save appends ANOTHER "&saved=N" onto a return_to
+    # that already had one, stacking without bound ("saved=1&saved=1&saved=1..." after a few
+    # saves in the same browser session, the old single-row route had the identical bug).
+    return_to_query = {k: v for k, v in query.items() if k != "saved"}
+    return_to_value = f"/budget?{urllib.parse.urlencode(return_to_query, doseq=True)}"
     body_rows = []
-    for (source, txn_id, date, account_id, payee, amount_cents, category, bucket, field,
-         _classified_by, reviewed) in rows:
+    for i, (source, txn_id, date, account_id, display_name, payee, amount_cents, category,
+            bucket, field, _classified_by, reviewed) in enumerate(rows):
         amount = f"{amount_cents / 100:,.2f}"
         if reviewed:
             status = '<span class="pill s-approved">reviewed</span>'
@@ -2452,23 +2559,23 @@ def render_budget(query):
         else:
             status = '<span class="pill">unreviewed</span>'
         field_list_attr = f' list="budget-fields-{budget_slug(bucket)}"' if bucket else ""
-        row_form = (
-            f'<form method="post" action="/budget/classify" class="budget-row">'
-            f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
-            f'<input type="hidden" name="source" value="{esc(source)}">'
-            f'<input type="hidden" name="txn_id" value="{esc(txn_id)}">'
-            f'<input type="hidden" name="return_to" value="{esc(return_to_value)}">'
-            f'<input type="text" name="bucket" list="budget-buckets" '
+        select_cell = f'<input type="checkbox" name="select_{i}" value="1">'
+        classify_cell = (
+            f'<input type="hidden" name="source_{i}" value="{esc(source)}">'
+            f'<input type="hidden" name="txn_id_{i}" value="{esc(txn_id)}">'
+            f'<input type="hidden" name="orig_bucket_{i}" value="{esc(bucket or "")}">'
+            f'<input type="hidden" name="orig_field_{i}" value="{esc(field or "")}">'
+            f'<input type="hidden" name="orig_reviewed_{i}" value="{1 if reviewed else 0}">'
+            f'<input type="text" name="bucket_{i}" list="budget-buckets" '
             f'value="{esc(bucket or "")}" placeholder="(unclassified)" size="20"> '
-            f'<input type="text" name="field"{field_list_attr} '
+            f'<input type="text" name="field_{i}"{field_list_attr} '
             f'value="{esc(field or "")}" size="20"> '
-            f'<label><input type="checkbox" name="reviewed" value="1"'
-            f'{" checked" if reviewed else ""}> reviewed</label> '
-            f'<button type="submit">Save</button></form>'
+            f'<label><input type="checkbox" name="reviewed_{i}" value="1"'
+            f'{" checked" if reviewed else ""}> reviewed</label>'
         )
-        body_rows.append([esc(date), esc(account_id), esc(payee),
+        body_rows.append([select_cell, esc(date), esc(display_name or account_id), esc(payee),
                            f'<span class="num">{amount}</span>', esc(category or ""), status,
-                           row_form])
+                           classify_cell])
 
     # One <datalist> for the bucket column (every known bucket, static ∪ operator-added), plus one
     # PER BUCKET for the field column -- direct operator request: the field column only ever
@@ -2484,9 +2591,144 @@ def render_budget(query):
             + "".join(f'<option value="{esc(f)}">' for f in field_names) + '</datalist>')
     datalists = "".join(datalists)
 
-    return (filter_form + f'<p class="note">{note}</p>' + datalists
-            + table(["date", "account", "payee", "amount", "category", "status", "classify"],
-                    body_rows, numeric={3}))
+    bulk_bar = (
+        '<p class="note">'
+        '<button type="button" data-select="all">select all</button> '
+        '<button type="button" data-select="none">select none</button> '
+        '<span data-count>0</span> selected &nbsp; '
+        '<button type="submit" name="action" value="save_changes">Save changes</button> '
+        '<button type="submit" name="action" value="mark_selected_reviewed" '
+        'data-needs-selection disabled '
+        'data-confirm="Mark {n} selected transaction(s) reviewed?">'
+        'Mark selected reviewed</button>'
+        '</p>'
+    )
+    table_html = table(["", "date", "account", "payee", "amount", "category", "status", "classify"],
+                        body_rows, numeric={4})
+
+    bulk_form = (
+        f'<form method="post" action="/budget/classify_bulk" class="budget-form">'
+        f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+        f'<input type="hidden" name="return_to" value="{esc(return_to_value)}">'
+        f'<input type="hidden" name="row_count" value="{len(rows)}">'
+        f'{bulk_bar}{table_html}{bulk_bar}</form>'
+    )
+
+    return filter_form + f'<p class="note">{note}</p>' + datalists + bulk_form
+
+
+def render_ai_review(query):
+    """S47d's LLM categorization fallback (propose_categories()) queues every verdict it isn't
+    confident enough to auto-apply as category_proposals.state='proposed' -- this is where a
+    human actually resolves that queue (direct operator request: "Dedicated section, and the
+    correction cache."). Each row's category input is prefilled with the LLM's own candidate, free
+    to edit before approving (an override, not just a rubber stamp). Approving a row -- as
+    proposed, or overridden -- both applies it (finance_common.apply_category()) AND teaches the
+    correction cache (set_category_correction()), so tools/hermes-finance-sync.py's own
+    classify_category() never queues the same payee again at ingest time, and every OTHER
+    never-reviewed transaction sharing the exact same payee is fixed too, for free
+    (apply_correction_retroactively()). Rejecting a row leaves transactions.category untouched and
+    writes no correction -- the operator disagreed with THIS candidate, not necessarily with
+    "unclassified." A read-only recent-auto_applied feed below the form gives visibility into what
+    S47d already decided on its own; fixing a wrong one there is a normal Planning-tab edit, not a
+    new undo mechanism."""
+    if not finance_common.FINANCE_DB.is_file():
+        return FINANCE_DB_MISSING_NOTE
+    conn = finance_common.connect(readonly=True)
+    try:
+        known_categories = category_known_values(conn)
+        rows = conn.execute("""
+            SELECT p.source, p.txn_id, t.date, t.payee_raw, t.amount_cents,
+                   p.candidate_category, p.confidence, p.rationale
+            FROM category_proposals p
+            JOIN transactions t ON t.source = p.source AND t.txn_id = p.txn_id
+            WHERE p.state = 'proposed'
+            ORDER BY p.proposed_at DESC
+            LIMIT ?
+        """, (MAX_PROPOSAL_ROWS + 1,)).fetchall()
+        audit_rows = conn.execute("""
+            SELECT t.date, t.payee_raw, t.amount_cents, p.candidate_category, p.confidence,
+                   p.decided_at
+            FROM category_proposals p
+            JOIN transactions t ON t.source = p.source AND t.txn_id = p.txn_id
+            WHERE p.state = 'auto_applied'
+            ORDER BY p.decided_at DESC, p.proposed_at DESC
+            LIMIT 50
+        """).fetchall()
+    finally:
+        conn.close()
+
+    truncated = len(rows) > MAX_PROPOSAL_ROWS
+    rows = rows[:MAX_PROPOSAL_ROWS]
+
+    note = (f'{len(rows)}{"+" if truncated else ""} of up to {MAX_PROPOSAL_ROWS} pending '
+            'proposals shown, newest first. Edit the category before approving to override the '
+            'candidate — either way, approving teaches the correction cache, so the same payee is '
+            'never queued again and every other never-reviewed transaction from it is fixed too. '
+            'Rejecting leaves the transaction unclassified, for Planning to pick up by hand.')
+
+    # Same "saved"/"retro" stacking fix 4.2.1 gave render_budget's own return_to -- both query
+    # params this page's redirect can add must be stripped before being re-embedded, or each
+    # subsequent approve/reject appends another copy without bound.
+    return_to_query = {k: v for k, v in query.items() if k not in ("saved", "retro")}
+    return_to_value = f"/budget?{urllib.parse.urlencode(return_to_query, doseq=True)}"
+
+    category_list = ('<datalist id="review-categories">'
+                      + "".join(f'<option value="{esc(c)}">' for c in known_categories)
+                      + '</datalist>')
+
+    body_rows = []
+    for i, (source, txn_id, date, payee, amount_cents, candidate, confidence,
+            rationale) in enumerate(rows):
+        amount = f"{amount_cents / 100:,.2f}"
+        select_cell = f'<input type="checkbox" name="select_{i}" value="1">'
+        review_cell = (
+            f'<input type="hidden" name="source_{i}" value="{esc(source)}">'
+            f'<input type="hidden" name="txn_id_{i}" value="{esc(txn_id)}">'
+            f'<input type="text" name="category_{i}" list="review-categories" '
+            f'value="{esc(candidate or "")}" size="24">'
+        )
+        body_rows.append([select_cell, esc(date), esc(payee), f'<span class="num">{amount}</span>',
+                           esc(confidence or ""), esc(rationale or ""), review_cell])
+
+    bulk_bar = (
+        '<p class="note">'
+        '<button type="button" data-select="all">select all</button> '
+        '<button type="button" data-select="none">select none</button> '
+        '<span data-count>0</span> selected &nbsp; '
+        '<button type="submit" name="action" value="approve_selected" '
+        'data-needs-selection disabled>Approve selected</button> '
+        '<button type="submit" name="action" value="reject_selected" '
+        'data-needs-selection disabled '
+        'data-confirm="Reject {n} selected proposal(s)? The transaction stays unclassified.">'
+        'Reject selected</button>'
+        '</p>'
+    )
+    table_html = table(["", "date", "payee", "amount", "confidence", "rationale", "category"],
+                        body_rows, numeric={3})
+    bulk_form = (
+        f'<form method="post" action="/budget/review_bulk">'
+        f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+        f'<input type="hidden" name="return_to" value="{esc(return_to_value)}">'
+        f'<input type="hidden" name="row_count" value="{len(rows)}">'
+        f'{bulk_bar}{table_html}{bulk_bar}</form>'
+    )
+
+    audit_body_rows = [
+        [esc(date), esc(payee), f'<span class="num">{amount_cents / 100:,.2f}</span>',
+         esc(candidate or ""), esc(confidence or ""), esc(decided_at or "")]
+        for date, payee, amount_cents, candidate, confidence, decided_at in audit_rows
+    ]
+    audit_table = table(["date", "payee", "amount", "category", "confidence", "auto-applied at"],
+                         audit_body_rows, numeric={2})
+    audit_section = (
+        '<h3>Recently auto-applied (read-only)</h3>'
+        '<p class="note">High-confidence verdicts S47d already applied on its own — fix any of '
+        'these the normal way, in Planning, if one is wrong; nothing here undoes automatically.'
+        '</p>' + audit_table
+    )
+
+    return f'<p class="note">{note}</p>' + category_list + bulk_form + audit_section
 
 
 # The worksheet's own two-tier grouping (FINANCE_TRACKER_DESIGN.md §6a) -- "Income" is this
@@ -2619,28 +2861,61 @@ def render_budget_report(query):
 
 def page_budget(query=None):
     query = query or {}
-    saved = (query.get("saved") or [""])[0] == "1"
-    banner = '<p class="note">Saved.</p>' if saved else ""
+    saved_raw = (query.get("saved") or [""])[0]
+    try:
+        saved_n = int(saved_raw)
+    except ValueError:
+        saved_n = None
+    try:
+        retro_n = int((query.get("retro") or ["0"])[0])
+    except ValueError:
+        retro_n = 0
+    if saved_n is None:
+        banner = ""
+    elif saved_n == 0:
+        banner = '<p class="note">No changes to save.</p>'
+    else:
+        banner = f'<p class="note">Saved {saved_n} row(s).'
+        if retro_n:
+            banner += (f' Also retroactively fixed {retro_n} other never-reviewed transaction(s) '
+                       'from the same payee.')
+        banner += '</p>'
     mode = (query.get("mode") or [""])[0]
-    if mode != "report":
+    if mode not in ("report", "ai_review"):
         mode = "planning"
     tabs = (
         '<p class="mode-tabs">'
         + ('<span class="active">Planning</span>' if mode == "planning"
            else '<a href="/budget?mode=planning">Planning</a>')
+        + ('<span class="active">AI Review</span>' if mode == "ai_review"
+           else '<a href="/budget?mode=ai_review">AI Review</a>')
         + ('<span class="active">Report</span>' if mode == "report"
            else '<a href="/budget?mode=report">Report</a>')
         + '</p>'
     )
-    sync_note = ('<p class="note">Transactions arrive by manual CSV import '
-                 '(<span class="mono">tools/hermes-budget-import.py</span>), not a live sync. '
-                 'The Privacy.com/Plaid/Schwab API integration (FINANCE_TRACKER_DESIGN.md) is '
-                 'still not started, gated on S47a confirming real vendor/account access.</p>')
+    # Corrected 4.2.0 -- this said "not a live sync... still not started" long after
+    # FINANCE_TRACKER_DESIGN.md's S47a-d actually landed; left stale through several budget-tab
+    # edits that never touched this exact paragraph.
+    sync_note = ('<p class="note">Wells Fargo, Fidelity, Merrill Lynch, and Truliant FCU sync '
+                 'live via Plaid, and Privacy.com transactions sync and correlate against the '
+                 'ledger the same way (<span class="mono">tools/hermes-finance-sync.py</span>, '
+                 'FINANCE_TRACKER_DESIGN.md S47b/c/d). Schwab\'s Trader API and Intuit/QuickBooks '
+                 '(§2/§2b) remain not started. A CSV-only path '
+                 '(<span class="mono">tools/hermes-budget-import.py</span>) still works too, for '
+                 'anything outside the live sync\'s coverage.</p>')
     if mode == "report":
         body = banner + tabs + sync_note + section(
             "Budget — Report",
             "A worksheet-shaped view of one month at a time, not a sortable list — see "
             "Planning to fix a category.", lambda: render_budget_report(query))
+    elif mode == "ai_review":
+        body = banner + tabs + sync_note + section(
+            "Budget — AI Review",
+            "S47d's LLM categorization fallback (tools/hermes-finance-sync.py) queues anything "
+            "it isn't confident enough to auto-apply here. Approve (with or without editing the "
+            "category first) or reject each one — approving also teaches the correction cache, "
+            "so the same payee is never queued again.",
+            lambda: render_ai_review(query))
     else:
         body = banner + tabs + sync_note + section(
             "Budget — Planning",
@@ -2735,28 +3010,34 @@ class Handler(BaseHTTPRequestHandler):
                                            f'{esc(type(exc).__name__)}: {esc(exc)}</div>'))
 
     def do_POST(self):
-        """This service's only two write routes.
+        """This service's only three write routes.
 
         A GET never changes state — every write arrives here as a form POST, so a link, a
-        prefetch or a crawler cannot add a monitored ticker or fix a budget category.
-        Body-length cap and CSRF check are shared by both routes below; only the field names and
-        the action taken differ. /budget/classify (direct operator request) is shaped as one
-        form per row rather than a bulk checkbox-select, since each transaction's fix is
-        independent."""
+        prefetch or a crawler cannot add a monitored ticker or bulk-save budget rows.
+        Body-length cap and CSRF check are shared by all three routes below; only the field names
+        and the action taken differ. /budget/classify_bulk (direct operator request, 4.2.0)
+        replaced the original one-form-per-row /budget/classify: the whole visible page of rows
+        now posts as one indexed form (source_N/txn_id_N/bucket_N/field_N/reviewed_N/select_N,
+        0 <= N < row_count), so a bulk "mark selected reviewed" and a multi-row "save changes" are
+        both a single POST rather than N of them. /budget/review_bulk (1.6.0, same "Dedicated
+        section, and the correction cache." request) follows the identical indexed-row shape for
+        AI Review's approve_selected/reject_selected actions."""
         parsed = urllib.parse.urlparse(self.path)
         if not self._authed():
             return
         path = parsed.path.rstrip("/")
-        if path not in ("/market/monitor/add", "/budget/classify"):
+        if path not in ("/market/monitor/add", "/budget/classify_bulk", "/budget/review_bulk"):
             self._send(404, shell("Not found", '<p class="empty">No such route.</p>'))
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             length = -1
-        # Retained at this size (raised from an original 8192-byte cap on 2026-10-25, against a
-        # 400-row bulk-select page this service no longer serves) as real headroom over either
-        # remaining route's body -- a single ticker or budget-row fix never comes close to it.
+        # MAX_BUDGET_ROWS (500) indexed rows, each contributing source_N/txn_id_N/orig_bucket_N/
+        # orig_field_N/orig_reviewed_N/bucket_N/field_N/reviewed_N/select_N -- real headroom over
+        # a full page of worst-case-length values (a long Plaid investment_transaction_id, a long
+        # typed bucket/field string), checked against a real 500-row render before landing on this
+        # size, not guessed.
         if not 0 <= length <= MAX_DECIDE_BODY:
             # The old code redirected here WITHOUT reading the body — on a persistent HTTP/1.1
             # connection, those unread bytes then sat in the socket, and the NEXT request read
@@ -2787,40 +3068,115 @@ class Handler(BaseHTTPRequestHandler):
             self._redirect(f"/market?monitor={result}")
             return
 
-        if path == "/budget/classify":
-            # One row, one form -- a new interaction shape for this file (every other write route
-            # is a bulk checkbox-select over same-shaped rows), so this branch stays its own thing
-            # rather than being squeezed into the task_id/apply_fn shape below.
-            source = (form.get("source") or [""])[0].strip()
-            txn_id = (form.get("txn_id") or [""])[0].strip()
-            bucket = (form.get("bucket") or [""])[0].strip() or None
-            field = (form.get("field") or [""])[0].strip() or None
-            reviewed_checked = (form.get("reviewed") or [""])[0] == "1"
+        if path == "/budget/classify_bulk":
+            action = (form.get("action") or [""])[0]
             return_to = (form.get("return_to") or [""])[0]
             if not (return_to == "/budget" or return_to.startswith("/budget?")):
                 return_to = "/budget"
-            who = tailnet_identity(self.headers)
-            if not source or not txn_id:
-                log(f"/budget/classify refused: missing source/txn_id from {who or 'unidentified'}")
-                self._redirect(return_to)
-                return
-            conn = finance_common.connect(readonly=True)
             try:
-                existing = conn.execute(
-                    "SELECT bucket, field FROM budget_classifications WHERE source=? AND txn_id=?",
-                    (source, txn_id)).fetchone()
+                row_count = int((form.get("row_count") or ["0"])[0])
+            except ValueError:
+                row_count = 0
+            who = tailnet_identity(self.headers)
+            changed = 0
+            for i in range(row_count):
+                source = (form.get(f"source_{i}") or [""])[0].strip()
+                txn_id = (form.get(f"txn_id_{i}") or [""])[0].strip()
+                if not source or not txn_id:
+                    continue  # a malformed/truncated row is skipped, not fatal to the rest
+                bucket = (form.get(f"bucket_{i}") or [""])[0].strip() or None
+                field = (form.get(f"field_{i}") or [""])[0].strip() or None
+                reviewed_checked = (form.get(f"reviewed_{i}") or [""])[0] == "1"
+                if action == "mark_selected_reviewed":
+                    if (form.get(f"select_{i}") or [""])[0] != "1":
+                        continue
+                    # Bulk-approve as shown: whatever bucket/field this row currently carries
+                    # (its stored value, or an in-progress edit the operator made before
+                    # selecting it) is accepted, forcing reviewed regardless of the checkbox --
+                    # the whole point of this button is "yes, this one's right."
+                    finance_common.set_budget_classification(txn_id, source, bucket, field, True,
+                                                              who=who)
+                    changed += 1
+                    continue
+                # action == "save_changes" (the default/only other real value): only a row whose
+                # bucket/field/reviewed actually differs from what the page was rendered with gets
+                # written -- an untouched row sitting on the same page is left alone, so it never
+                # gets its classified_by silently flipped from "rule"/"reviewed_match" to "manual"
+                # just because it shared a bulk submission with rows that WERE edited.
+                orig_bucket = (form.get(f"orig_bucket_{i}") or [""])[0].strip() or None
+                orig_field = (form.get(f"orig_field_{i}") or [""])[0].strip() or None
+                orig_reviewed = (form.get(f"orig_reviewed_{i}") or ["0"])[0] == "1"
+                if (bucket, field, reviewed_checked) == (orig_bucket, orig_field, orig_reviewed):
+                    continue
+                # Same rule the single-row route used: changing bucket/field always implies
+                # reviewed, regardless of the checkbox -- the operator just made a decision.
+                reviewed = (True if (bucket, field) != (orig_bucket, orig_field)
+                            else reviewed_checked)
+                finance_common.set_budget_classification(txn_id, source, bucket, field, reviewed,
+                                                          who=who)
+                changed += 1
+            log(f"/budget/classify_bulk: action={action!r} {changed} of {row_count} row(s) "
+                f"changed by {who or 'unidentified'}")
+            base = return_to[:-1] if return_to.endswith("?") else return_to
+            self._redirect(f"{base}{'&' if '?' in base else '?'}saved={changed}")
+            return
+
+        if path == "/budget/review_bulk":
+            action = (form.get("action") or [""])[0]
+            return_to = (form.get("return_to") or [""])[0]
+            if not (return_to == "/budget" or return_to.startswith("/budget?")):
+                return_to = "/budget"
+            try:
+                row_count = int((form.get("row_count") or ["0"])[0])
+            except ValueError:
+                row_count = 0
+            who = tailnet_identity(self.headers)
+            budget_rules, _bb_bad = finance_common.load_budget_buckets()
+            now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            changed = 0
+            retro_fixed = 0
+            conn = finance_common.connect(readonly=False)
+            try:
+                for i in range(row_count):
+                    if (form.get(f"select_{i}") or [""])[0] != "1":
+                        continue
+                    source = (form.get(f"source_{i}") or [""])[0].strip()
+                    txn_id = (form.get(f"txn_id_{i}") or [""])[0].strip()
+                    if not source or not txn_id:
+                        continue  # a malformed/truncated row is skipped, not fatal to the rest
+                    if action == "approve_selected":
+                        category = (form.get(f"category_{i}") or [""])[0].strip()
+                        if not category:
+                            # Cleared entirely: stays queued for next time, never guessed.
+                            continue
+                        payee_row = conn.execute(
+                            "SELECT payee_raw FROM transactions WHERE source = ? AND txn_id = ?",
+                            (source, txn_id)).fetchone()
+                        if payee_row is None:
+                            continue
+                        payee = payee_row[0]
+                        finance_common.apply_category(conn, source, txn_id, payee, category,
+                                                        budget_rules)
+                        conn.execute(
+                            "UPDATE category_proposals SET state = 'approved', decided_at = ? "
+                            "WHERE source = ? AND txn_id = ?", (now, source, txn_id))
+                        finance_common.set_category_correction(payee, category)
+                        retro_fixed += finance_common.apply_correction_retroactively(
+                            conn, payee, category, budget_rules, skip={(source, txn_id)})
+                        changed += 1
+                    elif action == "reject_selected":
+                        conn.execute(
+                            "UPDATE category_proposals SET state = 'rejected', decided_at = ? "
+                            "WHERE source = ? AND txn_id = ?", (now, source, txn_id))
+                        changed += 1
+                conn.commit()
             finally:
                 conn.close()
-            old_bucket, old_field = existing if existing else (None, None)
-            # A fix implies review: changing bucket/field always stamps reviewed, regardless of
-            # the checkbox: the operator just made a decision, not reaffirmed an old one.
-            reviewed = True if (bucket, field) != (old_bucket, old_field) else reviewed_checked
-            finance_common.set_budget_classification(txn_id, source, bucket, field, reviewed,
-                                                      who=who)
-            log(f"/budget/classify: {source}:{txn_id} -> bucket={bucket!r} field={field!r} "
-                f"reviewed={reviewed} by {who or 'unidentified'}")
+            log(f"/budget/review_bulk: action={action!r} {changed} of {row_count} row(s) changed "
+                f"({retro_fixed} retroactively fixed) by {who or 'unidentified'}")
             base = return_to[:-1] if return_to.endswith("?") else return_to
-            self._redirect(f"{base}{'&' if '?' in base else '?'}saved=1")
+            sep = '&' if '?' in base else '?'
+            self._redirect(f"{base}{sep}saved={changed}&retro={retro_fixed}")
             return
 
     def _redirect(self, location):
@@ -2842,8 +3198,8 @@ def main():
         sys.exit(f"refusing to bind {BIND!r} — FLEETOPS_UI_BIND must be a specific loopback or "
                  f"tailnet address")
     log(f"listening on {BIND}:{PORT} "
-        f"(reports read-only; write routes /market/monitor/add [armed], /budget/classify "
-        f"[armed -- finance.db])")
+        f"(reports read-only; write routes /market/monitor/add [armed], /budget/classify_bulk "
+        f"[armed -- finance.db], /budget/review_bulk [armed -- finance.db])")
     ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
 
 

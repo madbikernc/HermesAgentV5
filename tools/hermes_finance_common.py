@@ -1,5 +1,78 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-10) — direct operator request ("Dedicated section, and the correction cache."),
+# after being asked to choose between a dedicated AI Review section vs. folding review into the
+# existing Planning tab, and a correction-cache vs. fine-tuning feedback loop: added the correction
+# cache itself. New `category_corrections` table (payee_norm PRIMARY KEY), plus
+# find_category_correction() (exact-then-longest-substring lookup, mirrors find_reviewed_match()'s
+# own precedence over the bucket/field layer), classify_category() (composes the correction cache
+# ahead of categorize_transaction()'s static rules, mirrors classify_budget()'s shape),
+# set_category_correction() (the one write path, upserts a human's AI-Review decision), and
+# apply_correction_retroactively() (bulk-fixes every other never-proposed transaction sharing the
+# exact same normalized payee, for free, the same value find_reviewed_match() already gives the
+# bucket/field layer). apply_category() moved here verbatim from tools/hermes-finance-sync.py,
+# where it originated (S47d) -- hermes-fleetops-ui.py's new AI Review approve/override action is a
+# second FILE needing it, not just a second call site in the same one, which is what actually
+# earns a shared-module move rather than a speculative one. Checked real table sizes
+# (transactions: 5,603 rows; category_proposals: 225) before trusting apply_correction_retroactively()'s
+# NOT EXISTS correlated subquery -- this project's own CLAUDE.md 1.19.0 entry records an identical
+# pattern pegging a live service's CPU for 3m44s against a 2-million-row table elsewhere in the
+# fleet; finance.db is ~4 orders of magnitude smaller, so no special-case optimization is needed
+# here. Benchmark-evaluation call: not needed -- no new model call, this is pure SQL acting on
+# category_proposals rows an earlier LLM call already produced, same reasoning already recorded for
+# the Budget bulk-edit UI work.
+#
+# 1.5.1 (2026-12-10) — live-verified category_pool() against the real backlog, same day as 1.5.0:
+# a real sample run (tools/hermes-finance-sync.py's own 1.2.1 changelog) showed the LLM
+# categorizer guessing a confident but fabricated consumer category ('Groceries') for a real
+# `PWP*Privacy...` bank-authorization line -- generic ledger text that never carries a real
+# merchant name, correlate_privacy()'s own domain to resolve (via Privacy's clearer merchant
+# descriptor) or correctly leave as a named anomaly, never the categorizer's to guess at. 319 real
+# rows matched this pattern live, confirming real exposure, not a hypothetical. Fixed by excluding
+# `payee_raw LIKE '%PRIVACY%'` rows from the pool outright, the same scoping pattern
+# correlate_privacy() already uses for its own candidates.
+#
+# 1.5.0 (2026-12-10) — S47d starts: the LLM categorization fallback (§6), same shape as
+# MARKET_WATCH_DESIGN.md S38h's own tag-scout, read from the real current code (tools/
+# hermes-market-sync.py) rather than re-derived from the design doc alone. New `category_proposals`
+# table -- one real deviation from §7's own sketch, deliberate and documented: that sketch gave it
+# `UNIQUE(txn_id)` alone, but every other table here keys on (source, txn_id), the same composite
+# identity this schema already uses everywhere else; adopted that instead, with the matching
+# FOREIGN KEY. sanitize_llm_input() copied verbatim from hermes_market_common.py's own copy (itself
+# copied from hermes_rag_common.py for the same reason: avoiding that module's RAG-venv-only
+# sqlite_vec import dependency) rather than re-implemented -- same text, same behavior, same
+# "every real LLM-call site in this fleet runs even trivial-looking input through this first" rule.
+# category_pool() mirrors tag_scout_pool()'s own dedup shape: every (source, txn_id) with category
+# IS NULL and no row yet in category_proposals (any state) -- recording every verdict, including a
+# low-confidence/"other" one, is what keeps the pool shrinking run over run instead of re-asking
+# the same transaction forever.
+#
+# 1.4.0 (2026-12-10) — S47c starts for real: tools/hermes-finance-sync.py's Privacy.com half has
+# no per-item cursor the way Plaid's plaid_items table gives it (§7's own schema sketch already
+# named this gap -- `sync_state`, `[PROPOSED]`). Built now: `sync_state(source, account_id,
+# last_synced_date)`, get_sync_watermark()/set_sync_watermark() -- Privacy.com's own pull has no
+# natural per-institution key the way a Plaid Item does, so it uses the sentinel account_id
+# 'privacy-com-api' (the same string as its own Vaultwarden item name) to mean "the whole account's
+# last successful pull," rather than inventing a second identifier for a single credential.
+#
+# 1.3.0 (2026-12-10) — S47b's Plaid ingest half continues, now that all four institutions are
+# actually linked live: new tools/hermes-finance-sync.py needs to know which items are linked and
+# to advance each one's sync progress. get_plaid_items() reads every plaid_items row (read-only --
+# the access_token itself stays in Vaultwarden, never returned here); update_plaid_sync_state()
+# advances an item's transactions_cursor and stamps last_synced_at, mirroring
+# set_budget_classification()'s "one function holds the non-read-only connection" role for this
+# table, same as record_plaid_item() already does for a fresh link.
+#
+# 1.2.0 (2026-12-09) — S47b's Plaid ingest half starts: FINANCE_TRACKER_DESIGN.md's §2d gates
+# cleared same day (all four of the operator's named institutions confirmed, Plaid Trial account
+# live, `plaid-api` Vaultwarden credentials in place) make this the first time any live-vendor
+# table is actually needed. New `plaid_items` table -- deliberately NOT the access_token itself
+# (that stays in its own `plaid-item-<slug>` Vaultwarden item per §12, written by the new
+# tools/hermes-finance-auth-setup.py), just the operational/sync-state half: which institutions are
+# linked, which vault item holds their credential, and (once hermes-finance-sync.py's own daily
+# pull exists) the `/transactions/sync` cursor for incremental pulls. Same secrets-vs-state split
+# this file already draws for `accounts`/`transactions` vs. Vaultwarden's Intuit/Schwab items.
 #
 # 1.1.0 (2026-11-23) — direct operator request: turn Fidelity's "Budget Worksheet.pdf" into a
 # working classification layer on top of S47c's existing granular categorizer, per
@@ -88,10 +161,12 @@ WORKSHEET_TAXONOMY = {
 # file's own `connect()` docstring for the read/write split this mirrors.
 FINANCE_DB = Path(os.environ.get("FINANCE_DB", "/mnt/hermes-data/finance/finance.db"))
 
-# Only `accounts`/`transactions` (§7's own spec) and the new `budget_classifications` table are
-# created here. Deliberately NOT yet created: `category_rules`, `category_proposals`,
-# `plaid_items`, `schwab_auth`, `recurring_charges`, `report_items` -- those stay deferred to when
-# S47b/d actually need them; an unused table is worse than a missing one.
+# `accounts`/`transactions` (§7's own spec), `budget_classifications`, `plaid_items`,
+# `category_proposals` (S47d), and now `category_corrections` (the correction cache a human's own
+# AI Review decision feeds, direct operator request) are created here. Deliberately still NOT
+# created: `category_rules`, `schwab_auth`, `recurring_charges`, `report_items` -- those stay
+# deferred to when the Schwab ingest half actually needs them; an unused table is worse than a
+# missing one.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     account_id        TEXT NOT NULL,
@@ -127,6 +202,38 @@ CREATE TABLE IF NOT EXISTS budget_classifications (
     reviewed_at     TEXT,
     PRIMARY KEY (source, txn_id),
     FOREIGN KEY (source, txn_id) REFERENCES transactions(source, txn_id)
+);
+CREATE TABLE IF NOT EXISTS plaid_items (
+    item_id             TEXT NOT NULL PRIMARY KEY,
+    institution_slug    TEXT NOT NULL UNIQUE,
+    institution_name    TEXT NOT NULL,
+    vault_item          TEXT NOT NULL,
+    linked_at           TEXT NOT NULL,
+    last_synced_at      TEXT,
+    transactions_cursor TEXT
+);
+CREATE TABLE IF NOT EXISTS sync_state (
+    source           TEXT NOT NULL,
+    account_id       TEXT NOT NULL,
+    last_synced_date TEXT NOT NULL,
+    PRIMARY KEY (source, account_id)
+);
+CREATE TABLE IF NOT EXISTS category_proposals (
+    source             TEXT NOT NULL,
+    txn_id             TEXT NOT NULL,
+    candidate_category TEXT NOT NULL,
+    rationale          TEXT NOT NULL,
+    confidence         TEXT NOT NULL,
+    state              TEXT NOT NULL,
+    proposed_at        TEXT NOT NULL,
+    decided_at         TEXT,
+    PRIMARY KEY (source, txn_id),
+    FOREIGN KEY (source, txn_id) REFERENCES transactions(source, txn_id)
+);
+CREATE TABLE IF NOT EXISTS category_corrections (
+    payee_norm   TEXT NOT NULL PRIMARY KEY,
+    category     TEXT NOT NULL,
+    corrected_at TEXT NOT NULL
 );
 """
 
@@ -347,3 +454,250 @@ def set_budget_classification(txn_id, source, bucket, field, reviewed, who=""):
         con.commit()
     finally:
         con.close()
+
+
+def record_plaid_item(item_id, institution_slug, institution_name, vault_item):
+    """Called once by tools/hermes-finance-auth-setup.py right after a real Plaid Link exchange
+    succeeds -- records which institution is now linked and which Vaultwarden item holds its
+    access_token (never stored here; see this module's own 1.2.0 changelog). Upserts on
+    institution_slug so re-linking the same institution (a lapsed consent, §2a's `[RISK]`) replaces
+    its row rather than creating a duplicate -- the new item_id naturally differs from the old one
+    once Plaid issues a fresh Item, so item_id itself stays the PRIMARY KEY of the live row only."""
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    con = connect(readonly=False)
+    try:
+        con.execute("DELETE FROM plaid_items WHERE institution_slug = ? AND item_id != ?",
+                    (institution_slug, item_id))
+        con.execute("""
+            INSERT INTO plaid_items (item_id, institution_slug, institution_name, vault_item, linked_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (item_id) DO UPDATE SET
+                institution_slug=excluded.institution_slug, institution_name=excluded.institution_name,
+                vault_item=excluded.vault_item, linked_at=excluded.linked_at
+        """, (item_id, institution_slug, institution_name, vault_item, now))
+        con.commit()
+    finally:
+        con.close()
+
+
+def get_plaid_items():
+    """Every linked Plaid item, read-only -- everything tools/hermes-finance-sync.py needs to sync
+    each one (item_id, institution_slug, institution_name, vault_item, transactions_cursor,
+    last_synced_at) and nothing it doesn't; the access_token itself stays in Vaultwarden."""
+    con = connect(readonly=True)
+    try:
+        rows = con.execute("""
+            SELECT item_id, institution_slug, institution_name, vault_item,
+                   transactions_cursor, last_synced_at
+            FROM plaid_items
+        """).fetchall()
+    finally:
+        con.close()
+    cols = ("item_id", "institution_slug", "institution_name", "vault_item",
+            "transactions_cursor", "last_synced_at")
+    return [dict(zip(cols, row)) for row in rows]
+
+
+def update_plaid_sync_state(item_id, transactions_cursor):
+    """Called by tools/hermes-finance-sync.py after a /transactions/sync page (or full pass)
+    completes for one item -- advances its cursor so the next call picks up where this one left
+    off, and stamps last_synced_at. Never touches access_token/vault_item -- those are set once, at
+    link time, by record_plaid_item()."""
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    con = connect(readonly=False)
+    try:
+        con.execute("""
+            UPDATE plaid_items SET transactions_cursor = ?, last_synced_at = ?
+            WHERE item_id = ?
+        """, (transactions_cursor, now, item_id))
+        con.commit()
+    finally:
+        con.close()
+
+
+def get_sync_watermark(source, account_id):
+    """The last successfully-synced date for a non-Plaid source with no cursor of its own (§7:
+    sync_state), or None if this (source, account_id) has never synced. tools/hermes-finance-sync.py's
+    Privacy.com half uses the sentinel account_id 'privacy-com-api' -- see this module's own 1.4.0
+    changelog for why."""
+    con = connect(readonly=True)
+    try:
+        row = con.execute(
+            "SELECT last_synced_date FROM sync_state WHERE source = ? AND account_id = ?",
+            (source, account_id),
+        ).fetchone()
+    finally:
+        con.close()
+    return row[0] if row else None
+
+
+def set_sync_watermark(source, account_id, last_synced_date):
+    con = connect(readonly=False)
+    try:
+        con.execute("""
+            INSERT INTO sync_state (source, account_id, last_synced_date) VALUES (?, ?, ?)
+            ON CONFLICT (source, account_id) DO UPDATE SET last_synced_date=excluded.last_synced_date
+        """, (source, account_id, last_synced_date))
+        con.commit()
+    finally:
+        con.close()
+
+
+def sanitize_llm_input(s, max_len=4000):
+    """Copied verbatim from hermes_market_common.py's own copy (itself copied from
+    hermes_rag_common.py to avoid that module's RAG-venv-only sqlite_vec import dependency).
+    Strips non-printables, truncates. Every real LLM-call site in this fleet runs even
+    trivial-looking input through this first; a payee string scraped from a bank feed is no
+    exception."""
+    s = "".join(ch if ch.isprintable() or ch == "\n" else " " for ch in s)
+    return s[:max_len]
+
+
+def category_pool(con):
+    """[(source, txn_id, payee_raw, amount_cents), ...] -- every transaction whose granular
+    category is still NULL (the rule chain in categorize_transaction() found no match, including
+    after §5's correlation enrichment had its own chance to fill it) and that has never been
+    classified before (any state in category_proposals, including a low-confidence/"other" one).
+    Same dedup shape as hermes_market_common.py's own tag_scout_pool(): recording EVERY verdict,
+    not just the confident ones, is what keeps this pool shrinking run over run instead of
+    re-asking the same transaction forever.
+
+    Excludes any row whose own payee_raw looks like a Privacy.com funding pull (`PWP*Privacy...`,
+    the same LIKE pattern correlate_privacy() itself scopes its candidates with) -- live-verified
+    finding, S47d: this ledger-side text is always a generic bank authorization string, never a
+    real merchant name, so an LLM guessing a consumer category straight from it produces a
+    confident-sounding but fabricated answer (seen live: a real funding-pull line guessed
+    'Groceries' at high confidence). Matching correlate_privacy() is this text's own correct
+    classifier -- it either resolves a real category via Privacy's own clearer merchant
+    descriptor, or correctly leaves the row as §5's own named anomaly for a human, never for an
+    LLM to paper over with a plausible guess. 319 real rows matched this pattern live when the
+    gap was found, confirming this is not a hypothetical edge case."""
+    already_classified = {(r[0], r[1]) for r in con.execute(
+        "SELECT source, txn_id FROM category_proposals")}
+    rows = con.execute("""
+        SELECT source, txn_id, payee_raw, amount_cents FROM transactions
+        WHERE category IS NULL AND payee_raw NOT LIKE '%PRIVACY%'
+        ORDER BY source, txn_id
+    """).fetchall()
+    return [r for r in rows if (r[0], r[1]) not in already_classified]
+
+
+def find_category_correction(conn, payee_raw):
+    """The correction cache (direct operator request, hermes-fleetops-ui.py's new AI Review
+    section): a human's own confirmed category for a specific real payee, approved or typed as an
+    override over one of S47d's LLM proposals, treated like a RAG result -- exactly the same
+    precedence find_reviewed_match() already gives the bucket/field layer. Exact match on the
+    normalized payee wins outright; otherwise the LONGEST corrected payee that is a substring of
+    the new one (or vice versa) wins, so a short, generic correction can't swallow an unrelated
+    longer payee. Plain substring matching, not embeddings -- consistent with every other matcher
+    in this codebase. Returns a category string, or None if nothing matches."""
+    target = normalize_payee(payee_raw)
+    if not target:
+        return None
+    rows = conn.execute("SELECT payee_norm, category FROM category_corrections").fetchall()
+    best = None
+    best_len = -1
+    for payee_norm, category in rows:
+        if not payee_norm:
+            continue
+        if payee_norm == target:
+            return category
+        if payee_norm in target or target in payee_norm:
+            if len(payee_norm) > best_len:
+                best, best_len = category, len(payee_norm)
+    return best
+
+
+def classify_category(conn, payee_raw, category_rules):
+    """The granular category for a transaction at ingest time: a human's own confirmed correction
+    first (find_category_correction(), the same precedence classify_budget() already gives
+    find_reviewed_match() over its own static rule chain), then categorize_transaction()'s static
+    keyword rules, then None -- left for S47d's LLM fallback/category_pool() to pick up, exactly
+    as before this correction cache existed."""
+    corrected = find_category_correction(conn, payee_raw)
+    if corrected is not None:
+        return corrected
+    return categorize_transaction(payee_raw, category_rules)
+
+
+def set_category_correction(payee_raw, category):
+    """Upserts a human-confirmed payee->category correction (AI Review's approve/override action)
+    into the cache find_category_correction() reads -- the one function that holds a non-read-only
+    connection for this table, mirroring set_budget_classification()'s role for the bucket/field
+    layer. A blank/unparseable payee is a no-op, not an error: there is nothing useful to key a
+    correction on."""
+    payee_norm = normalize_payee(payee_raw)
+    if not payee_norm:
+        return
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    con = connect(readonly=False)
+    try:
+        con.execute("""
+            INSERT INTO category_corrections (payee_norm, category, corrected_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT (payee_norm) DO UPDATE SET
+                category=excluded.category, corrected_at=excluded.corrected_at
+        """, (payee_norm, category, now))
+        con.commit()
+    finally:
+        con.close()
+
+
+def apply_category(con, source, txn_id, payee, category, budget_rules):
+    """Sets a transaction's granular category and refreshes its budget_classifications row to
+    match (classify_budget()), unless the operator has already reviewed that row -- shared by
+    correlate_privacy()'s enrichment path, propose_categories()'s auto-apply path, and
+    hermes-fleetops-ui.py's AI Review approve/override action: the three places outside of first
+    ingest (upsert_transaction) that can set a category after the fact. Moved here from
+    tools/hermes-finance-sync.py (where it originated, S47d) once a third real call site -- a
+    second FILE, not just a second call inside the same one -- needed it; not speculative."""
+    con.execute("UPDATE transactions SET category = ? WHERE source = ? AND txn_id = ?",
+                 (category, source, txn_id))
+    reviewed_row = con.execute(
+        "SELECT reviewed FROM budget_classifications WHERE source = ? AND txn_id = ?",
+        (source, txn_id)).fetchone()
+    if reviewed_row is not None and reviewed_row[0]:
+        return
+    bucket, field, classified_by, reviewed = classify_budget(con, category, payee, budget_rules)
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    con.execute("""
+        INSERT INTO budget_classifications
+            (source, txn_id, bucket, field, classified_by, reviewed, classified_at, reviewed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (source, txn_id) DO UPDATE SET
+            bucket=excluded.bucket, field=excluded.field, classified_by=excluded.classified_by,
+            reviewed=excluded.reviewed, classified_at=excluded.classified_at,
+            reviewed_at=excluded.reviewed_at
+    """, (source, txn_id, bucket, field, classified_by, reviewed, now, now if reviewed else None))
+
+
+def apply_correction_retroactively(con, payee_raw, category, budget_rules, skip=()):
+    """Once a human confirms payee_raw -> category (AI Review's approve/override), every OTHER
+    transaction from the same normalized payee that S47d's LLM fallback has never yet looked at
+    (category IS NULL, no category_proposals row in ANY state) is fixed too, for free -- the same
+    real value find_reviewed_match()/the reviewed-match layer already gives bucket/field
+    corrections, now extended to the granular category layer. Deliberately EXACT normalized-payee
+    match only, unlike find_category_correction()'s own fuzzy substring matching for a single new
+    transaction at ingest time: this sweep can touch many rows in one bulk action with no
+    individual review, so it stays conservative rather than risking a short/generic correction
+    swallowing an unrelated payee at scale. Never touches a row the LLM already queued or decided
+    on -- that row surfaces in AI Review normally, for the operator to resolve by hand once.
+    `skip` excludes the (source, txn_id) pair(s) the caller is already applying this same
+    correction to directly, so they're never double-counted. Returns how many rows were fixed."""
+    payee_norm = normalize_payee(payee_raw)
+    if not payee_norm:
+        return 0
+    rows = con.execute("""
+        SELECT t.source, t.txn_id, t.payee_raw FROM transactions t
+        WHERE t.category IS NULL
+          AND LOWER(TRIM(t.payee_raw)) = ?
+          AND NOT EXISTS (SELECT 1 FROM category_proposals p
+                          WHERE p.source = t.source AND p.txn_id = t.txn_id)
+    """, (payee_norm,)).fetchall()
+    fixed = 0
+    for source, txn_id, row_payee in rows:
+        if (source, txn_id) in skip:
+            continue
+        apply_category(con, source, txn_id, row_payee, category, budget_rules)
+        fixed += 1
+    return fixed

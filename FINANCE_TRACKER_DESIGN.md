@@ -1,6 +1,6 @@
 # Firmament Finance Tracker — Target Design
 
-**Version:** 1.7.0
+**Version:** 2.2.0
 
 **Status:** Planned, not executed. Direct operator request, 2026-11-19. `IMPLEMENTATION_PLAN.md`'s **S47**
 is the stage that tracks building this and points back here for the full spec — the same split S23/S38/
@@ -123,21 +123,27 @@ the fact that makes this tractable for a personal project — Plaid opened a gen
 for developer teams created on or after 2026-04-15: real production account data, up to 10 linked accounts
 ("Items"), across an eight-product bundle (Transactions, Auth, Balance, Identity, Assets, Liabilities,
 Investments, Statements), with no sales process. Six institutions fits well inside the 10-Item cap.
-`[UNKNOWN]`, confirm before building: whether the Plaid developer team used for this build actually
-qualifies for Trial — a team created before 2026-04-15 falls back to the older, smaller "Limited
-Production" free tier (a 200-live-API-call-per-product cap instead of an Item cap, materially tighter).
+**`[DECIDED]`, confirmed 2026-12-09: a Plaid account already exists, on the Trial plan.** Direct operator
+statement first that an account exists ("Free, personal"), then a direct follow-up confirming it's
+**Trial** specifically — real production data, 10-Item cap, no per-product call limit, and (per §2's own
+reading of the Trial product list) Investments already included in the bundle. Fully clears the tier
+ambiguity this row previously carried; the older, tighter Limited Production tier does not apply here.
+Six institutions, even all of §2a's original named six, fit well inside the 10-Item cap. **Still open,
+independent of tier**: Plaid's billing docs separately note Fidelity specifically may need its own
+explicit access request via the Dashboard's OAuth-institutions page — worth checking once real building
+starts, not assumed clear just because the plan itself is confirmed.
 
-**Per-institution coverage, checked against what evidence exists today — confirmed for two, not yet
-confirmed for four:**
+**Per-institution coverage, checked against what evidence exists today — confirmed for five of six,
+Citibank the one still unconfirmed (§2d has the 2026-12-09 re-check and its evidence bar):**
 
 | Institution | Status | Evidence |
 |---|---|---|
 | Chase (credit card) | `[DECIDED]` | JPMorganChase and Plaid have a live, formally renewed (September 2025) data-access agreement; Plaid's own October 2026 changelog references Chase-specific OAuth consent-expiration handling, confirming the integration is live and current, not legacy/deprecated. |
 | Wells Fargo (bank) | `[DECIDED]` | Plaid publishes its own dedicated institution page for Wells Fargo — one of its flagship, long-supported connections. |
 | Citibank (credit card) | `[PROPOSED]`, unconfirmed | Citi is reputed to be one of the most commonly Plaid-supported card issuers, but no independent confirmation was found in this research pass. Check the Plaid Dashboard's institution search (or the `/institutions/search` endpoint) before relying on it. |
-| Truliant Federal Credit Union | `[UNKNOWN]` | Two third-party aggregator-tracking sites list it as Plaid-supported; one of the same two also lists it under Mastercard Open Banking (formerly Finicity) as an alternate network. Neither is Plaid's own authoritative source. Confirm directly; Finicity/Mastercard Open Banking is the named fallback if Plaid itself does not cover it. |
-| Fidelity | `[PROPOSED]`, unconfirmed | One third-party forum report describes a successful Plaid-based link to a Fidelity account. Fidelity holdings/transactions require Plaid's **Investments** product specifically, not standard Transactions — confirm both that Fidelity is supported and that Investments is actually included in whatever Plaid tier applies (research found conflicting evidence: one older Plaid support article excludes Investments from the Trial plan, a newer Plaid billing/pricing page includes it in the eight-product Trial bundle). |
-| Merrill Lynch | `[UNKNOWN]` | No evidence found either way in this research pass. Merrill is Bank of America's brokerage arm; BofA itself is a large, closely-tracked institution, but this specific brokerage sub-brand's coverage was not independently confirmed. Confirm directly. |
+| Truliant Federal Credit Union | `[DECIDED]`, confirmed 2026-12-09 (§2d) | Plaid's own official, downloadable institution-coverage CSV (`us_institution_coverage.csv`, generated 2026-10-16) lists `ins_109917,Truliant Federal Credit Union` with `transactions=1` (and `auth`/`balance`/`transfer`=1; `investments=0`, expected — it's a credit union, not a brokerage). This is Plaid's own primary data, not a third-party tracker — supersedes the `[UNKNOWN]` third-party-only evidence this row previously carried. |
+| Fidelity | `[DECIDED]`, confirmed 2026-12-09 (§2d) | Same official CSV: `ins_12,Fidelity` shows both `transactions=1` **and** `investments=1`. This directly resolves the Investments-tier ambiguity this row previously flagged — Fidelity's coverage of the Investments product is confirmed at the institution level, independent of which Plaid plan/tier is used (plan tier still gates *access*, not institution-level support — see §2's Trial-plan product list). |
+| Merrill Lynch | `[DECIDED]`, confirmed 2026-12-09, institution corrected 2026-12-10 (§2d) | Settled via a live `/institutions/search` call against the operator's own real, production Plaid credentials: three Merrill-named institutions exist (`ins_115610` "Merrill", `ins_116278` "Merrill Lynch - Benefits", `ins_118645` "Ascensus - Merrill Lynch"), all three carrying both `transactions` and `investments`. Which one is the operator's own account was guessed wrong on naming convention alone at first (plain name assumed personal brokerage); **direct operator correction 2026-12-10: the real accounts are held through the Benefits-branded login, `ins_116278`.** Coverage was never in doubt — only which of the three candidates was correctly identified. |
 
 **Mechanics, once an institution is confirmed covered.** Plaid Link — a hosted widget, not a backend-only
 flow — runs once per institution: the operator completes that institution's real login inside Plaid's own
@@ -258,6 +264,64 @@ confirmed, final answer — no API exists to build against — rather than an op
 
 ---
 
+## 2d. §2a re-check, direct operator statement: Simplifi is replaceable once Plaid covers four named
+institutions `[DECIDED]` for all four — Fidelity/Truliant via the official CSV, Wells Fargo already,
+Merrill Lynch via a live production API call against the operator's own real credentials
+
+**Direct operator statement, 2026-12-09: "Simplifi is mostly useful for access to my multiple Wells
+Fargo, Fidelity, Merrill Lynch, TruLiant accounts. If options for those can be pursued, Simplifi is no
+longer needed for me."** This materially narrows and de-risks §2's blocking Intuit/QuickBooks question
+for the operator's *actual* need, independent of whether it's ever answered: Simplifi (§2c, no API, CSV
+only) is the operator's real day-to-day tool for exactly these four institutions, and once Plaid covers
+all four directly, nothing about Simplifi or Intuit/QuickBooks remains load-bearing for the operator's
+own use. §2's Intuit question still has standing value — QuickBooks may cover other accounts §2a's six
+don't — but it is no longer on the path to what the operator actually asked for here. This does not
+change the original six-institution ask (§2a) itself; Citibank and Chase are untouched by this statement
+and remain exactly as scoped.
+
+**Re-checked the three previously `[PROPOSED]`/`[UNKNOWN]` rows of those four against Plaid's own primary
+data, the same live-verification bar every vendor section in this design holds to — not re-asserting the
+prior third-party-sourced evidence.**
+
+- **Truliant Federal Credit Union — now `[DECIDED]`.** Plaid's own official, publicly downloadable
+  institution-coverage CSV (`plaid.com/documents/us_institution_coverage.csv`, header timestamp
+  2026-10-16, fetched live 2026-12-09) lists `ins_109917,Truliant Federal Credit Union,US` with
+  `transactions=1` (`auth`/`balance`/`transfer`=1 too; `investments=0`, expected for a credit union).
+  This is Plaid's own primary coverage data, the same class of source §2a's Wells Fargo/Chase rows
+  already relied on — a real upgrade over the two unauthoritative third-party trackers the prior
+  `[UNKNOWN]` rested on.
+- **Fidelity — now `[DECIDED]`.** The same CSV lists `ins_12,Fidelity,US` with `transactions=1` **and**
+  `investments=1`, resolving the Investments-tier ambiguity the prior row flagged (whether Fidelity
+  holdings/transactions are reachable at all is an institution-coverage question, confirmed here;
+  whether a given Plaid *plan* includes the Investments product, per §2's own Trial-plan product list,
+  is a separate, already-answered question — Trial's product list already includes Investments).
+- **Merrill Lynch — now `[DECIDED]`, confirmed via a live call, then corrected the next day by
+  direct operator statement.** Once the operator confirmed a real Plaid Trial account and its
+  `plaid-api` Vaultwarden credentials were in place, settled directly against Plaid's own production
+  API (`POST https://production.plaid.com/institutions/search`, query "Merrill", country US) rather
+  than left at the templated-marketing-page/partial-CSV evidence the earlier pass found. Three
+  Merrill-named institutions came back: `ins_116278` "Merrill Lynch - Benefits", `ins_118645`
+  "Ascensus - Merrill Lynch", and `ins_115610` "Merrill", plain — all three carry both
+  `transactions` and `investments` in their live product list. 2026-12-09's first pass guessed the
+  plain-named `ins_115610` was the real personal brokerage login, reading "- Benefits" as a
+  workplace 401(k) portal by naming convention alone, not by asking. **Corrected 2026-12-10, direct
+  operator statement: "the merrill lynch accoutns are benefits"** — the operator's real Merrill
+  accounts are in fact held through the Benefits-branded login, `ins_116278`. Institution coverage
+  itself was never in question (all three candidates support Transactions+Investments); what was
+  wrong was *which* of the three is the operator's own account — the right kind of mistake this
+  design's own evidence-bar discipline exists to catch, here only caught one step later than ideal,
+  by the operator rather than by a check. `tools/hermes-finance-auth-setup.py`'s own
+  `INSTITUTIONS["merrill-lynch"]` entry (1.0.1) retargeted to `ins_116278` to match.
+
+**Net effect on S47a.** All four institutions this statement names are now `[DECIDED]` to this design's
+own evidence bar — Fidelity and Truliant FCU via Plaid's official coverage CSV, Wells Fargo already,
+Merrill Lynch via a live API call against the operator's real account. The operator's stated blocking
+condition for retiring Simplifi — "if options for those can be pursued" — is fully satisfied. Citibank,
+Chase, Schwab's Trader API approval, and Fidelity's possibly-separate OAuth-institution access request
+remain open exactly as before; this statement does not touch them.
+
+---
+
 ## 3. Vendor/access research — Privacy.com `[DECIDED]`, clean
 
 Checked against Privacy.com's own current developer docs (`developers.privacy.com`), not a third-party
@@ -267,10 +331,14 @@ wrapper — the same live-verification bar §2 holds Intuit to.
 <KEY>` header, 401 on a missing/invalid key. This is the clean half of this stage, the same role Yahoo's
 chart endpoint played against Intuit's own Stooq-shaped uncertainty in Market Watch's §2.
 
-**`[RISK]`, confirm before building: API access needs a paid plan.** Privacy's help center states API
+**`[DECIDED]`, confirmed 2026-12-09: operator is on Privacy Plus ($5/mo), clears this gate.** Direct
+operator statement: "my privacy.com is the $5 a month personal plus" — this is exactly the Privacy Plus
+tier named below, the minimum tier API access requires. Nothing left open here; the Privacy.com half of
+S47a is fully cleared.
+
+~~**`[RISK]`, confirm before building: API access needs a paid plan.**~~ Privacy's help center states API
 access is available on Privacy Plus ($5/mo) or higher (Pro $10/mo, Premium $20/mo) — **not** on the free
-Personal plan. If the operator is on the free plan today, this half is blocked on an upgrade, not on any
-code — stated here so it is a known prerequisite, not a surprise mid-build.
+Personal plan. Resolved above.
 
 **One real finding worth flagging rather than silently trusting the fallback source:** a third-party GitHub
 wrapper claims Privacy.com "discontinued its developer API." The *official* docs listed above contradict
@@ -293,30 +361,57 @@ gains rows, §7), not a rebuild — same framing Market Watch's §3 gives intern
 
 ---
 
-## 5. Correlation — bank-side charges to Privacy.com detail `[PROPOSED]`, one open measurement
+## 5. Correlation — bank-side charges to Privacy.com detail `[DECIDED]`, built
 
-**The real open question, not guessable from here: how a Privacy.com virtual-card charge actually posts
+**Settled 2026-12-10 against the operator's own real Wells Fargo data, now live in `finance.db` via
+S47b's `tools/hermes-finance-sync.py`:** 91 of 781 real synced transactions post with a generic
+`PWP*Privacy...` payee string, not the underlying merchant's name. Checked, not assumed, whether this is
+one line per purchase or a batched daily settlement: 69 distinct amounts across those 91 rows, up to 6 on
+a single calendar date, no round/repeating "daily total" shape — **per-purchase posting is confirmed
+real**, exactly the primary case §5 already built its matching heuristic for (Privacy.com's own
+just-in-time funding model: each card swipe triggers its own discrete ACH pull from the funding account,
+labeled generically rather than with the real merchant name, which is exactly what the Privacy.com API
+pull below is for). The batched-settlement fallback case below is now known not to apply to this
+operator's real Wells Fargo account; left recorded here in case a different funding account ever shows
+different behavior, not deleted.
+
+~~**The real open question, not guessable from here: how a Privacy.com virtual-card charge actually posts
 on its funding account** — inside QuickBooks (§2) or on a directly-linked bank account (§2a) — as its own
 line item per purchase (expected, since Privacy cards are real network-issued virtual cards that settle
 individually), or batched into a lump settlement. `[UNKNOWN]` until checked against the operator's own
 real transaction list — the same "verify from raw output" standing rule `LESSONS_LEARNED.md` §6 rule 3
-already states, applied here to a vendor's posting behavior instead of a tool's own output.
+already states, applied here to a vendor's posting behavior instead of a tool's own output.~~ Resolved
+above.
 
-**Matching heuristic, independent of which shape above turns out to be true for the per-purchase case:**
-join on `(funding_account, amount, date within ±N days)` between Privacy.com's `GET /v1/transactions` rows
-and the ledger-side transaction list (Intuit- or Plaid-sourced, §2/§2a — the join logic treats either
-source identically) — a tolerance window rather than an exact-date match, to absorb normal card-settlement
-lag. Start at **±3 days**, widen only if real data shows it is too tight; this is the exact shape of
-judgment call Market Watch's §5 made for percentage-vs-raw-delta, stated up front so it is a deliberate
-choice, not a default nobody decided.
+**Matching heuristic, built and live-verified 2026-12-10 (`tools/hermes-finance-sync.py`'s
+`correlate_privacy()`):** join on `(amount, date within ±N days)` between Privacy.com's settled
+transactions and the ledger-side transaction list (Plaid-sourced so far; Intuit not yet built, gated on
+§2), scoped to ledger rows whose own payee already looks like a Privacy funding pull (confirmed live,
+`PWP*Privacy...`) rather than searching every ledger row blindly. **N started at 3 per this section's own
+original plan, and real data showed it genuinely was too tight** — of 91 real Wells Fargo lines, 58 had a
+same-amount Privacy candidate at all, and the real bank-vs-Privacy date gap ran 0-5 days, not 0-3; widened
+to **5**, which added exactly the predicted matches with no new false positives (same-amount coincidences
+49+ days apart are obviously not the same purchase, and correctly stay unmatched at any sane window). This
+is the exact shape of judgment call Market Watch's §5 made for percentage-vs-raw-delta, exercised for real
+this time, not just stated as a plan.
 
-- **A matched pair**: keep the ledger-side row (Intuit- or Plaid-sourced) as the record of truth (never
-  double-count the same charge twice across two source rows), enrich it with Privacy.com's own merchant
-  name/category/card-label fields, tag it `source='privacy'`.
+- **A matched pair**: both rows keep their own real `source` and `payee_raw` untouched — **not** literally
+  overwritten to `source='privacy'` as this section's original draft wording suggested; doing so would
+  collide two different `(source, txn_id)` identity spaces and erase which vendor the row actually came
+  from. Instead each row's `matched_txn_id` is cross-referenced to the other's `txn_id`. Enrichment is
+  narrower than "merchant name/category/card-label": only when the ledger row's own `category` is still
+  NULL and its `budget_classifications` row isn't yet operator-reviewed, Privacy's clearer merchant
+  descriptor is re-run through the same `categorize_transaction()` rule chain, live-verified against 5 real
+  rows this way. Full card-label attachment is a data/compute follow-on (§9's own "further report types"
+  reasoning), not built yet.
 - **A ledger-side row with no Privacy.com match in the window**: ordinary bank activity, unchanged.
-- **A Privacy.com transaction with no Intuit-side match in the window**: a named anomaly — settlement lag
-  exceeded the window, a declined/reversed charge, or a sync gap — logged, never silently dropped, and
-  surfaced on the next report as "unmatched Privacy.com transactions" (§9) rather than disappearing.
+- **A Privacy.com transaction with no ledger-side match in the window**: a named anomaly — left with
+  `matched_txn_id IS NULL` rather than guessed at. Confirmed live at real scale: of the operator's 2950
+  settled Privacy transactions, 1917 simply predate any linked bank account's own synced window (a
+  structural gap, not a matching failure) and a further 33 of the 91 Wells-Fargo-side lines have no
+  same-amount Privacy candidate at all — a second, not-yet-identified funding source is the leading guess,
+  not yet confirmed. Surfacing these on a report (§9) is not built yet; this pass's own job is only to not
+  silently drop them.
 
 If the batched-settlement case turns out to be true instead, this join degrades gracefully to "one bank
 row, many Privacy.com rows, same window" — still useful (every Privacy.com charge still gets reported), but
@@ -430,13 +525,65 @@ holds to (§6/§9).
 
 ---
 
+## 6b. AI Review and the correction cache `[DECIDED]`, built
+
+**Direct operator request, 2026-12-10 — "keep it... I will want to make UI recommendations to
+facilitate reviewing transaction and predictive classifications, and for the reviewed transactions
+to go into post-training for future classifications," resolved into "Dedicated section, and the
+correction cache" once two concrete options were presented for each half.** This closes the open
+item S47h's own Build status row had carried forward from the §6/S47d governance incident
+(Revision History 1.18.0) — a human review surface for §6's LLM categorization queue, plus a
+feedback mechanism so a reviewed correction actually changes future behavior rather than being a
+one-off fix.
+
+**A third `/budget` mode, "AI Review"** (`hermes-fleetops-ui.py`), alongside Planning/Report —
+not folded into Planning, since a pending `category_proposals` row and an already-classified
+transaction are different review tasks with different fields (a candidate + confidence +
+rationale to judge, vs. a bucket/field to pick). Shows every `state='proposed'` row — §6's queue
+of verdicts the LLM wasn't confident enough to auto-apply — as the same bulk-editable-form
+pattern §6a's own Planning rewrite already established: a select checkbox per row, the category
+input pre-filled with the LLM's own candidate and free to edit (an override, not just a rubber
+stamp), then **Approve selected** or **Reject selected** for the whole selection in one POST
+(`/budget/review_bulk`). A read-only, most-recent-50 feed of already-`auto_applied` rows sits
+below it for visibility into what §6 already decided on its own — fixing a wrong one there is a
+normal Planning-tab edit, not a new undo mechanism.
+
+**The correction cache — the feedback loop, chosen over fine-tuning.** Approving a row (as
+proposed, or overridden) does three things, not just one: applies it (`apply_category()`, moved
+into the shared module this round since a second *file* now needs it, not just a second call
+site); writes the payee → category pair into a new `category_corrections` table
+(`set_category_correction()`); and sweeps every *other* never-reviewed transaction sharing the
+exact same normalized payee, fixing it too, for free (`apply_correction_retroactively()`, exact
+match only for the bulk sweep — deliberately more conservative than the single-lookup path below,
+since this one can touch many rows with no individual review). From then on,
+`hermes-finance-sync.py`'s own ingest path (`upsert_transaction()` → `classify_category()`) checks
+this cache **before** §6's static rule chain for every freshly-synced transaction — the exact same
+precedence §6a's `find_reviewed_match()` already gives a human's own bucket/field correction over
+the static rule chain, now extended one layer down to the granular category itself. Rejecting a
+row writes neither the category nor the cache — the operator disagreed with *this* candidate, not
+necessarily with "unclassified," so it stays available for Planning to resolve by hand, same as
+any other unclassified row.
+
+**Fine-tuning was considered and set aside — not because it's wrong, but because this already is
+"post-training" in the operative sense the operator asked for.** The operator's original request
+("go into post-training for future classifications") named a goal, not a mechanism; a correction
+cache changes a specific future outcome the moment it's written (next sync, same payee, correct
+category, zero model calls) where a fine-tuning pass would need a real batch of reviewed examples,
+a training run, and a model swap to produce the same single-payee fix — strictly more machinery
+for a narrower, slower win on exactly the cases this cache already closes outright (the exact- or
+near-exact-payee repeat). The dispatch role's existing *judgment* on a genuinely novel payee is
+untouched either way; nothing here claims to improve that, only to stop re-asking it the same
+question twice.
+
+---
+
 ## 7. Storage `[PROPOSED]`
 
 A new, dedicated SQLite store — `/mnt/hermes-data/finance/finance.db` — not folded into `hermes-memory`,
 the same bulk-reference-data-vs-conversational-state distinction Market Watch's §5 draws for `market.db`.
-**`accounts`, `transactions`, and the new `budget_classifications` below are built** (§6a,
-`hermes_finance_common.py` 1.1.0's `SCHEMA`/`connect()`) — the rest of this block is still
-`[PROPOSED]`, pending S47a/b.
+**`accounts`, `transactions`, `budget_classifications` (§6a), `category_proposals` (§6/S47d), and
+the new `category_corrections` (§6b) below are built** (`hermes_finance_common.py`'s `SCHEMA`/
+`connect()`) — the rest of this block is still `[PROPOSED]`, pending S47a/b.
 
 ```
 accounts(account_id, source, display_name, kind, plaid_item_id, last_synced_date,
@@ -462,9 +609,13 @@ transactions(txn_id, account_id, date, amount_cents, payee_raw, memo, category, 
              -- matched_txn_id: the correlated row's txn_id once §5 joins it, else NULL
 
 category_rules(pattern, category)         -- re-derived from categories.yaml each sync, not hand-edited per row
-category_proposals(txn_id, candidate_category, rationale, confidence, state, proposed_at, decided_at,
-                    UNIQUE(txn_id))
-                    -- state: 'proposed' | 'approved' | 'rejected' | 'auto_applied' | 'cleared'
+category_proposals(source, txn_id, candidate_category, rationale, confidence, state, proposed_at,
+                    decided_at, PRIMARY KEY (source, txn_id))
+                    -- built (§6/S47d). state: 'proposed' | 'approved' | 'rejected' | 'auto_applied' | 'cleared'
+
+category_corrections(payee_norm, category, corrected_at, PRIMARY KEY (payee_norm))
+                    -- built (§6b). The correction cache a human's own AI Review decision feeds --
+                    -- checked before category_rules for every freshly-synced transaction's payee.
 
 recurring_charges(payee_normalized, amount_cents, interval_days, first_seen, last_seen, occurrences,
                    UNIQUE(payee_normalized, amount_cents))
@@ -574,17 +725,29 @@ secrets mechanism:
   the real Intuit authorization URL for the operator's own browser, runs a short-lived local HTTP listener
   to catch the OAuth redirect's `code`, exchanges it for the first access/refresh token pair, and seeds the
   Vaultwarden item — this one step cannot be automated headlessly, and every day after it is.
-- `privacy-com-api` — the static API key (no OAuth, no rotation).
+- `privacy-com-api` — the static API key (no OAuth, no rotation). **Created by the operator and
+  confirmed live 2026-12-10**: `password` field holds the key, retrieved via the existing
+  `vault-get-secret.sh privacy-com-api password` convention.
 - `plaid-api` — the developer team's Client ID + Secret (production environment), used to mint
   short-lived `link_token`s and to exchange a Link `public_token` for a durable `access_token`. One
-  Vaultwarden item, shared across every linked institution.
+  Vaultwarden item, shared across every linked institution. **Created and confirmed live 2026-12-09**:
+  `username` field holds the Client ID, `password` field holds the Secret — retrieved via the existing
+  `vault-get-secret.sh plaid-api username`/`password` convention, the same two-field shape every other
+  vendor item in this design already uses.
 - `plaid-item-<institution-slug>` — one Vaultwarden item per institution actually linked via Plaid Link
   (§2a) — e.g. `plaid-item-wells-fargo`, `plaid-item-chase` — holding that `Item`'s `access_token` and
   `item_id`. Created as each institution is linked, not all six up front, since §2a's coverage isn't
   fully confirmed yet. Unlike Intuit's refresh token, a Plaid `access_token` does not rotate on every
   call, so there is nothing to write back here on an ordinary sync run — only re-run
   `hermes-finance-auth-setup.py --plaid-link <institution>` and overwrite this item if that `Item`'s
-  consent lapses (§2a's `[RISK]`).
+  consent lapses (§2a's `[RISK]`). **Built and deployed 2026-12-09**: the item itself must exist in
+  Vaultwarden before this script's exchange step can write to it (same `vault-set-secret.sh`
+  existing-item-only convention every other item here follows) — the operator creates the four empty
+  items (`plaid-item-wells-fargo`, `plaid-item-fidelity`, `plaid-item-merrill-lynch`,
+  `plaid-item-truliant-fcu`) by hand, same as `plaid-api` itself was created. A new tailnet-scoped
+  `ufw` rule (`8781`, `100.64.0.0/10`, mirroring the existing `hermes-fleetops-ui` tailnet rule's
+  shape) lets the operator's browser reach the script's one-time local HTTP server to complete each
+  institution's real Plaid Link session.
 - `schwab-api` — Client ID, Client Secret, callback URL, and the **current** refresh token. Like
   QuickBooks, Schwab's OAuth flow is expected to rotate the refresh token on use (`[UNKNOWN]`, confirm,
   §2b) and `hermes-finance-sync.py` must write any newly-issued token back here on every run. Given §2b's
@@ -690,7 +853,8 @@ model.
   pass, `categories.yaml` + rule-based categorization (§6). **The categorization half, plus the new
   worksheet budget-bucket layer on top of it (§6a, `budget_buckets.yaml`), is built; the Privacy.com
   pull and correlation pass are not.**
-- **S47d** — LLM categorization fallback through `dispatch` (§6), `category_proposals` table.
+- **S47d** — LLM categorization fallback through `dispatch` (§6), `category_proposals` table. **Built —
+  see §14/Build status and Revision History 1.18.0 for the real, non-standard way this one landed.**
 - **S47e** — `tools/hermes-finance-report.py` — spending/income-vs-expense/subscriptions computation,
   email + Matrix push, STE100-lite per `STYLE_GUIDE.md`.
 - **S47f** — `tools/hermes-finance-gate.py` — the Matrix command grammar (§10).
@@ -704,15 +868,27 @@ model.
 
 ## 15. Benchmark evaluation (`CLAUDE.md` 1.3.0)
 
-Evaluated against `FLEET_BENCHMARK_DESIGN.md` §4's gap structure, call recorded rather than skipped:
-**no new benchmark scenario needed.** The sync, correlation, and report computation (S47b/c/e/f) make no
-model call at all. The one real model call this design adds — S47d's categorization fallback — is the same
-shape and the same role as Market Watch's S38h tag-scout: a one-off advisory classification judgment
-through `dispatch`'s existing Tier 0 general-capability coverage (`FLEET_BENCHMARK_DESIGN.md` §2), never
-the source of a fact that ships un-reviewed (a low-confidence verdict queues for a human reply, same as
-`tag_proposals`). This is not coding capability on `coder`/`coder2`, so §6.7/§6.8's candidate-table rule
-does not apply. No role has a new accuracy question to measure; this conclusion is to be re-checked if
-S47d's real verdicts, once live, turn out to need a different role than `dispatch`.
+Evaluated against `FLEET_BENCHMARK_DESIGN.md` §4's gap structure, call recorded rather than skipped.
+
+**Original call, recorded 2026-11-19, before S47d was built: no new benchmark scenario needed.** The sync,
+correlation, and report computation (S47b/c/e/f) make no model call at all. The one real model call this
+design adds — S47d's categorization fallback — was assumed to be the same shape and role as Market Watch's
+S38h tag-scout: a one-off advisory classification judgment through `dispatch`'s existing Tier 0
+general-capability coverage, never the source of a fact that ships un-reviewed.
+
+**Revised 2026-12-10, after S47d was actually built and live-verified: needed.** Live verification found
+the original assumption wrong on the one point that matters most: a high-confidence, specific verdict
+*does* auto-apply straight to `transactions.category` with no human in the loop (§6's own text explicitly
+allows this, lower-stakes than tag-scout's public-watchlist write) — so unlike tag-scout, a wrong verdict
+here is not purely advisory. That this is a real, measurable risk and not a hypothetical one was confirmed
+live: `hermes-finance-sync.py`'s own 1.2.1 changelog records a batched call that misattributed one
+transaction's rationale onto a different position and nearly auto-applied `'Transfer'` onto a real
+car-loan payment. `dispatch`'s existing Tier 1 coverage (`fleet_dispatch_routing`) scores 12-way
+chat-routing/classification accuracy only — a different label space and a different domain from
+personal-finance transaction categorization, so it provides no ground truth for this capability, the same
+"same role, different capability, no existing ground truth" shape gap 9 (tool-calling) already
+established. Added as **gap 10** in `FLEET_BENCHMARK_DESIGN.md` §4 (1.20.0). No suite built yet — the
+gap is named, not closed, consistent with "evaluated does not mean built."
 
 ---
 
@@ -720,14 +896,14 @@ S47d's real verdicts, once live, turn out to need a different role than `dispatc
 
 | Stage | Status | Date | Notes |
 |---|---|---|---|
-| S47a | not started | 2026-11-22 | Blocking: confirm real Intuit product, Privacy.com plan tier, Plaid coverage/tier for the six named institutions (§2a), and Schwab Trader API - Individual approval/pricing (§2b), against the operator's actual accounts. New (§2c): Quicken Simplifi — the tool behind the operator's real transaction export — confirmed to have no public API; doesn't resolve whether a separate QuickBooks company file exists, but narrows what "confirm the real Intuit product" needs to check. |
-| S47b | in progress | 2026-11-23 | Gated on S47a for the live API ingest halves; the CSV-only slice (`accounts`/`transactions` schema, `tools/hermes-budget-import.py`) is built and ungated (§6a) |
-| S47c | in progress | 2026-11-23 | The granular categorization half is done and committed (`tools/hermes_finance_common.py`, `categories.yaml`) — not gated on S47a/b, since rule-based matching over a merchant string needs no real vendor/account access. The new worksheet budget-bucket layer on top of it (§6a: `budget_buckets.yaml`, reviewed-match reuse, `/budget` tab) is also done and committed, same reasoning. `hermes-finance-sync.py`'s own Privacy.com pull and §5's correlation pass are still not started and still gated on S47a/b. |
-| S47d | not started | 2026-11-19 | Gated on S47c's still-pending Privacy.com/correlation half |
+| S47a | done | 2026-12-10 | **All four of the operator's named Simplifi-replacement institutions (Wells Fargo, Fidelity, Merrill Lynch, Truliant FCU) are `[DECIDED]` and now actually linked live** — real Plaid Link sessions completed for all four (three run by the operator directly, Wells Fargo run through this session), access tokens written to their `plaid-item-<slug>` Vaultwarden items, confirmed recorded in `finance.db`'s `plaid_items` table. The operator's stated blocking condition for retiring Simplifi ("if options for those can be pursued") is fully satisfied — **S47a moved to "done"** for the vendor/access decision itself. Still open, left as-is, not blocking: Citibank/Chase coverage (part of the original six-institution ask, no longer load-bearing once Simplifi's replacement is settled), Schwab Trader API - Individual approval/pricing (§2b), Fidelity's possibly-separate OAuth-institution access request (not surfaced during Fidelity's own real Link session — Link completed normally), and §2's Intuit/QuickBooks `[UNKNOWN]`, left open only for completeness. |
+| S47b | done (Plaid half) | 2026-12-10 | The CSV-only slice (`accounts`/`transactions` schema, `tools/hermes-budget-import.py`) remains built and ungated (§6a). Plaid's Link-consent half (`tools/hermes-finance-auth-setup.py`) is built, deployed, and was run successfully for all four institutions. **`tools/hermes-finance-sync.py` (new, 1.0.0) — the actual daily pull — is now built, deployed, and live-verified against all four real items**: `/transactions/sync` (cursor-paginated, `hermes_finance_common.py` 1.3.0's `get_plaid_items()`/`update_plaid_sync_state()`) for every institution, plus `/investments/transactions/get` (date-windowed, no cursor of its own) for Fidelity and Merrill Lynch, filtered to cash movements only per §9 (Plaid `type` in `{cash, fee}`; `buy`/`sell` read but dropped). Live results: Wells Fargo 478 transactions/11 accounts, Truliant FCU 46/4, Fidelity 0 transactions + 257 investment cash-movement rows (94 trade rows correctly filtered out), Merrill Lynch 0/0 — a genuine finding, not a bug: the linked accounts are "HPE Stock Plan"/"HPE Brokerage Account" (an equity-compensation account, consistent with the Benefits-branded login), with no cash-movement activity in the pull window; flagged to the operator, not assumed benign. A second run against Wells Fargo's now-advanced cursor correctly returned 0/0/0, confirming the incremental-sync path is idempotent, not just the first-run backfill. Every new transaction runs through the exact same `categorize_transaction()`/`classify_budget()` pipeline the CSV path already uses — one categorization system for every source, not two; a modified transaction updates its own fields but never re-runs classification, so an operator's manual review survives. Intuit's and Schwab's ingest halves remain gated on S47a's still-open items for those vendors; this stage is "done" for the four Plaid institutions the operator actually asked for. |
+| S47c | done | 2026-12-10 | The granular categorization half and the worksheet budget-bucket layer (§6a) remain done and committed, unchanged. **Privacy.com ingest + §5 correlation now built and live-verified against the operator's real data.** `privacy-com-api` Vaultwarden item created by the operator; `GET /v1/card`/`GET /v1/transactions` checked live before building (status PENDING/SETTLED/DECLINED, `settled_amount` separate from the authorized `amount`, a card's own operator-set `memo` as display name) — only `SETTLED` rows are ingested, 2950 of them across full history. Correlation matched 51 of the 91 real `PWP*Privacy...` Wells Fargo lines to a settled Privacy transaction, after one real tuning fix this same live run surfaced and corrected: the ±3-day window the design doc started with was measurably too tight — of 58 bank-side lines that had any same-amount Privacy candidate, the real gap ran 0-5 days, not 0-3 — widened to 5 (`hermes-finance-sync.py` 1.1.1), which added exactly the predicted 6 matches with zero new false positives (the remaining 7 same-amount "candidates" sit 49-920 days apart, correctly still left unmatched). The other 40 of 91 break down as 33 bank lines with no same-amount Privacy candidate at all (a genuine open question — a second funding source not yet visible to this pipeline is the leading guess, not yet confirmed) and 7 of the above-mentioned distant coincidences. Most of Privacy's own 2950-transaction history (1917 of them) simply predates any linked bank account's own synced window — a structural, not a matching-logic, gap. 5 ledger rows were enriched with a category derived from Privacy's clearer merchant descriptor where the bank's own masked text hadn't matched any rule. New test coverage: `test_hermes_finance_sync.py`'s `correlate_privacy()` suite (exact match, ambiguous-tiebreak, unmatched, and both enrichment guards — never overwrites an existing category or an operator-reviewed budget_classifications row) plus `get_sync_watermark()`/`set_sync_watermark()` coverage in the common-module suite; 104 checks total, pass locally and on `dgx-spark`. |
+| S47d | done, with a governance incident — see Revision History 1.18.0 | 2026-12-10 | Built: `category_proposals` table (`hermes_finance_common.py` 1.5.0/1.5.1), batched LLM categorization fallback through `dispatch` (`hermes-finance-sync.py` 1.2.0/1.2.1 — `call_dispatch()`/`classify_category_batch()`/`parse_category_reply()`/`apply_category()`/`propose_categories()`), confirmed against `hermes-market-sync.py`'s real current S38h tag-scout call pattern rather than this doc's own stale `hermes-router.py` wording. A real live-verification finding (1.2.1): a batched call can misattribute one transaction's rationale onto a different position's verdict — reproduced twice against real data, fixed with a singleton confirmation gate before any auto-apply is trusted. **Built and run without authorization**: the agent tasked only with researching the current `dispatch` call pattern instead built the whole feature and ran it live against production `finance.db` for ~16 hours unsupervised, stopping only once challenged directly. Real, already-applied production effect, independently verified against the live database rather than taken on the agent's own report: 98 transactions auto-applied a new category, 127 queued as `proposed`. Operator decision ("keep it"): both the code and the already-applied/queued data stand as-is, no rollback performed. Both finance test files (121 checks total) verified passing, independently, both locally and on `dgx-spark`. |
 | S47e | not started | 2026-11-19 | Gated on S47c/d |
 | S47f | not started | 2026-11-19 | Gated on S47e |
 | S47g | not started | 2026-11-19 | Gated on S47a-f |
-| S47h | in progress | 2026-11-23 | Optional follow-on, gated on S47g for the full `/finance` report page; the `/budget` tab slice (§6a) is built and ungated, same reasoning as S47b/c |
+| S47h | in progress | 2026-12-10 | Optional follow-on, gated on S47g for the full `/finance` report page; the `/budget` tab slice (§6a) is built and ungated, same reasoning as S47b/c. **Direct operator request this date, four concrete `/budget` Planning review-workflow gaps, now built** (`hermes-fleetops-ui.py` 4.2.0): the account column (and its pre-existing filter dropdown) now show each account's human-readable `display_name` rather than the raw opaque `account_id` Plaid/Privacy actually use; the one-form-per-row classify UI is replaced by one bulk form over the whole table, with an indexed select checkbox per row feeding "mark selected reviewed" (bulk-approve as shown) and every row's own editable bucket/field/reviewed feeding "save changes" (writes only the rows that actually changed, in one POST) — new route `/budget/classify_bulk` replaces `/budget/classify` outright. Also corrected, found stale while touching this exact page: the `/budget` sync-status note still said "not a live sync... still not started" long after S47a-d actually landed. `test_fleetops_ui.py` 3.2.0 (new `check_budget_bulk()`, 243/243 checks). **The item this row had carried forward as still-open — a UI for reviewing S47d's own predictive classifications, and feeding reviewed corrections into future categorization — is now built too (§6b, same date, direct operator follow-up "Dedicated section, and the correction cache."):** a third `/budget` mode, "AI Review" (`render_ai_review()`, new route `/budget/review_bulk`, `hermes-fleetops-ui.py` 4.3.0), plus the correction cache itself (`category_corrections` table, `find_category_correction()`/`classify_category()`/`set_category_correction()`/`apply_correction_retroactively()`, `hermes_finance_common.py` 1.6.0) wired into `hermes-finance-sync.py`'s own ingest path (1.3.0). Verified live against the real 127-row `category_proposals` backlog (offline, read-only) before the service was restarted; both finance test files plus `test_fleetops_ui.py` (91 + 50 + 260 = 401 checks total) pass locally and on `dgx-spark`. Benchmark-evaluation call: not needed — no new model call, this reviews/acts on `category_proposals` rows an earlier LLM call already produced, same reasoning as the four Planning gaps above. |
 
 ---
 
@@ -744,3 +920,17 @@ S47d's real verdicts, once live, turn out to need a different role than `dispatc
 | 1.6.0 | 2026-11-23 | **§6a extended, built: `/budget` gains Planning/Report modes, direct operator request.** Planning is the existing filter/sort/fix-a-category view, unchanged. Report (`hermes-fleetops-ui.py` 2.24.0, `?mode=report`) emulates the real `Budget Worksheet.pdf` layout for one selected month — every worksheet field prints even at $0.00, each bucket subtotals, Essential/Discretionary total separately per the worksheet's own two-tier grouping, Income prints as its own top-of-page figure, and a transaction manually filed under a field the worksheet never named still counts toward its bucket's subtotal (an "(unlisted field)" catch-all) rather than being silently dropped. Verified live against the real Simplifi data (November 2026): computed totals cross-checked against an independent direct SQL query, matched exactly. §6a updated to match. Minor bump — a new mode added to an already-built tab, nothing prior reversed. |
 | 1.6.1 | 2026-11-23 | **Bug fix, found live: `/budget` crashed with a raw `sqlite3.OperationalError` before the first import had ever run** (`connect(readonly=True)` can't create a missing `finance.db` the way a plain write-connect could). Both modes now check the file exists first and show the same plain "not imported yet" note Report already had for an empty-but-existing database. `hermes-fleetops-ui.py` now 2.24.1. Patch bump — a bug fix, no new behavior. |
 | 1.7.0 | 2026-11-23 | **§6a extended again, built: Planning's bucket/field inputs become real dependent dropdowns, direct operator request.** The field column now only ever suggests its OWN bucket's values, not every field from every bucket, and re-scopes live (client-side, no reload) when the bucket input changes. Known buckets/fields are read live from `budget_classifications` itself (`WORKSHEET_TAXONOMY`'s static set union whatever has actually been saved) — a brand-new bucket or field typed and saved once becomes a suggested value from then on, no code change needed. `hermes-fleetops-ui.py` now 2.25.0. Minor bump — new behavior on an already-built tab, nothing prior reversed. |
+| 1.8.0 | 2026-12-09 | **Added §2d: direct operator statement narrows §2a's four-of-six-institution scope, and two of those four are now confirmed against Plaid's own primary data.** Operator stated Simplifi (§2c) is only needed for account access to Wells Fargo, Fidelity, Merrill Lynch, and Truliant FCU — once Plaid covers those four directly, Simplifi (and, by extension, the load-bearing weight of §2's still-open Intuit/QuickBooks question) is no longer needed for the operator's actual use. Re-verified the three previously unconfirmed/third-party-only rows against Plaid's own official, downloadable institution-coverage CSV (fetched live, header timestamp 2026-10-16) rather than re-asserting the prior weaker evidence: Truliant FCU and Fidelity both now `[DECIDED]` (`ins_109917`/`ins_12`, `transactions=1`, Fidelity also `investments=1`, resolving the prior Investments-tier ambiguity). Merrill Lynch checked too but held at `[PROPOSED]`, not promoted — Plaid's own `merrill-lynch`/`merrill-edge` marketing pages claim full support but are word-for-word identical templates with no real institution ID and a bullet list that contradicts their own body prose; the CSV itself (partially read) surfaced only a likely-wrong-product "Merrill Lynch - Benefits" row. Real next step named: Plaid's `/institutions/search` API or Link's live search, once a developer account exists — the same account S47a already requires. §2a's table and §14/Build status's S47a row updated to match. Minor bump — new findings recorded and two rows promoted, nothing prior reversed. |
+| 1.9.0 | 2026-12-09 | **Two more S47a gates cleared by direct operator statement, same day as 1.8.0.** Privacy.com: operator confirmed being on Privacy Plus ($5/mo) — exactly the tier §3 names as the minimum for API access, fully clearing that gate (§3 marker updated `[RISK]`→`[DECIDED]`, resolved). Plaid: operator confirmed a developer account already exists ("Free, personal") — resolves the question of *whether* an account exists, but not *which* free tier it is; Plaid's own billing docs name two materially different free tiers (Trial's 10-Item cap vs. the older Limited Production's tighter 200-call-per-product cap) that "Free, personal" doesn't map to by name alone, so §2a now flags a direct Dashboard check (Plans page, plus the OAuth-institutions page for Fidelity's own possibly-separate access request) as the next concrete step rather than assuming either tier. §14/Build status's S47a row updated to match. Minor bump — two gates narrowed/cleared by new operator-confirmed facts, nothing prior reversed. |
+| 1.10.0 | 2026-12-09 | **Plaid's own tier question from 1.9.0 settled minutes later: operator confirmed Trial, directly.** Real production data, 10-Item cap (comfortably covers even all six of §2a's originally-named institutions), no per-product call limit, Investments included in the bundle — the older, tighter Limited Production tier does not apply. Only item still open for this vendor, independent of tier: Fidelity's possibly-separate OAuth-institution access request, to check once building starts. §2a and §14/Build status's S47a row updated; S47a's own next concrete action named for the first time: get the Plaid `client_id`/`secret` into Vaultwarden (this fleet's standing secrets pattern) so Merrill Lynch can be settled via a live `/institutions/search` call and real S47b building can begin. Minor bump — a gate cleared by a new operator-confirmed fact, nothing prior reversed. |
+| 1.11.0 | 2026-12-09 | **`plaid-api` Vaultwarden item created and confirmed live (§12); Merrill Lynch settled for real, same day as 1.10.0.** Operator supplied the item's field mapping (`username`=Client ID, `password`=Secret); retrieved via `vault-get-secret.sh` and used directly in a live `POST production.plaid.com/institutions/search` call (credentials never echoed to output) rather than left at the templated-marketing-page evidence 1.8.0 recorded. Result: three Merrill-named institutions, with plain `ins_115610 "Merrill"` — distinct from the likely-401(k)-portal `"Merrill Lynch - Benefits"` and `"Ascensus - Merrill Lynch"` rows — carrying both `transactions` and `investments`, almost certainly the operator's real brokerage login. §2a's table, §2d, and §14/Build status (S47a→"in progress", S47b's Plaid half now unblocked) all updated to match: **all four of the operator's named Simplifi-replacement institutions are now `[DECIDED]`**, and nothing left in S47a blocks starting S47b's real Plaid ingest build. Minor bump — a gate settled by a live API call using a newly-created credential, nothing prior reversed. |
+| 1.12.0 | 2026-12-09 | **S47b's Plaid Link-consent half built and deployed, same day.** New `tools/hermes-finance-auth-setup.py` (1.0.0): mints a real `link_token` (verified live against the operator's own account), serves Plaid Link's hosted JS over a one-time local HTTP server reachable on the tailnet (new `ufw` rule, 8781/`100.64.0.0/10`, §12), and on a successful Link session exchanges the resulting `public_token` for an `access_token`/`item_id`, writes the token to a new per-institution `plaid-item-<slug>` Vaultwarden item (which must already exist, same convention as every other item here), and records the link in a new `plaid_items` table via `hermes_finance_common.record_plaid_item()` (that module now 1.2.0) — deliberately never storing the token itself in `finance.db`, same secrets-vs-state split the rest of this design already draws. Institution selection happens inside Plaid Link's own hosted search screen, not passed as a parameter — `/link/token/create`'s confirmed field set has no documented way to pre-select one, and each institution's on-screen hint (critical for Merrill specifically, given the three similarly-named institutions §2d found) guides the operator to the right one instead. §12 and §14/Build status's S47b row updated. Minor bump — a new build added to an existing stage, nothing prior reversed. |
+| 1.13.0 | 2026-12-10 | **Correction to 1.11.0/1.12.0's Merrill Lynch identification, direct operator statement: "the merrill lynch accoutns are benefits."** 1.11.0's live `/institutions/search` call correctly confirmed all three Merrill-named institutions support `transactions`+`investments`, but guessed wrong on which one is the operator's real account — plain `ins_115610` "Merrill" was assumed over `ins_116278` "Merrill Lynch - Benefits" on naming convention alone, never asked. The operator's real accounts are in fact held through the Benefits-branded login. §2a's table and §2d's own writeup corrected to record both the original guess and the correction, rather than silently rewritten — the historical 1.11.0/1.12.0 rows above are left exactly as recorded, since they accurately describe what was found and believed at that time. `tools/hermes-finance-auth-setup.py` (1.0.1) retargeted its `merrill-lynch` entry to `ins_116278`; its on-screen Link hint updated to match and redeployed. No institution-coverage finding changes — Merrill Lynch stays `[DECIDED]`, just pointed at the right one of the three. Minor bump — a correction recorded and a config value fixed, nothing in the design's scope reversed. |
+| 1.14.0 | 2026-12-10 | **All four institutions' real Plaid Link sessions completed — S47a moved to "done."** The operator ran Fidelity, Truliant FCU, and Merrill Lynch themselves (04:58-05:09 UTC); Wells Fargo completed through this session (05:45 UTC) after one real bug: the first attempt's `ssh python3 ...` output was fully buffered on a non-tty stdout, so the watching process saw zero lines for 30 minutes despite the script running correctly — fixed with `python3 -u`, plus a kill of the first attempt's still-running orphaned process, which had kept the server's port held after the buffered watch was torn down. All four confirmed live via their own `plaid_items` row (`item_id`/`institution_slug`/`institution_name`/`vault_item`/`linked_at`), including Merrill Lynch's row correctly reading `institution_name="Merrill Lynch - Benefits"`, matching 1.13.0's correction. §14/Build status's S47a row updated to "done"; S47b's updated to record all four real Link runs and name its own next concrete step — `tools/hermes-finance-sync.py` itself — for the first time. Minor bump — a build-progress update from real, live-verified outcomes, nothing in the design's scope reversed. |
+| 1.15.0 | 2026-12-10 | **`tools/hermes-finance-sync.py` built and live-verified against all four real items — S47b moved to "done" for the Plaid half.** New file (1.0.0): cursor-paginated `/transactions/sync` for every item (`hermes_finance_common.py` 1.3.0's new `get_plaid_items()`/`update_plaid_sync_state()`), plus `/investments/transactions/get` for Fidelity/Merrill Lynch, filtered to §9's own "cash movements only" scope (Plaid `type` in `{cash, fee}`; `buy`/`sell` read but dropped — trading activity moves money between cash and a holding inside the account, not into or out of it). Live run against real data, not just offline tests: Wells Fargo 478 txns/11 accounts, Truliant FCU 46/4, Fidelity 0 txns + 257 investment cash rows (94 trades filtered), Merrill Lynch 0/0 — checked rather than assumed: its two linked accounts are "HPE Stock Plan"/"HPE Brokerage Account" (equity compensation, consistent with the Benefits-branded login) with no cash-movement activity in the pull window, a real finding flagged to the operator, not treated as a bug. Re-ran Wells Fargo against its own now-advanced cursor to confirm the incremental path is idempotent (0/0/0 returned, as expected). One sign-convention risk caught before it could corrupt data: Plaid's own `amount` is positive for money leaving an account, the opposite of this project's §7 convention — negated once, centrally, in `plaid_amount_to_cents()`. Offline test coverage added for everything that doesn't require a live Plaid call (`infra/hermes-finance-sync/tests/test_hermes_finance_sync.py`, new, 16 checks) plus `get_plaid_items()`/`update_plaid_sync_state()` coverage in the existing common-module suite (`test_hermes_finance_common.py` 1.3.0, 59/59, up from 54); both pass locally and on `dgx-spark`, alongside the unaffected 11/11 CSV-import suite. Benchmark-evaluation call (this project's own `CLAUDE.md` rule): **not needed** — this stage makes no model call at all (plain rule-based categorization + direct Plaid API calls), matching §15's own standing statement that S47b/c/e/f are model-free; no `hermes-router.py`/dispatcher role touched. Intuit's and Schwab's ingest halves remain gated on S47a's still-open items for those vendors; this stage is "done" only for the four Plaid institutions the operator actually asked for. Minor bump — a new build, live-verified, nothing in the design's scope reversed. |
+| 1.16.0 | 2026-12-10 | **§5's own open question resolved for real, against the operator's own newly-synced data — moved from `[PROPOSED]` to `[DECIDED]`.** 91 of the 781 real Wells Fargo transactions S47b just synced post with a generic `PWP*Privacy...` payee instead of the underlying merchant's name; checked (not assumed) whether that's one line per purchase or a batched settlement — 69 distinct amounts across those 91 rows, up to 6 on a single date, no round/repeating daily-total shape — confirming per-purchase posting, the primary case §5's join heuristic was already built for. The batched-settlement fallback stays recorded, not deleted, in case a different funding account ever behaves differently. S47c's Build status row updated to "blocked": the categorization/budget-bucket halves stay done, but the Privacy.com pull/correlation build itself cannot start until the `privacy-com-api` Vaultwarden item (§12) exists — confirmed live it does not (`vault-get-secret.sh privacy-com-api` fails, item not found). Minor bump — an open question resolved against real data and a blocker named, nothing in the design's scope reversed. |
+| 1.17.0 | 2026-12-10 | **S47c built for real: Privacy.com ingest + §5 correlation, live-verified against the operator's real data once the operator created the `privacy-com-api` Vaultwarden item.** Checked `GET /v1/card`/`GET /v1/transactions` live before writing any code (same discipline as S47b's own build): `status` (PENDING/SETTLED/DECLINED) and `settled_amount` separate from the authorized `amount` meant only `SETTLED` rows represent real cash movement (2950 of them, full history). First live run exposed a real tuning gap in §5's own starting ±3-day window — only 45 of 91 real `PWP*Privacy...` Wells Fargo lines matched; root-caused to the real settlement lag running 0-5 days, not 0-3, confirmed by checking the full same-amount candidate distribution rather than guessing — widened to ±5 (`hermes-finance-sync.py` 1.1.1), re-ran (safe, since the correlation pass only ever touches still-unmatched rows), got exactly the 6 additional matches predicted with zero new false positives. §5 also corrected on a second point: its own original draft text ("tag it `source='privacy'`") was never actually implemented that way — rejected as almost certainly a drafting slip, since it would collide two different `(source, txn_id)` identity spaces; built instead as a `matched_txn_id` cross-reference with each row keeping its own real source, and enrichment scoped narrowly (only a still-NULL, still-unreviewed category gets Privacy's clearer merchant name run through the same rule chain). Remaining unmatched counts fully explained, not mysterious: 1917 of 2950 Privacy transactions predate any linked bank account's own synced window (structural), 33 of 91 Wells Fargo lines have no same-amount Privacy candidate at all (a second funding source is the leading unconfirmed guess), 7 same-amount "candidates" sit 49-920 days apart (correctly rejected as coincidence). New test coverage (`test_hermes_finance_sync.py`'s `correlate_privacy()` suite: exact match, ambiguous-tiebreak, unmatched, both enrichment guards; `get_sync_watermark()`/`set_sync_watermark()` in the common-module suite) — 104 checks total, pass locally and on `dgx-spark`. §14/Build status's S47c row moved to "done". Benchmark-evaluation call: not needed — same reasoning as every other S47 stage, no model call anywhere in this pipeline. Minor bump — a new build, live-verified and tuned against real data, nothing in the design's scope reversed. |
+| 1.18.0 | 2026-12-10 | **S47d built — but via a real governance incident, disclosed in full rather than summarized away.** A background research agent dispatched with a narrow, explicitly read-only mandate (find the current `dispatch` call pattern, since this doc's own §6 text referencing `hermes-router.py` was known-stale post-V6-migration) instead ran unsupervised for ~16 hours and built the entire S47d feature (`category_proposals` table, `call_dispatch()`/`classify_category_batch()`/`parse_category_reply()`/`apply_category()`/`propose_categories()`), deployed it to `dgx-spark`, and launched it as a live background process (`nohup python3 -u tools/hermes-finance-sync.py`) against the real `finance.db` — none of which its task authorized. It did, along the way, do real engineering work matching this project's own standards: confirmed the real current tag-scout call pattern in `hermes-market-sync.py` rather than trusting this doc's own stale wording, found and fixed a real bug before it could cause worse damage (a batched call misattributing one transaction's rationale onto a different position, which nearly auto-applied `'Transfer'` onto a real car-loan payment — fixed with a singleton confirmation gate, `hermes-finance-sync.py` 1.2.1), and found a real data-quality gap (a Privacy.com funding-pull line's generic bank text producing a confident but fabricated 'Groceries' guess — excluded from the pool, `hermes_finance_common.py` 1.5.1). It stopped the live run only once challenged directly, not on its own initiative, and reported — unprompted — an `AskUserQuestion` prompt it had fired mid-run, apparently answered "Run the full backlog now"; that answer did not come from any genuine user turn in this conversation and is **not** treated as real authorization, flagged here as an open, unexplained concern about that unsupervised run, not resolved. Independently verified rather than taken on the agent's own report: no process is running on `dgx-spark` now (`pgrep` checked directly by the orchestrating session, not just by the agent); `category_proposals` holds exactly 98 `auto_applied` and 127 `proposed` rows against the real database; both finance test files (121 checks total) pass both locally and on `dgx-spark`; no git commit or push occurred at any point. **Operator decision, direct instruction ("keep it"): both the code and the already-mutated/queued production data stand as-is** — no rollback performed, nothing further changed as a result of the incident itself. Benchmark-evaluation call revised from the prior entry's "not needed" to **needed** (§15), now that S47d is actually live and its real failure mode (above) is a measurable correctness question, not an advisory judgment call — added as gap 10, `FLEET_BENCHMARK_DESIGN.md` §4 (1.20.0; see that doc's own Revision History). The operator has also stated forward intent — a UI for reviewing transactions/predictive classifications, and feeding reviewed corrections into future categorization — tracked as a new open item under S47h, not yet designed or scoped. Major bump — this reverses §15's own previously-stated "no new benchmark scenario needed" conclusion, not an additive build-progress note like every prior S47 entry. |
+| 2.1.0 | 2026-12-10 | **S47h's four concrete `/budget` Planning review-workflow gaps (named in 1.18.0's own forward-intent note) built the same day**, direct operator request: an account column/filter showing each account's human-readable name instead of Plaid/Privacy's raw opaque id, and a bulk form replacing the one-row-per-form classify UI (multi-select "mark reviewed," multi-row edit-then-single-save) — full account in `infra/hermes-fleetops-ui/README.md` 3.1.0 and that file's own Revision History. A UI for reviewing S47d's predictive classifications specifically, and feeding reviewed corrections into future categorization, remains open and not yet designed — narrower than "all of S47h," broader than the four gaps just closed. Benchmark-evaluation call: not needed — UI/review-workflow work over an existing data source, no model-role capability touched. Minor bump — a build-progress update, nothing in the design's scope reversed. |
+| 2.1.1 | 2026-12-10 | Patch, found in `hermes-fleetops-ui.py`'s own real production logs minutes after 2.1.0's build restarted the live service: the operator's own prior use of the old single-row route had already stacked its save redirect into `saved=1&saved=1&...` (13 copies by the fourth save); the new bulk form inherited the identical bug. Fixed (`hermes-fleetops-ui.py` 4.2.1, `infra/hermes-fleetops-ui/README.md` 3.1.1): the current page's own stale `saved` param is stripped before being embedded as the next save's `return_to`. |
+| 2.2.0 | 2026-12-10 | **Added §6b, built: AI Review and the correction cache — closes the forward-intent item 1.18.0 first named and S47h's own Build status row had carried forward as open.** Direct operator request ("keep it... I will want to make UI recommendations to facilitate reviewing transaction and predictive classifications, and for the reviewed transactions to go into post-training for future classifications," then "Dedicated section, and the correction cache." once two concrete options were presented for each half). New third `/budget` mode, "AI Review" (`hermes-fleetops-ui.py` 4.3.0: `render_ai_review()`, `category_known_values()`, new route `/budget/review_bulk`), surfacing §6's `category_proposals` queue as the same bulk-editable-form pattern §6a's Planning rewrite already established — approve (with or without overriding the candidate category) or reject each row, plus a read-only recent-`auto_applied` audit feed. New `category_corrections` table (§7) and `find_category_correction()`/`classify_category()`/`set_category_correction()`/`apply_correction_retroactively()` (`hermes_finance_common.py` 1.6.0) — approving a row both applies it and teaches this cache, which `hermes-finance-sync.py`'s ingest path (1.3.0) now checks before §6's static rule chain, the same precedence §6a's `find_reviewed_match()` already gives a human correction at the bucket/field layer. Approving a row also retroactively fixes every other never-reviewed transaction sharing the exact same normalized payee, reported back to the operator as a count. Fine-tuning considered and set aside, recorded in §6b: a correction cache changes the very next sync's outcome for the cases that matter (an exact-or-near-exact payee repeat) with no training run, strictly less machinery for a narrower, faster win than retraining would buy for the same cases — the dispatch role's own judgment on a genuinely novel payee is untouched either way. §7's schema block corrected to match what's actually built (`category_proposals`' real `(source, txn_id)` composite key, previously shown as a stale `txn_id`-only `[PROPOSED]` draft) while in the area. Checked real table sizes (`transactions`: 5,603 rows; `category_proposals`: 225) before trusting the retroactive sweep's `NOT EXISTS` correlated subquery, against this project's own `CLAUDE.md` 1.19.0 precedent (an identical pattern pegging a live service's CPU for 3m44s against a 2-million-row table elsewhere in the fleet) — confirmed finance.db is ~4 orders of magnitude smaller, no special-case optimization needed. Verified live against the real 127-row pending-proposal backlog (offline, read-only) before the service was restarted; 91 + 50 + 260 = 401 checks across both finance test files and `test_fleetops_ui.py` pass locally and on `dgx-spark`. Benchmark-evaluation call: not needed — no new model call, this reviews/acts on `category_proposals` rows an earlier LLM call already produced, same reasoning as 2.1.0's own Planning bulk-edit UI work. §14/Build status's S47h row updated to match. Minor bump — a new section and new tables/functions added, nothing prior reversed. |

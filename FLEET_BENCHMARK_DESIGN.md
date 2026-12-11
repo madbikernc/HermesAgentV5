@@ -1,6 +1,6 @@
 # Firmament Fleet Benchmark Suite — Target Design
 
-**Version:** 1.19.0
+**Version:** 1.20.0
 
 **Status:** S39a cleared, Phases A-B-C-D(6.6) all executed (2026-10-22/23/24) — operator reviewed the
 gap list (§4) and phasing (§10), approved proceeding; schema unification (§7), the two
@@ -118,11 +118,15 @@ any one script, is the source of truth for which suites get a speed column at al
 
 ## 4. Gaps — roles and questions with no accuracy ground truth today
 
-Eight real gaps: the original six, found by cross-checking the role list above against §2's existing
+Ten real gaps: the original six, found by cross-checking the role list above against §2's existing
 coverage, plus two more (7-8) found in a 2026-10-20 follow-up pass that asked a narrower question — not
 "which roles have no accuracy ground truth" but "does any existing or proposed suite test the coder role
-family on tasks actually shaped like this fleet's own real work." These are the actual new benchmark designs this
-proposal adds (§6); everything else in §2 stays as is.
+family on tasks actually shaped like this fleet's own real work" — plus two more (9-10) found later,
+each the same "role already covered, this specific capability on it isn't" shape as 7-8, surfaced not by
+a dedicated pass but by live-verifying an unrelated build that happened to exercise `dispatch` in a way
+no existing suite measures. These are the actual new benchmark designs this proposal adds (§6); everything
+else in §2 stays as is — gaps 9-10 are named, not yet built, consistent with "evaluated does not mean
+built."
 
 1. **`super` as log analyst has no correctness ground truth at all.** S11 explicitly scoped "the log
    analyst" to `super`'s own general-capability numbers (mmlu_pro/ifeval) rather than a dedicated eval, and
@@ -185,6 +189,19 @@ proposal adds (§6); everything else in §2 stays as is.
    whether the role decides *when* to call a tool, picks the *right* tool among several plausible ones, or
    produces well-formed arguments — the same three-part shape `fleet_dispatch_routing` already scores for
    plain classification, just never extended to tool use because tool use didn't work at all until now.
+
+10. **`dispatch`'s personal-finance transaction categorization has no ground truth, found 2026-12-10 while
+    live-verifying `FINANCE_TRACKER_DESIGN.md` S47d.** Same shape as gap 9 — the role, not the capability,
+    is already covered. `fleet_dispatch_routing` scores 12-way chat-routing accuracy; S47d asks `dispatch`
+    to pick one of a different, domain-specific label set (personal budgeting categories) for a bank/card
+    transaction's payee text, a different label space entirely. Unlike S38h's tag-scout (an advisory
+    judgment that only ever queues for a human), a high-confidence S47d verdict auto-applies straight to
+    `finance.db`'s `transactions.category` with no human in the loop, so a wrong verdict is not merely
+    advisory — confirmed as a real, not hypothetical, risk live: a batched call misattributed one
+    transaction's own rationale onto a different position and nearly auto-applied `'Transfer'` onto a real
+    car-loan payment (`hermes-finance-sync.py` 1.2.1's own changelog), caught only because that build's own
+    live-verification pass checked a singleton re-classification before trusting the batch result. Nothing
+    in this document measures categorization accuracy for this role/domain today.
 
 ---
 
@@ -853,3 +870,4 @@ live in-repo, in the same NAS path `history.jsonl` already uses, or elsewhere, b
 | 1.18.2 | 2026-12-04 | Benchmark-evaluation call for `MINECRAFT_BOTS_RESTART_PLAN.md` Phase 57 (`base-goals.js` 1.0.0, new, commit pending): direct operator instruction "do both" on the two options raised at the end of the shelter-building investigation found a real prompt-priority bug, not a missing-capability one -- Amy's own multi-item directive was one unranked, untracked sentence whose buried last item (real shelter) never competed against curriculum.js's own concrete, structured pickaxe-tier nudge. One new `fleet_coder_fix` candidate added. **The call: no new suite** -- this is prompt/role-directive-tracking plumbing for the `minecraft` role family, already Tier-1-covered, none of it touching `fleet_muse_contract`'s probed rules. Repro-testable (tier a): `describeBaseGoals(bot, goals)` must render `""` for a persona with no `base_goals`, must mark a goal `[x]` once its real-world-state check passes, must dedupe both halves of one placed bed to a single count, and its `Next:` line must name the first goal (in order) whose check still fails -- no live server needed. |
 | 1.18.3 | 2026-12-04 | Filled the 1.18.2 candidate hash, now that the Phase 57 fix is committed as `e680faf`. |
 | 1.19.0 | 2026-12-08 | Direct operator instruction ("make sure the Matrix chat channel is still active") led to fixing `dispatch`'s live deployment on `homed13` — a dead config URL, a dispatcher streaming bug, and the discovery that the role's vLLM backend had never been started with tool-calling enabled at all (see `HermesAgentV6/Migration_Plan.md` 1.16.0 for the full fix). Benchmark-evaluation call: needed, unlike the coder-family calls above. Added gap 9 (§4): `dispatch`'s existing Tier 1 coverage (`fleet_dispatch_routing`) scores routing/classification accuracy only; tool-calling correctness for that role — deciding when to call a tool, picking the right one, producing well-formed arguments — has no ground truth anywhere in this document and could not have had any before today, since the capability itself didn't work until this fix enabled it. Not added to §6.7/§6.8's candidate tables — this isn't `coder`/`coder2` work. No suite built yet; gap named, not closed, consistent with "evaluated does not mean built." |
+| 1.20.0 | 2026-12-10 | Benchmark-evaluation call, revised after `FINANCE_TRACKER_DESIGN.md` S47d was actually built and live-verified (that doc's own 1.18.0): originally called "not needed" on the assumption that S47d's categorization fallback would be purely advisory, same as S38h's tag-scout. Live verification found otherwise — a high-confidence verdict auto-applies straight to `finance.db`'s `transactions.category` with no human in the loop, and a real near-miss was found doing so (a batched call misattributing one transaction's own rationale onto a different position, nearly auto-applying `'Transfer'` onto a real car-loan payment, `hermes-finance-sync.py` 1.2.1). Added gap 10 (§4), same shape as gap 9: `dispatch`'s existing Tier 1 coverage (`fleet_dispatch_routing`) scores 12-way chat-routing accuracy, not personal-finance transaction categorization, a different label space and domain with no ground truth here. Also corrected §4's own stale opening count ("Eight real gaps"), never updated when gap 9 landed — now states ten and names gaps 9-10's own distinct origin (surfaced by live-verifying unrelated builds, not a dedicated gap-finding pass). Not added to §6.7/§6.8's candidate tables — this isn't `coder`/`coder2` work. No suite built yet; gap named, not closed. |

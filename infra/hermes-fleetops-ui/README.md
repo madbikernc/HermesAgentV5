@@ -1,6 +1,6 @@
 # hermes-fleetops-ui — recreate checklist
 
-**Version:** 3.0.1
+**Version:** 3.2.0
 
 S21. One browser page for the human-facing surfaces this fleet already has: what each role name
 resolves to under V6 (plus usage volume), benchmark results, the news digest's stored highlights,
@@ -16,7 +16,7 @@ worksheet's own layout, one month at a time) modes. Runs on **Watch (spark)** on
 ## Scope — read this before adding to it
 
 Read-only reports, plus a small number of deliberately narrow write routes: the market
-watchlist's add form, and the Budget tab's per-row category fix. Each is its own route in the one
+watchlist's add form, and the Budget tab's bulk category fix. Each is its own route in the one
 `do_POST` handler; the first writes to a flat local YAML file, the second writes directly to
 `finance.db` through `hermes_finance_common.py`'s own `set_budget_classification()`.
 
@@ -146,7 +146,7 @@ sandboxed at all.
 relocating a live 50MB database, which is not a change to make in passing.
 
 **The second grant, found the same way — by starting the service, not by reasoning about it first.**
-The Budget tab's `/budget/classify` route (direct operator request) is the first feature on this
+The Budget tab's `/budget/classify_bulk` route (direct operator request) is the first feature on this
 page whose own job is to let the operator correct a stored record, not just report on one, and
 `finance.db` is where that correction has to land. The first real Save attempt failed with
 `sqlite3.OperationalError: attempt to write a readonly database` even though the file's own Unix
@@ -174,7 +174,8 @@ missing-table crash on first run — is the concrete precedent.
 | `/status` | `FLEET_HEALTH_PATH` (default `~/.hermes/state/fleet-health/last-report.json`), a plain JSON file | `hermes-fleet-health.py` 1.7.0 writes it every run (daily, 06:00); never fresher than that |
 | `/status` (presenter health) | `agent_state` in `memory.db` read-only, `key LIKE 'pending:%'` | `hermes-presenter.py`'s own outstanding-delivery entries — see below |
 | `/status` (embed backlog) | `GET {MEMORY_URL}/health`'s `embed_backlog` field | not a direct read — see below |
-| `/budget` | `transactions`/`budget_classifications` in `finance.db` | CSV-only import; see the sync-status note on the page itself |
+| `/budget` | `transactions`/`budget_classifications` in `finance.db` | live Plaid + Privacy.com sync for four institutions, plus CSV-only import; see the sync-status note on the page itself |
+| `/budget` (AI Review mode) | `category_proposals`/`category_corrections` in `finance.db` | S47d's LLM categorization queue, plus the correction cache approving a row writes to — see below |
 
 **`/models` reads live from the V6 dispatcher, named `ROUTER_URL` for a convention it has
 outgrown.** `read_router_models()` was built against V5's `hermes-router.py`, which answered one
@@ -201,6 +202,17 @@ back when there was a `/backlog` page to read it for. Rather than add the `sqlit
 here, `hermes-memory.py` 1.8.0 added the one count that matters (`turns` rows older than 60s with
 no matching `vec_turns` row — a failed background embed, silent since 1.7.0 moved embedding off
 the request path) to its own `/health` response, which every caller already polls unauthenticated.
+
+**AI Review's approve action is the one write route in this file that opens its own read-write
+`finance.db` connection, rather than delegating every write to a single named function in the
+shared module.** Approving a row needs three things to commit together — `apply_category()`,
+a `category_proposals.state` transition, and `set_category_correction()`/
+`apply_correction_retroactively()` — so `/budget/review_bulk` opens
+`finance_common.connect(readonly=False)` itself and calls all three inside one transaction, the
+one deliberate exception `check_write_surface()` asserts by name rather than letting slide under
+its older "every connect() here is readonly=True" blanket check. Rejecting only flips the
+proposal's own state; it never touches `transactions.category` or the correction cache — the
+operator disagreed with *that* candidate, not necessarily with "unclassified."
 
 **Benchmark entries hold several suites, not one.** A history row is
 `{model_id, date, role_or_endpoint, suites: {<name>: {metric, value}}, notes}` — the `value` key is
@@ -260,7 +272,9 @@ route, since even with a stolen CSRF token a form on someone else's page cannot 
 
 ## 6. Tests
 
-`tests/test_fleetops_ui.py` — 231 offline checks, no network, no live store, no socket bound. The
+`tests/test_fleetops_ui.py` — 260 offline checks (grown well past the original 231 as the Budget
+tab and its AI Review mode were built; found stale while touching this exact section, 3.3.0), no
+network, no live store, no socket bound. The
 fixtures are the real schemas read off the live stores on 2026-10-09, because the first draft got
 two of them wrong from the plan's own prose. Also asserts the things that are easy to break
 silently: that the NAS and local history paths still equal `hermes_benchmark_common`'s own
@@ -309,6 +323,9 @@ this file.
 
 | Version | Date | Change |
 |---|---|---|
+| 3.2.0 | 2026-12-10 | **New third `/budget` mode, "AI Review," direct operator request ("Dedicated section, and the correction cache.") closing the open item 3.1.0 left behind.** `hermes-fleetops-ui.py` 4.3.0 adds `render_ai_review()`/`category_known_values()` and a new write route, `/budget/review_bulk`, following the same indexed-row bulk-form pattern 3.1.0's own Planning rewrite established: a select checkbox per pending `category_proposals` row, its category input pre-filled with the LLM's own candidate and free to edit, then "Approve selected"/"Reject selected" for the whole selection in one POST. A read-only, most-recent-50 feed of already-`auto_applied` rows sits below it. Approving writes through the new correction cache (`category_corrections` table, `hermes_finance_common.py` 1.6.0) — the one deliberate exception to this file's "every write delegates to a shared-module function, never SQL embedded here" rule is this route's own `category_proposals.state` transition, bracketed inside the one `finance_common.connect(readonly=False)` this file now opens (documented in §4 below, asserted by name in `check_write_surface()` rather than left to slip past its older blanket check). `test_fleetops_ui.py` bumped to 3.3.0 (new `check_ai_review()`; the write-surface checks' route/connection-count expectations updated for three routes and one real write connection; 260 checks total, up from 245). §4's table and §6's stale test count (231, unmaintained since 3.0.0) both corrected while in this exact area. Minor bump — a new mode added to an already-built tab, nothing in this README's own scope reversed. |
+| 3.1.1 | 2026-12-10 | Bug fix, found in this service's own real production logs right after 3.1.0/4.2.0 restarted: the operator's prior use of the old single-row route had already stacked its redirect into `GET /budget?saved=1&saved=1&...` (13 copies by the fourth save); 4.2.0's new bulk form inherited the identical bug. `hermes-fleetops-ui.py` 4.2.1 strips any `saved` param from the current page's own URL before embedding it as the next save's `return_to`. `test_fleetops_ui.py` 3.2.1 (new regression check, 245/245). |
+| 3.1.0 | 2026-12-10 | **Four concrete `/budget` Planning review-workflow gaps, direct operator request, fixed in `hermes-fleetops-ui.py` 4.2.0.** The account column (and its pre-existing filter dropdown) now shows each account's human-readable `display_name`, not the raw opaque `account_id` Plaid/Privacy actually use — falls back to the raw id only when no `accounts` row exists. The one-form-per-row classify UI is replaced by a single bulk form over the whole table: an indexed select checkbox per row feeds "Mark selected reviewed" (bulk-approves as shown), and every row's own editable bucket/field/reviewed feeds "Save changes" (writes only the rows that actually changed, in one POST). New write route `/budget/classify_bulk` replaces `/budget/classify` outright — same "editing bucket/field always implies reviewed" rule as before, just applied per row. Also corrected the `/budget` sync-status note, found stale while touching this exact page: it still said "not a live sync... still not started" long after `FINANCE_TRACKER_DESIGN.md`'s S47a-d actually landed. `test_fleetops_ui.py` bumped to 3.2.0 (new `check_budget_bulk()`, 243/243 checks). Minor bump — a feature revision and a doc correction, nothing in this README's own scope reversed. |
 | 3.0.1 | 2026-12-09 | Found while chasing a false "Fleet status: Critical": `hermes-fleet-health.py` 1.9.0 retired its own vestigial "Sintra" identity in favor of "Spark" (see that file's own changelog). Reworded this file's one current-tense "Sintra's/Amy's/HomeD13's" mention, hermes-fleetops-ui.py's two cosmetic "Sintra/Amy/HomeD13" strings (4.0.1), and the test fixture's identity label (test_fleetops_ui.py 3.0.1) to match. |
 | 3.0.0 | 2026-12-08 | **Major — full audit against the V6 architecture, direct operator request ("do all" on seven proposed options).** `/backlog` and every supporting function (`read_backlog()`, `decide_unavailable()`, `apply_decision()`, `render_backlog()`, `bulk_bar()`, and the rest — see "Decommissioned" above) are gone: `hermes-model-scout`/its gate were archived fleet-wide at `CLAUDE.md` 1.5.0 (2026-12-06), and the `/backlog/decide` route had been silently, permanently broken since then (`could not import the scout gate: FileNotFoundError`, confirmed in this service's own startup log). `ROUTER_URL`'s stale default, still pointed at the retired V5 `hermes-router.py`'s dead address, is fixed with a live `ROUTER_URL` override onto the V6 dispatcher (`10.129.1.16:8080`), added to the unit file. `/models` is redesigned for V6's actually-returned schema (`id`/`owned_by`/`description`, confirmed live via `curl`) — V5's `backend_url`/`checkpoint`/`abliterated`/`on_demand` fields no longer exist; `host_of()` is gone with them. Two new `/status` sections, both read-only: **Matrix presenter health**, reading `hermes-memory`'s `agent_state` table directly for `hermes-presenter.py`'s own `pending:<task_id>` records (how many are delivered, and for anything still outstanding, how long it has been waiting — `check_outstanding()` never records which terminal branch a delivered task took, so this cannot break the backlog down further than that); and **Memory embedding backlog**, reading a new `embed_backlog` field off `hermes-memory.py`'s own `/health` (bumped to 1.8.0) rather than querying `vec_turns` directly — it is a sqlite-vec virtual table this file's plain stdlib `sqlite3` connection cannot see, the same constraint `read_backlog()` ran into before the backlog it served was removed. Also added a `MEMORY_URL` override to the unit file: its own default (`127.0.0.1:8102`) only works for a process on `hermes-memory.service`'s own host told to use the loopback alias, and this service binds the real LAN address instead, same as `hermes-presenter.service`/`hermes-status.service` already account for — this file's existing `MEMORY_DB` sqlite read never went over HTTP, so nothing had ever caught this before the new `/health` call needed to. `/budget` gets a one-line sync-status note: CSV import only, no live Privacy.com/Plaid/Schwab sync yet (gated on S47a). All stale "hermes-router.py"/"the router" text throughout reworded to "the V6 dispatcher". Test suite also had three pre-existing, already-known-broken Minecraft-bots checks removed (referencing module attributes a 2026-12-05 decommission had already deleted, blocking the whole suite from completing) — unrelated to this audit's own scope, fixed because it was blocking verification of everything else in this change. hermes-fleetops-ui.py bumped to 4.0.0 (major: removes a whole tab and its write route). 231 offline checks (down from 494: the backlog tests and the three dead Minecraft checks are both gone, `check_models()` rewritten for the new schema, and one new `check_presenter_and_embed_health()` added). |
 | 2.24.0 | 2026-12-05 | Botworld decommission: removed the whole "Minecraft bots" tab (`/minecraft`) and both its write routes (Stop/Start/Restart, "Show last 500") — hermes-fleetops-ui.py 2.30.0. Scope section's write-route count and the two large paragraphs describing the override story are removed/corrected; the "read vs write surface" table's three `/minecraft` rows are gone. The Firmament bot-sandbox instance and its bot fleet were stopped, archived, and the sandbox server itself deleted. |

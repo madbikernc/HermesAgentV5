@@ -1,5 +1,38 @@
 #!/usr/bin/env python3
-# Version: 3.1.0
+# Version: 3.3.0
+#
+# 3.3.0 (2026-12-10) — coverage for hermes-fleetops-ui.py 4.3.0's new "AI Review" /budget mode and
+# /budget/review_bulk route (direct operator request, "Dedicated section, and the correction
+# cache."). New check_ai_review(): render_ai_review() shows a pending category_proposals row as
+# one bulk form with its candidate category pre-filled and editable, payee/confidence/rationale
+# read-only, a known-category datalist, and approve_selected/reject_selected as the two actions;
+# a recently-auto_applied row appears only in the read-only audit feed, never as an editable row;
+# return_to strips both "saved" and "retro" (the new redirect param reporting the retroactive-fix
+# count), the same stacking-bug shape 3.2.1's own check already covered for render_budget().
+# check_write_surface() extended for the new write route: three named routes now, not two; the
+# one deliberate finance_common.connect(readonly=False) exception is asserted explicitly rather
+# than failing the old "every connect() is readonly=True" blanket check; new checks scoped to the
+# /budget/review_bulk handler's own source slice (to avoid false matches against this file's
+# plain-English changelog/docstring prose) confirm apply_category/set_category_correction/
+# apply_correction_retroactively are each called exactly once, approve/reject write the two real
+# category_proposals state transitions, a blank/cleared category is skipped rather than guessed,
+# and the retroactive sweep's own `skip` always excludes the row being applied directly.
+#
+# 3.2.1 (2026-12-10) — coverage for hermes-fleetops-ui.py 4.2.1: a real production-log bug found
+# right after 4.2.0 deployed -- render_budget()'s return_to_value carried forward whatever `saved`
+# param the page's own current URL already had, stacking "&saved=N" without bound across repeated
+# saves in the same browser session. New check in check_budget_bulk(): rendering with
+# query={"saved": ["3"]} must produce a return_to field with no "saved=" in it.
+#
+# 3.2.0 (2026-12-10) — coverage for hermes-fleetops-ui.py 4.2.0: /budget/classify replaced by
+# /budget/classify_bulk (one bulk form over the whole table instead of one form per row).
+# check_write_surface()'s expected_routes and set_budget_classification() call-count (1 -> 2, one
+# per bulk action) updated to match; the unit-sandbox check's route-name string updated too. New
+# check_budget_bulk(): an account with a matching `accounts` row shows its display_name (not the
+# raw opaque account_id) in both the filter dropdown and the row itself, an account with no
+# `accounts` row falls back to the raw id, the whole table renders as exactly one
+# /budget/classify_bulk form, each row carries its own indexed select_N checkbox, row_count matches
+# the real row count, and the CSRF token appears once for the whole form, not once per row.
 #
 # 3.1.0 (2026-12-09) — coverage for hermes-fleetops-ui.py 4.1.0: a disabled (not currently targeted
 # for use) broker now reports `reachable: None`, distinct from True/False, and must render "not
@@ -251,6 +284,7 @@
 # `{metric, value}`). Both were caught by looking; these checks keep them caught.
 import importlib.util
 import json
+import re
 import sqlite3
 import sys
 import time
@@ -544,14 +578,15 @@ def check_degradation(ui):
 
 
 def check_write_surface(ui):
-    print(NL + "[the write surface is exactly one guarded dispatcher, two named routes]")
+    print(NL + "[the write surface is exactly one guarded dispatcher, three named routes]")
     src = (TOOLS / "hermes-fleetops-ui.py").read_text(encoding="utf-8")
     check("there is exactly one write handler", src.count("def do_POST") == 1)
     start = src.index("path not in (") + len("path not in (")
     end = src.index("):", start)
     routes_text = src[start:end]
-    expected_routes = ["/market/monitor/add", "/budget/classify"]
-    check("and it serves only two named routes -- /market/monitor/add, /budget/classify",
+    expected_routes = ["/market/monitor/add", "/budget/classify_bulk", "/budget/review_bulk"]
+    check("and it serves only three named routes -- /market/monitor/add, /budget/classify_bulk, "
+          "/budget/review_bulk",
           all(f'"{r}"' in routes_text for r in expected_routes)
           and routes_text.count('"') == 2 * len(expected_routes), routes_text)
     check("this file runs no subprocess at all",
@@ -565,13 +600,44 @@ def check_write_surface(ui):
     check("nor do_PUT or do_DELETE", "def do_PUT" not in src and "def do_DELETE" not in src)
     check("every literal sqlite3.connect() call in this file goes through the read-only helper",
           src.count("sqlite3.connect(") == 1 and "mode=ro" in src)
-    check("this file never opens finance.db read-write itself -- every finance_common.connect() "
-          "call it makes is explicitly readonly=True",
-          src.count("finance_common.connect(")
-          == src.count("finance_common.connect(readonly=True)") > 0)
-    check("the budget classifier's one real write is a single named function in the shared "
-          "module, not SQL embedded here",
-          src.count("finance_common.set_budget_classification(") == 1)
+    check("/budget/review_bulk is the one deliberate exception to 'never opens finance.db "
+          "read-write itself' -- exactly one finance_common.connect(readonly=False), inside its "
+          "own transaction, so its two category_proposals state-transition UPDATEs and the "
+          "shared-helper calls they bracket (apply_category/set_category_correction/"
+          "apply_correction_retroactively) commit together; every other finance_common.connect() "
+          "call in this file stays explicitly readonly=True",
+          src.count("finance_common.connect(readonly=False)") == 1
+          and src.count("finance_common.connect(")
+          == src.count("finance_common.connect(readonly=True)") + 1)
+    check("the budget classifier's only real write is a single named function in the shared "
+          "module, not SQL embedded here -- called from both bulk actions (save_changes, "
+          "mark_selected_reviewed), never more than those two call sites",
+          src.count("finance_common.set_budget_classification(") == 2)
+    check("a bulk save only writes a row whose bucket/field/reviewed actually changed from what "
+          "the page was rendered with",
+          '(bucket, field, reviewed_checked) == (orig_bucket, orig_field, orig_reviewed)' in src)
+    check("a bulk 'mark selected reviewed' requires that row's own select checkbox, not just "
+          "being present in the form",
+          'if (form.get(f"select_{i}") or [""])[0] != "1":' in src)
+    check("editing bucket/field in a bulk save still implies reviewed, same rule the old "
+          "single-row route used",
+          'True if (bucket, field) != (orig_bucket, orig_field)' in src)
+    review_bulk_start = src.index('if path == "/budget/review_bulk":')
+    review_bulk_body = src[review_bulk_start:src.index("def _redirect", review_bulk_start)]
+    check("AI Review's approve action calls apply_category/set_category_correction/"
+          "apply_correction_retroactively exactly once each, all in the shared module, not "
+          "re-derived here",
+          review_bulk_body.count("finance_common.apply_category(") == 1
+          and review_bulk_body.count("finance_common.set_category_correction(") == 1
+          and review_bulk_body.count("finance_common.apply_correction_retroactively(") == 1)
+    check("approving writes state='approved' and rejecting writes state='rejected' -- the two "
+          "real category_proposals outcomes this route can produce, each its own named branch",
+          "state = 'approved'" in review_bulk_body and "state = 'rejected'" in review_bulk_body)
+    check("an approval with a blank/cleared category is skipped, not silently guessed",
+          "if not category:" in review_bulk_body)
+    check("the retroactive sweep always excludes the row the caller is already applying this "
+          "same correction to directly, so it's never double-counted",
+          "skip={(source, txn_id)}" in review_bulk_body)
     check("auth is compared with hmac.compare_digest, not ==",
           "hmac.compare_digest" in src)
     check("the service refuses to start unauthenticated",
@@ -622,7 +688,7 @@ def check_unit_sandbox():
     check("and records that it confers no approval authority",
           "memory.db" in unit and "read-only" in unit)
     check("the unit explains why the finance exception exists too, not just that it does",
-          "/budget/classify" in unit and "attempt to write a readonly database" in unit)
+          "/budget/classify_bulk" in unit and "attempt to write a readonly database" in unit)
 
 
 def check_csrf(ui):
@@ -1386,6 +1452,131 @@ def check_presenter_and_embed_health(ui, tmp):
         ui.render_presenter_health = orig_presenter
 
 
+def check_budget_bulk(ui, tmp):
+    print(NL + "[Budget Planning: account display names, and the one bulk form]")
+    db = tmp / "finance-budget.db"
+    orig_db = ui.finance_common.FINANCE_DB
+    ui.finance_common.FINANCE_DB = db
+    try:
+        conn = ui.finance_common.connect(readonly=False)
+        now = "2026-12-10T00:00:00+00:00"
+        conn.execute("INSERT INTO accounts (account_id, source, display_name) VALUES "
+                     "('OPAQUEID123', 'plaid', 'Wells Fargo Checking')")
+        conn.execute("""INSERT INTO transactions
+                        (txn_id, account_id, date, amount_cents, payee_raw, category, source,
+                         created_at)
+                        VALUES ('txn1', 'OPAQUEID123', '2026-12-01', -1000, 'Test Merchant',
+                                'Groceries', 'plaid', ?)""", (now,))
+        conn.execute("""INSERT INTO transactions
+                        (txn_id, account_id, date, amount_cents, payee_raw, category, source,
+                         created_at)
+                        VALUES ('txn2', 'OPAQUEID456', '2026-12-02', -2000, 'Other Merchant',
+                                NULL, 'plaid', ?)""", (now,))
+        conn.execute("""INSERT INTO budget_classifications
+                        (source, txn_id, bucket, field, classified_by, reviewed, classified_at)
+                        VALUES ('plaid', 'txn1', 'Groceries', 'Food', 'rule', 0, ?)""", (now,))
+        conn.commit()
+        conn.close()
+
+        html = ui.render_budget({})
+        check("an account WITH an accounts row shows its own display_name in the filter dropdown",
+              '<option value="OPAQUEID123">Wells Fargo Checking</option>' in html, html)
+        check("an account with NO accounts row falls back to its raw (opaque) account_id",
+              '<option value="OPAQUEID456">OPAQUEID456</option>' in html, html)
+        check("the display_name appears twice -- once in the filter, once in the row itself",
+              html.count("Wells Fargo Checking") >= 2, html)
+        check("the whole table is exactly ONE bulk form, not one form per row",
+              html.count('action="/budget/classify_bulk"') == 1, html)
+        check("each of the two rows carries its own indexed select checkbox",
+              html.count('name="select_') == 2, html)
+        check("row_count matches the number of rows actually rendered",
+              'name="row_count" value="2"' in html, html)
+        check("the CSRF token is carried once for the whole form, not once per row",
+              html.count('name="csrf"') == 1, html)
+        check("a row's existing bucket is pre-filled for editing",
+              'value="Groceries"' in html, html)
+
+        print(NL + "[a stale 'saved' param on the current page never stacks onto the next "
+                   "return_to]")
+        html_after_save = ui.render_budget({"saved": ["3"]})
+        m = re.search(r'name="return_to" value="([^"]*)"', html_after_save)
+        check("return_to is found", m is not None, html_after_save)
+        return_to_value = m.group(1) if m else ""
+        check("the page's own stale saved=3 is stripped before it becomes the NEXT save's "
+              "return_to -- found live, real production logs stacking saved=1&saved=1&...",
+              "saved=" not in return_to_value, return_to_value)
+    finally:
+        ui.finance_common.FINANCE_DB = orig_db
+
+
+def check_ai_review(ui, tmp):
+    print(NL + "[AI Review: pending proposals as a bulk form, a read-only auto_applied audit "
+               "feed]")
+    db = tmp / "finance-ai-review.db"
+    orig_db = ui.finance_common.FINANCE_DB
+    ui.finance_common.FINANCE_DB = db
+    try:
+        conn = ui.finance_common.connect(readonly=False)
+        now = "2026-12-10T00:00:00+00:00"
+        conn.execute("""INSERT INTO transactions
+                        (txn_id, account_id, date, amount_cents, payee_raw, category, source,
+                         created_at)
+                        VALUES ('p1', 'acct1', '2026-12-05', -1500, 'Trader Joes #10', NULL,
+                                'plaid', ?)""", (now,))
+        conn.execute("""INSERT INTO category_proposals
+                        (source, txn_id, candidate_category, rationale, confidence, state,
+                         proposed_at)
+                        VALUES ('plaid', 'p1', 'Groceries', 'grocery-shaped payee', 'high',
+                                'proposed', ?)""", (now,))
+        conn.execute("""INSERT INTO transactions
+                        (txn_id, account_id, date, amount_cents, payee_raw, category, source,
+                         created_at)
+                        VALUES ('a1', 'acct1', '2026-12-04', -2500, 'Starbucks #42', 'Dining',
+                                'plaid', ?)""", (now,))
+        conn.execute("""INSERT INTO category_proposals
+                        (source, txn_id, candidate_category, rationale, confidence, state,
+                         proposed_at, decided_at)
+                        VALUES ('plaid', 'a1', 'Dining', 'coffee-shaped payee', 'high',
+                                'auto_applied', ?, ?)""", (now, now))
+        conn.commit()
+        conn.close()
+
+        html = ui.render_ai_review({})
+        check("the pending proposal's row is rendered as ONE bulk form, not one per row",
+              html.count('action="/budget/review_bulk"') == 1, html)
+        check("the pending proposal's candidate category pre-fills the editable input",
+              'name="category_0" list="review-categories" value="Groceries"' in html, html)
+        check("the pending proposal's payee/confidence/rationale are shown, read-only",
+              "Trader Joes #10" in html and "grocery-shaped payee" in html, html)
+        check("row_count matches the one pending (not auto_applied) proposal rendered",
+              'name="row_count" value="1"' in html, html)
+        check("the CSRF token is carried once for the whole form, not once per row",
+              html.count('name="csrf"') == 1, html)
+        check("approve/reject are two distinct submit actions",
+              'value="approve_selected"' in html and 'value="reject_selected"' in html, html)
+        check("the known-category vocabulary (Dining, from the auto_applied row) is offered as "
+              "a datalist, so an override isn't limited to the LLM's own candidate",
+              '<datalist id="review-categories">' in html and
+              '<option value="Dining">' in html, html)
+        check("the recently-auto_applied row is shown in the read-only audit feed, not the "
+              "editable bulk form",
+              "Starbucks #42" in html and "Recently auto-applied" in html, html)
+        check("the audit feed's own payee never gets an editable category_N input",
+              'name="category_0" list="review-categories" value="Dining"' not in html, html)
+
+        html_after_save = ui.render_ai_review({"saved": ["1"], "retro": ["2"]})
+        m = re.search(r'name="return_to" value="([^"]*)"', html_after_save)
+        check("return_to is found", m is not None, html_after_save)
+        return_to_value = m.group(1) if m else ""
+        check("both 'saved' and 'retro' are stripped from the current page's own query before "
+              "it becomes the NEXT action's return_to -- the same stacking-bug shape 4.2.1 fixed "
+              "once already for render_budget()",
+              "saved=" not in return_to_value and "retro=" not in return_to_value,
+              return_to_value)
+    finally:
+        ui.finance_common.FINANCE_DB = orig_db
+
+
 def main():
     import tempfile
     ui = load("fleetopsui", "hermes-fleetops-ui.py")
@@ -1407,6 +1598,8 @@ def main():
         check_market(ui, tmp)
         check_system_status(ui, tmp)
         check_presenter_and_embed_health(ui, tmp)
+        check_budget_bulk(ui, tmp)
+        check_ai_review(ui, tmp)
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")
     if FAILURES:
