@@ -1,5 +1,31 @@
 #!/usr/bin/env python3
-# Version: 4.4.0
+# Version: 4.5.0
+#
+# 4.5.0 (2026-12-12) — direct operator request: all three /budget screens (Planning, AI Review,
+# Report) show the account a transaction belongs to, filter on it, and (Planning/AI Review, the
+# two screens with a per-row table) sort on every column shown, not just date/payee/amount.
+# Shared account_options_html()/account_label() helpers (new, placed next to
+# budget_known_taxonomy()/category_known_values()) replace render_budget()'s own inline
+# account-dropdown query -- the same "account_id alone is the filter key, display_name is only
+# the label" comment that query carried moves there with it, now serving all three screens instead
+# of duplicating itself a second and third time. Planning's BUDGET_SORT_OPTIONS grows from 3
+# columns (date/payee/amount) to 7 (+ account/category/bucket/field) plus a "status" entry backed
+# by a CASE expression rather than a bare column, since reviewed/bucket together (not either
+# alone) decide whether a row reads as reviewed/unreviewed/needs-review. AI Review gets an account
+# filter and a full sort for the first time -- it previously had neither, fixed at
+# proposed_at DESC -- and the filter narrows its read-only auto_applied audit feed too, not just
+# the actionable queue, since this page already treats both as one filtered view sharing one
+# picker. Report has no per-row table (its own docstring already called it "not a sortable list"
+# -- an aggregated Fidelity-worksheet emulation, not a flat list, stays that way), so sorting
+# doesn't apply there; its account filter instead scopes every sum (and the month list itself) to
+# one account, naming it in the note ("Filtered to account: X") since there's no row to put an
+# account column on. Benchmark-evaluation call: not needed -- UI/filtering/sorting work over
+# existing finance data, no hermes-router.py/dispatcher chat-completions role touched.
+#
+# 4.4.1 (2026-12-11) — found live right after 4.4.0's deploy: the startup log line listing this
+# service's armed write routes still named only the original three, never updated for the new
+# /budget/rescan route added in the same change. Cosmetic only (nothing about the route itself was
+# wrong, just what the service announces about itself on start) -- fixed by naming all four.
 #
 # 4.4.0 (2026-12-11) — direct operator request: free-text metadata labels on transactions ("Dad
 # Expenses", "Gavin Expenses", "Discretionary", or anything else typed), settable on any
@@ -2449,10 +2475,23 @@ def page_system_status(query):
 MAX_BUDGET_ROWS = 500
 MAX_PROPOSAL_ROWS = 300
 
+# Direct operator request: every column Planning actually shows is sortable, not just
+# date/payee/amount. "account" sorts by the same COALESCE(display_name, account_id) label the
+# table cell itself shows, not the raw id, so the two never disagree about order. "status" has no
+# single backing column -- reviewed=1 ("reviewed") always outranks a bucket-is-null row ("needs
+# review") outranks everything else ("unreviewed") -- so it gets its own CASE expression instead
+# of a bare column name like every other entry here.
+BUDGET_STATUS_ORDER_SQL = "CASE WHEN reviewed = 1 THEN 2 WHEN bucket IS NULL THEN 0 ELSE 1 END"
 BUDGET_SORT_OPTIONS = {
     "date_desc": ("date", "DESC"), "date_asc": ("date", "ASC"),
+    "account_desc": ("COALESCE(a.display_name, t.account_id)", "DESC"),
+    "account_asc": ("COALESCE(a.display_name, t.account_id)", "ASC"),
     "payee_asc": ("payee_raw", "ASC"), "payee_desc": ("payee_raw", "DESC"),
     "amount_asc": ("amount_cents", "ASC"), "amount_desc": ("amount_cents", "DESC"),
+    "category_asc": ("category", "ASC"), "category_desc": ("category", "DESC"),
+    "bucket_asc": ("bucket", "ASC"), "bucket_desc": ("bucket", "DESC"),
+    "field_asc": ("field", "ASC"), "field_desc": ("field", "DESC"),
+    "status_asc": (BUDGET_STATUS_ORDER_SQL, "ASC"), "status_desc": (BUDGET_STATUS_ORDER_SQL, "DESC"),
 }
 
 
@@ -2490,6 +2529,36 @@ def category_known_values(conn):
         "SELECT DISTINCT category FROM transactions WHERE category IS NOT NULL"))
 
 
+def account_options_html(conn, selected):
+    """The <option> list for an account-filter <select>, shared across all three /budget screens
+    (direct operator request: every tab/screen filters on account the same way). account_id alone
+    is the filter key, not (source, account_id) -- render_budget's own longstanding comment on
+    this join already established that collision is never seen in practice across this database's
+    real sources, so a second screen re-deriving its own key would just be a second place for that
+    same assumption to go stale. display_name is the human label when accounts has a row for it,
+    the raw account_id otherwise (a pre-join-era or not-yet-synced row)."""
+    account_rows = conn.execute("""
+        SELECT DISTINCT t.account_id, a.display_name FROM transactions t
+        LEFT JOIN accounts a ON a.source = t.source AND a.account_id = t.account_id
+    """).fetchall()
+    opts = ['<option value="">(any account)</option>']
+    for account_id, display_name in sorted(account_rows, key=lambda r: (r[1] or r[0]).lower()):
+        sel = " selected" if account_id == selected else ""
+        label = display_name or account_id
+        opts.append(f'<option value="{esc(account_id)}"{sel}>{esc(label)}</option>')
+    return "".join(opts)
+
+
+def account_label(conn, account_id):
+    """The same display_name-or-account_id label account_options_html() uses, for the one
+    account a filter picked -- Report mode has no per-row table to show an account column on, so
+    this is how it names, in its note, which account its totals are now scoped to."""
+    row = conn.execute(
+        "SELECT a.display_name FROM accounts a WHERE a.account_id = ? LIMIT 1",
+        (account_id,)).fetchone()
+    return (row[0] if row and row[0] else None) or account_id
+
+
 # connect(readonly=True) opens the DB file by URI with `mode=ro`, which -- unlike a plain
 # read-write connect() -- cannot create a missing file and instead raises sqlite3.OperationalError
 # ("unable to open database file"). Both render functions below check this FIRST and return a
@@ -2501,7 +2570,8 @@ FINANCE_DB_MISSING_NOTE = ('<p class="empty">No transactions imported yet — ru
 
 
 def render_budget(query):
-    """Bucket/payee/account filters and payee/amount sort all arrive as GET query params, the
+    """Bucket/payee/account filters and a sort covering every column this table shows (date,
+    account, payee, amount, category, bucket, field, status) all arrive as GET query params, the
     same server-side-filter shape render_backlog's own `state` dropdown used to use -- not a new
     client-side mechanism. The whole table is ONE form (direct operator request: select multiple
     rows and bulk-mark them reviewed, or edit several rows' bucket/field/reviewed and save every
@@ -2521,16 +2591,7 @@ def render_budget(query):
 
     conn = finance_common.connect(readonly=True)
     try:
-        # account_id alone is the filter/group key, same as before this version -- in practice
-        # never ambiguous across sources: Plaid's own account_id is a ~37-char opaque token,
-        # Privacy's is a card UUID, and CSV-import's is operator-typed text, three shapes that
-        # don't collide. display_name is ONLY for the human-readable label; a.display_name can be
-        # NULL for an account_id finance.db has transactions for but no accounts row (e.g. a
-        # pre-join-era row), so every use below falls back to the raw account_id.
-        account_rows = conn.execute("""
-            SELECT DISTINCT t.account_id, a.display_name FROM transactions t
-            LEFT JOIN accounts a ON a.source = t.source AND a.account_id = t.account_id
-        """).fetchall()
+        account_opts_html = account_options_html(conn, account_filter)
         all_buckets, fields_by_bucket = budget_known_taxonomy(conn)
 
         where = ["1=1"]
@@ -2573,11 +2634,6 @@ def render_budget(query):
     for b in all_buckets:
         sel = " selected" if b == bucket_filter else ""
         bucket_opts.append(f'<option value="{esc(b)}"{sel}>{esc(b)}</option>')
-    account_opts = ['<option value="">(any)</option>']
-    for account_id, display_name in sorted(account_rows, key=lambda r: (r[1] or r[0]).lower()):
-        sel = " selected" if account_id == account_filter else ""
-        label = display_name or account_id
-        account_opts.append(f'<option value="{esc(account_id)}"{sel}>{esc(label)}</option>')
     sort_opts = "".join(
         f'<option value="{k}"{" selected" if k == sort else ""}>{esc(k.replace("_", " "))}</option>'
         for k in BUDGET_SORT_OPTIONS)
@@ -2587,7 +2643,7 @@ def render_budget(query):
         f'<select name="bucket">{"".join(bucket_opts)}</select> '
         f'<input type="text" name="payee" placeholder="payee contains…" '
         f'value="{esc(payee_filter)}"> '
-        f'<select name="account">{"".join(account_opts)}</select> '
+        f'<select name="account">{account_opts_html}</select> '
         f'<select name="sort">{sort_opts}</select> '
         f'<button type="submit">show</button></form>'
     )
@@ -2691,6 +2747,22 @@ def render_budget(query):
     return filter_form + f'<p class="note">{note}</p>' + datalists + bulk_form
 
 
+# Direct operator request: an account filter and a full-column sort, same as Planning's own.
+# "proposed_desc" (the default -- unchanged behavior when no `sort` param is given) is the one
+# entry with no bare column name on either side of the join, since p.proposed_at is the queue's
+# own natural order and has no table-displayed counterpart to sort visually against.
+AI_REVIEW_SORT_OPTIONS = {
+    "proposed_desc": ("p.proposed_at", "DESC"), "proposed_asc": ("p.proposed_at", "ASC"),
+    "date_desc": ("t.date", "DESC"), "date_asc": ("t.date", "ASC"),
+    "account_desc": ("COALESCE(a.display_name, t.account_id)", "DESC"),
+    "account_asc": ("COALESCE(a.display_name, t.account_id)", "ASC"),
+    "payee_desc": ("t.payee_raw", "DESC"), "payee_asc": ("t.payee_raw", "ASC"),
+    "amount_desc": ("t.amount_cents", "DESC"), "amount_asc": ("t.amount_cents", "ASC"),
+    "confidence_desc": ("p.confidence", "DESC"), "confidence_asc": ("p.confidence", "ASC"),
+    "category_desc": ("p.candidate_category", "DESC"), "category_asc": ("p.candidate_category", "ASC"),
+}
+
+
 def render_ai_review(query):
     """S47d's LLM categorization fallback (propose_categories()) queues every verdict it isn't
     confident enough to auto-apply as category_proposals.state='proposed' -- this is where a
@@ -2705,30 +2777,42 @@ def render_ai_review(query):
     writes no correction -- the operator disagreed with THIS candidate, not necessarily with
     "unclassified." A read-only recent-auto_applied feed below the form gives visibility into what
     S47d already decided on its own; fixing a wrong one there is a normal Planning-tab edit, not a
-    new undo mechanism."""
+    new undo mechanism. Direct operator request: an account filter (shared with Planning/Report)
+    narrows BOTH the actionable queue and the read-only audit feed together -- there's one picker
+    on this page, not two -- and a sort covering every column the actionable table shows."""
     if not finance_common.FINANCE_DB.is_file():
         return FINANCE_DB_MISSING_NOTE
+    account_filter = (query.get("account") or [""])[0]
+    sort = (query.get("sort") or ["proposed_desc"])[0]
+    if sort not in AI_REVIEW_SORT_OPTIONS:
+        sort = "proposed_desc"
+    sort_col, sort_dir = AI_REVIEW_SORT_OPTIONS[sort]
     conn = finance_common.connect(readonly=True)
     try:
+        account_opts_html = account_options_html(conn, account_filter)
         known_categories = category_known_values(conn)
-        rows = conn.execute("""
-            SELECT p.source, p.txn_id, t.date, t.payee_raw, t.amount_cents,
-                   p.candidate_category, p.confidence, p.rationale
+        account_where = "AND t.account_id = ?" if account_filter else ""
+        account_params = [account_filter] if account_filter else []
+        rows = conn.execute(f"""
+            SELECT p.source, p.txn_id, t.date, t.account_id, a.display_name, t.payee_raw,
+                   t.amount_cents, p.candidate_category, p.confidence, p.rationale
             FROM category_proposals p
             JOIN transactions t ON t.source = p.source AND t.txn_id = p.txn_id
-            WHERE p.state = 'proposed'
-            ORDER BY p.proposed_at DESC
+            LEFT JOIN accounts a ON a.source = t.source AND a.account_id = t.account_id
+            WHERE p.state = 'proposed' {account_where}
+            ORDER BY {sort_col} {sort_dir}
             LIMIT ?
-        """, (MAX_PROPOSAL_ROWS + 1,)).fetchall()
-        audit_rows = conn.execute("""
-            SELECT t.date, t.payee_raw, t.amount_cents, p.candidate_category, p.confidence,
-                   p.decided_at
+        """, account_params + [MAX_PROPOSAL_ROWS + 1]).fetchall()
+        audit_rows = conn.execute(f"""
+            SELECT t.date, t.account_id, a.display_name, t.payee_raw, t.amount_cents,
+                   p.candidate_category, p.confidence, p.decided_at
             FROM category_proposals p
             JOIN transactions t ON t.source = p.source AND t.txn_id = p.txn_id
-            WHERE p.state = 'auto_applied'
+            LEFT JOIN accounts a ON a.source = t.source AND a.account_id = t.account_id
+            WHERE p.state = 'auto_applied' {account_where}
             ORDER BY p.decided_at DESC, p.proposed_at DESC
             LIMIT 50
-        """).fetchall()
+        """, account_params).fetchall()
         truncated = len(rows) > MAX_PROPOSAL_ROWS
         rows = rows[:MAX_PROPOSAL_ROWS]
         known_lbls = finance_common.known_labels(conn)
@@ -2737,8 +2821,18 @@ def render_ai_review(query):
     finally:
         conn.close()
 
+    sort_opts = "".join(
+        f'<option value="{k}"{" selected" if k == sort else ""}>{esc(k.replace("_", " "))}</option>'
+        for k in AI_REVIEW_SORT_OPTIONS)
+    filter_form = (
+        '<form method="get"><input type="hidden" name="mode" value="ai_review">'
+        f'<select name="account">{account_opts_html}</select> '
+        f'<select name="sort">{sort_opts}</select> '
+        '<button type="submit">show</button></form>'
+    )
+
     note = (f'{len(rows)}{"+" if truncated else ""} of up to {MAX_PROPOSAL_ROWS} pending '
-            'proposals shown, newest first. Edit the category before approving to override the '
+            'proposals shown. Edit the category before approving to override the '
             'candidate — either way, approving teaches the correction cache, so the same payee is '
             'never queued again and every other never-reviewed transaction from it is fixed too. '
             'Rejecting leaves the transaction unclassified, for Planning to pick up by hand. The '
@@ -2748,7 +2842,8 @@ def render_ai_review(query):
 
     # Same "saved"/"retro" stacking fix 4.2.1 gave render_budget's own return_to -- both query
     # params this page's redirect can add must be stripped before being re-embedded, or each
-    # subsequent approve/reject appends another copy without bound.
+    # subsequent approve/reject appends another copy without bound. account/sort/mode are NOT
+    # stripped -- a bulk action should land back on the same filtered/sorted view it was taken on.
     return_to_query = {k: v for k, v in query.items() if k not in ("saved", "retro")}
     return_to_value = f"/budget?{urllib.parse.urlencode(return_to_query, doseq=True)}"
 
@@ -2760,8 +2855,8 @@ def render_ai_review(query):
                       + '</datalist>')
 
     body_rows = []
-    for i, (source, txn_id, date, payee, amount_cents, candidate, confidence,
-            rationale) in enumerate(rows):
+    for i, (source, txn_id, date, account_id, display_name, payee, amount_cents, candidate,
+            confidence, rationale) in enumerate(rows):
         amount = f"{amount_cents / 100:,.2f}"
         select_cell = f'<input type="checkbox" name="select_{i}" value="1">'
         row_labels = ", ".join(labels_by_txn.get((source, txn_id), []))
@@ -2775,8 +2870,9 @@ def render_ai_review(query):
         )
         label_cell = (f'<input type="text" name="label_{i}" list="known-labels" '
                       f'value="{esc(row_labels)}" placeholder="(none)" size="24">')
-        body_rows.append([select_cell, esc(date), esc(payee), f'<span class="num">{amount}</span>',
-                           esc(confidence or ""), esc(rationale or ""), review_cell, label_cell])
+        body_rows.append([select_cell, esc(date), esc(display_name or account_id), esc(payee),
+                           f'<span class="num">{amount}</span>', esc(confidence or ""),
+                           esc(rationale or ""), review_cell, label_cell])
 
     bulk_bar = (
         '<p class="note">'
@@ -2791,8 +2887,8 @@ def render_ai_review(query):
         'Reject selected</button>'
         '</p>'
     )
-    table_html = table(["", "date", "payee", "amount", "confidence", "rationale", "category",
-                        "labels"], body_rows, numeric={3})
+    table_html = table(["", "date", "account", "payee", "amount", "confidence", "rationale",
+                        "category", "labels"], body_rows, numeric={4})
     bulk_form = (
         f'<form method="post" action="/budget/review_bulk">'
         f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
@@ -2802,12 +2898,14 @@ def render_ai_review(query):
     )
 
     audit_body_rows = [
-        [esc(date), esc(payee), f'<span class="num">{amount_cents / 100:,.2f}</span>',
+        [esc(date), esc(display_name or account_id), esc(payee),
+         f'<span class="num">{amount_cents / 100:,.2f}</span>',
          esc(candidate or ""), esc(confidence or ""), esc(decided_at or "")]
-        for date, payee, amount_cents, candidate, confidence, decided_at in audit_rows
+        for date, account_id, display_name, payee, amount_cents, candidate, confidence,
+            decided_at in audit_rows
     ]
-    audit_table = table(["date", "payee", "amount", "category", "confidence", "auto-applied at"],
-                         audit_body_rows, numeric={2})
+    audit_table = table(["date", "account", "payee", "amount", "category", "confidence",
+                         "auto-applied at"], audit_body_rows, numeric={3})
     audit_section = (
         '<h3>Recently auto-applied (read-only)</h3>'
         '<p class="note">High-confidence verdicts S47d already applied on its own — fix any of '
@@ -2815,7 +2913,7 @@ def render_ai_review(query):
         '</p>' + audit_table
     )
 
-    return f'<p class="note">{note}</p>' + category_list + bulk_form + audit_section
+    return filter_form + f'<p class="note">{note}</p>' + category_list + bulk_form + audit_section
 
 
 # The worksheet's own two-tier grouping (FINANCE_TRACKER_DESIGN.md §6a) -- "Income" is this
@@ -2837,39 +2935,49 @@ def render_budget_report(query):
     list. A field the worksheet names but no transaction has hit yet still prints at $0.00, same
     as the blank fillable PDF; a transaction manually filed under a field the worksheet never
     named still counts toward its bucket's subtotal (an "(unlisted field)" catch-all row) --
-    never silently dropped, the same discipline every other total in this codebase holds to."""
+    never silently dropped, the same discipline every other total in this codebase holds to.
+    Direct operator request: an account filter, shared with Planning/AI Review, narrows every sum
+    on this page (and the month picker itself) to one account -- there's no per-row table here to
+    sort or to put an account COLUMN on, so the note below names the filtered account instead."""
     if not finance_common.FINANCE_DB.is_file():
         return FINANCE_DB_MISSING_NOTE
     conn = finance_common.connect(readonly=True)
     try:
-        months = [r[0] for r in conn.execute(
-            "SELECT DISTINCT substr(date, 1, 7) AS m FROM transactions ORDER BY m DESC")]
+        account_opts_html = account_options_html(conn, (query.get("account") or [""])[0])
+        account_filter = (query.get("account") or [""])[0]
+        account_where = "AND t.account_id = ?" if account_filter else ""
+        account_params = [account_filter] if account_filter else []
+        months = [r[0] for r in conn.execute(f"""
+            SELECT DISTINCT substr(t.date, 1, 7) AS m FROM transactions t
+            WHERE 1=1 {account_where} ORDER BY m DESC
+        """, account_params)]
         month = (query.get("month") or [""])[0]
         if month not in months:
             month = months[0] if months else ""
 
         sums = {}
         if month:
-            for bucket, field, cents in conn.execute("""
+            for bucket, field, cents in conn.execute(f"""
                 SELECT b.bucket, b.field, SUM(t.amount_cents) FROM transactions t
                 JOIN budget_classifications b ON b.source = t.source AND b.txn_id = t.txn_id
-                WHERE b.bucket IS NOT NULL AND substr(t.date, 1, 7) = ?
+                WHERE b.bucket IS NOT NULL AND substr(t.date, 1, 7) = ? {account_where}
                 GROUP BY b.bucket, b.field
-            """, (month,)):
+            """, [month] + account_params):
                 sums[(bucket, field or "")] = cents
-            unclassified_cents = conn.execute("""
+            unclassified_cents = conn.execute(f"""
                 SELECT COALESCE(SUM(t.amount_cents), 0) FROM transactions t
                 LEFT JOIN budget_classifications b ON b.source = t.source AND b.txn_id = t.txn_id
                 WHERE (b.bucket IS NULL AND (b.classified_by IS NULL OR b.classified_by != 'excluded'))
-                      AND substr(t.date, 1, 7) = ?
-            """, (month,)).fetchone()[0]
-            excluded_cents = conn.execute("""
+                      AND substr(t.date, 1, 7) = ? {account_where}
+            """, [month] + account_params).fetchone()[0]
+            excluded_cents = conn.execute(f"""
                 SELECT COALESCE(SUM(t.amount_cents), 0) FROM transactions t
                 JOIN budget_classifications b ON b.source = t.source AND b.txn_id = t.txn_id
-                WHERE b.classified_by = 'excluded' AND substr(t.date, 1, 7) = ?
-            """, (month,)).fetchone()[0]
+                WHERE b.classified_by = 'excluded' AND substr(t.date, 1, 7) = ? {account_where}
+            """, [month] + account_params).fetchone()[0]
         else:
             unclassified_cents = excluded_cents = 0
+        account_name = account_label(conn, account_filter) if account_filter else None
     finally:
         conn.close()
 
@@ -2914,10 +3022,13 @@ def render_budget_report(query):
         f'<option value="{esc(m)}"{" selected" if m == month else ""}>{esc(m)}</option>'
         for m in months)
     picker = (f'<form method="get"><input type="hidden" name="mode" value="report">'
-              f'<select name="month">{month_opts}</select> <button type="submit">show</button>'
-              f'</form>')
+              f'<select name="month">{month_opts}</select> '
+              f'<select name="account">{account_opts_html}</select> '
+              f'<button type="submit">show</button></form>')
 
     extra_notes = []
+    if account_name:
+        extra_notes.append(f'Filtered to account: {esc(account_name)}.')
     if unclassified_cents:
         extra_notes.append(f'{money(unclassified_cents)} in unclassified transactions this '
                            f'month is excluded from every total below — fix them in Planning '
@@ -3383,7 +3494,8 @@ def main():
                  f"tailnet address")
     log(f"listening on {BIND}:{PORT} "
         f"(reports read-only; write routes /market/monitor/add [armed], /budget/classify_bulk "
-        f"[armed -- finance.db], /budget/review_bulk [armed -- finance.db])")
+        f"[armed -- finance.db], /budget/review_bulk [armed -- finance.db], /budget/rescan "
+        f"[armed -- finance.db])")
     ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
 
 

@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 3.4.0
+# Version: 3.5.0
+#
+# 3.5.0 (2026-12-12) — coverage for hermes-fleetops-ui.py 4.5.0's account column/filter/sort
+# across all three /budget screens. check_budget_bulk() extended: an account-id filter narrows
+# Planning to just that account's row, the sort dropdown offers every new column
+# (account/category/bucket/field/status in both directions), category_asc/desc put the
+# NULL-category row on opposite sides (SQLite's default NULL-first-ASC/NULL-last-DESC), and
+# account_desc correctly sorts by the DISPLAYED label under plain byte-order collation (capital
+# 'O' in a raw fallback id sorts before capital 'W' in a real display name, so ASC and DESC swap
+# which one leads) -- reasoned from the live sqlite3.Row data, not assumed, since case-sensitive
+# collation makes "alphabetical" ambiguous otherwise. check_ai_review()'s fixture grows a second
+# account (p2, proposed before p1 so the default order leaves every existing index-0 assertion on
+# p1 untouched) to cover: both accounts' display names render, the filter dropdown offers both,
+# filtering to one account narrows BOTH the actionable queue and the read-only audit feed (not
+# just the queue), and amount_asc reorders relative to the default proposed_desc. New
+# check_budget_report(): two accounts classified into the same bucket/field prove the account
+# filter scopes the worksheet's own SUM (not just hides rows), the month/account pickers both
+# render, and the note names the filtered account -- registered in main() right after
+# check_ai_review(). 299/299 (was 280/280).
 #
 # 3.4.0 (2026-12-11) — coverage for hermes-fleetops-ui.py 4.4.0's new freeform metadata labels
 # and whole-database re-scan (direct operator request: label a transaction with "Dad Expenses"/
@@ -1562,6 +1580,34 @@ def check_budget_bulk(ui, tmp):
         check("labels has its own table column, independent of bucket/field/reviewed",
               '>labels<' in html, html)
 
+        print(NL + "[Budget Planning: account filter, and a sort covering every column]")
+        html_acct = ui.render_budget({"account": ["OPAQUEID123"]})
+        check("filtering to one account's id keeps only that account's own row",
+              'name="row_count" value="1"' in html_acct
+              and "Test Merchant" in html_acct and "Other Merchant" not in html_acct, html_acct)
+        check("the sort dropdown now offers every column this table shows, not just "
+              "date/payee/amount",
+              all(f'<option value="{opt}"' in html for opt in (
+                  "account_asc", "account_desc", "category_asc", "category_desc",
+                  "bucket_asc", "bucket_desc", "field_asc", "field_desc",
+                  "status_asc", "status_desc")), html)
+        # txn1 (category Groceries) vs txn2 (category NULL) -- SQLite sorts NULL first in ASC,
+        # last in DESC, so each direction puts a different row at index 0.
+        html_cat_asc = ui.render_budget({"sort": ["category_asc"]})
+        check("category_asc puts the NULL-category row (txn2) first",
+              'name="payee_0" value="Other Merchant"' in html_cat_asc, html_cat_asc)
+        html_cat_desc = ui.render_budget({"sort": ["category_desc"]})
+        check("category_desc puts the categorized row (txn1) first",
+              'name="payee_0" value="Test Merchant"' in html_cat_desc, html_cat_desc)
+        html_acct_desc = ui.render_budget({"sort": ["account_desc"]})
+        check("account_desc sorts by the displayed label (Wells Fargo Checking), not the raw id "
+              "-- 'W' sorts after the fallback-to-raw-id row's 'O' (OPAQUEID456), so DESC puts "
+              "the display_name row first",
+              'name="payee_0" value="Test Merchant"' in html_acct_desc, html_acct_desc)
+        check("an unrecognized sort value falls back to the default rather than erroring",
+              'name="row_count" value="2"' in ui.render_budget({"sort": ["not_a_real_sort"]}),
+              ui.render_budget({"sort": ["not_a_real_sort"]}))
+
         print(NL + "[a stale 'saved' param on the current page never stacks onto the next "
                    "return_to]")
         html_after_save = ui.render_budget({"saved": ["3"]})
@@ -1584,6 +1630,11 @@ def check_ai_review(ui, tmp):
     try:
         conn = ui.finance_common.connect(readonly=False)
         now = "2026-12-10T00:00:00+00:00"
+        earlier = "2026-12-09T00:00:00+00:00"
+        conn.execute("INSERT INTO accounts (account_id, source, display_name) VALUES "
+                     "('acct1', 'plaid', 'Checking One')")
+        conn.execute("INSERT INTO accounts (account_id, source, display_name) VALUES "
+                     "('acct2', 'plaid', 'Savings Two')")
         conn.execute("""INSERT INTO transactions
                         (txn_id, account_id, date, amount_cents, payee_raw, category, source,
                          created_at)
@@ -1594,6 +1645,19 @@ def check_ai_review(ui, tmp):
                          proposed_at)
                         VALUES ('plaid', 'p1', 'Groceries', 'grocery-shaped payee', 'high',
                                 'proposed', ?)""", (now,))
+        # A second account's own pending proposal -- same shape as p1 but on 'acct2' and
+        # proposed EARLIER, so the default sort (proposed_desc) keeps p1 at index 0, unchanged
+        # from every existing index-pinned assertion below, with p2 at index 1.
+        conn.execute("""INSERT INTO transactions
+                        (txn_id, account_id, date, amount_cents, payee_raw, category, source,
+                         created_at)
+                        VALUES ('p2', 'acct2', '2026-12-03', -5000, 'Amazon.com', NULL,
+                                'plaid', ?)""", (now,))
+        conn.execute("""INSERT INTO category_proposals
+                        (source, txn_id, candidate_category, rationale, confidence, state,
+                         proposed_at)
+                        VALUES ('plaid', 'p2', 'Shopping', 'retail-shaped payee', 'medium',
+                                'proposed', ?)""", (earlier,))
         conn.execute("""INSERT INTO transactions
                         (txn_id, account_id, date, amount_cents, payee_raw, category, source,
                          created_at)
@@ -1615,8 +1679,8 @@ def check_ai_review(ui, tmp):
               'name="category_0" list="review-categories" value="Groceries"' in html, html)
         check("the pending proposal's payee/confidence/rationale are shown, read-only",
               "Trader Joes #10" in html and "grocery-shaped payee" in html, html)
-        check("row_count matches the one pending (not auto_applied) proposal rendered",
-              'name="row_count" value="1"' in html, html)
+        check("row_count counts BOTH pending proposals (p1 and p2), not just one",
+              'name="row_count" value="2"' in html, html)
         check("the CSRF token is carried once for the whole form, not once per row",
               html.count('name="csrf"') == 1, html)
         check("approve/reject are two distinct submit actions",
@@ -1642,6 +1706,38 @@ def check_ai_review(ui, tmp):
               and '<option value="Gavin Expenses">' in html, html)
         check("labels has its own table column here too, independent of approve/reject",
               '>labels<' in html, html)
+        check("both accounts' display names appear -- once per pending row, plus the "
+              "auto_applied row shares 'Checking One' with p1",
+              "Checking One" in html and "Savings Two" in html, html)
+        check("the account filter dropdown offers both accounts, by display name",
+              '<option value="acct1">Checking One</option>' in html
+              and '<option value="acct2">Savings Two</option>' in html, html)
+
+        print(NL + "[AI Review: account filter narrows BOTH the actionable queue and the "
+                   "read-only audit feed, and a sort covering date/account/payee/amount/"
+                   "confidence/category is offered]")
+        html_acct1 = ui.render_ai_review({"account": ["acct1"]})
+        check("filtering to acct1 leaves only p1 in the actionable queue (p2 is acct2's)",
+              'name="row_count" value="1"' in html_acct1
+              and "Trader Joes #10" in html_acct1 and "Amazon.com" not in html_acct1, html_acct1)
+        check("filtering to acct1 keeps a1 (also acct1) in the audit feed",
+              "Starbucks #42" in html_acct1, html_acct1)
+        html_acct2 = ui.render_ai_review({"account": ["acct2"]})
+        check("filtering to acct2 leaves only p2 in the actionable queue",
+              'name="row_count" value="1"' in html_acct2
+              and "Amazon.com" in html_acct2 and "Trader Joes #10" not in html_acct2, html_acct2)
+        check("filtering to acct2 empties the audit feed -- a1 is acct1's, not acct2's",
+              "Starbucks #42" not in html_acct2, html_acct2)
+        check("the sort dropdown offers every column this table shows",
+              all(f'<option value="{opt}"' in html for opt in (
+                  "date_asc", "date_desc", "account_asc", "account_desc", "payee_asc",
+                  "payee_desc", "amount_asc", "amount_desc", "confidence_asc", "confidence_desc",
+                  "category_asc", "category_desc")), html)
+        html_amount_asc = ui.render_ai_review({"sort": ["amount_asc"]})
+        check("amount_asc puts p2 (-5000, the more negative amount) before p1 (-1500) -- the "
+              "opposite of the default proposed_desc order",
+              'name="payee_0" value="Amazon.com"' in html_amount_asc
+              and 'name="payee_1" value="Trader Joes #10"' in html_amount_asc, html_amount_asc)
 
         html_after_save = ui.render_ai_review({"saved": ["1"], "retro": ["2"]})
         m = re.search(r'name="return_to" value="([^"]*)"', html_after_save)
@@ -1652,6 +1748,58 @@ def check_ai_review(ui, tmp):
               "once already for render_budget()",
               "saved=" not in return_to_value and "retro=" not in return_to_value,
               return_to_value)
+    finally:
+        ui.finance_common.FINANCE_DB = orig_db
+
+
+def check_budget_report(ui, tmp):
+    print(NL + "[Budget Report: an account filter scopes the worksheet's own totals, with no "
+               "per-row table to sort -- there's nothing here render_budget()/render_ai_review()'s "
+               "own per-column sort applies to]")
+    db = tmp / "finance-report.db"
+    orig_db = ui.finance_common.FINANCE_DB
+    ui.finance_common.FINANCE_DB = db
+    try:
+        conn = ui.finance_common.connect(readonly=False)
+        now = "2026-12-10T00:00:00+00:00"
+        conn.execute("INSERT INTO accounts (account_id, source, display_name) VALUES "
+                     "('acctA', 'plaid', 'Checking A')")
+        conn.execute("INSERT INTO accounts (account_id, source, display_name) VALUES "
+                     "('acctB', 'plaid', 'Savings B')")
+        conn.execute("""INSERT INTO transactions
+                        (txn_id, account_id, date, amount_cents, payee_raw, category, source,
+                         created_at)
+                        VALUES ('rA', 'acctA', '2026-12-01', -100000, 'Landlord LLC', 'Rent',
+                                'plaid', ?)""", (now,))
+        conn.execute("""INSERT INTO budget_classifications
+                        (source, txn_id, bucket, field, classified_by, reviewed, classified_at)
+                        VALUES ('plaid', 'rA', 'Housing', 'Rent', 'rule', 1, ?)""", (now,))
+        conn.execute("""INSERT INTO transactions
+                        (txn_id, account_id, date, amount_cents, payee_raw, category, source,
+                         created_at)
+                        VALUES ('rB', 'acctB', '2026-12-02', -50000, 'Landlord LLC', 'Rent',
+                                'plaid', ?)""", (now,))
+        conn.execute("""INSERT INTO budget_classifications
+                        (source, txn_id, bucket, field, classified_by, reviewed, classified_at)
+                        VALUES ('plaid', 'rB', 'Housing', 'Rent', 'rule', 1, ?)""", (now,))
+        conn.commit()
+        conn.close()
+
+        html_all = ui.render_budget_report({})
+        check("with no account filter, Housing/Rent sums both accounts' transactions ($1,500.00)",
+              "$1,500.00" in html_all, html_all)
+        check("the picker offers an account filter alongside the month picker",
+              '<select name="account">' in html_all
+              and '<option value="acctA">Checking A</option>' in html_all
+              and '<option value="acctB">Savings B</option>' in html_all, html_all)
+        check("with no filter, no 'Filtered to account' note appears",
+              "Filtered to account" not in html_all, html_all)
+
+        html_a = ui.render_budget_report({"account": ["acctA"]})
+        check("filtered to acctA, Housing/Rent only counts that account's own $1,000.00",
+              "$1,000.00" in html_a and "$1,500.00" not in html_a, html_a)
+        check("the note names the filtered account by its display name",
+              "Filtered to account: Checking A" in html_a, html_a)
     finally:
         ui.finance_common.FINANCE_DB = orig_db
 
@@ -1720,6 +1868,7 @@ def main():
         check_presenter_and_embed_health(ui, tmp)
         check_budget_bulk(ui, tmp)
         check_ai_review(ui, tmp)
+        check_budget_report(ui, tmp)
         check_rescan(ui, tmp)
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")
