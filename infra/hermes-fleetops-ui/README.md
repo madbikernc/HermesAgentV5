@@ -1,6 +1,6 @@
 # hermes-fleetops-ui — recreate checklist
 
-**Version:** 3.4.0
+**Version:** 3.5.0
 
 S21. One browser page for the human-facing surfaces this fleet already has: what each role name
 resolves to under V6 (plus usage volume), benchmark results, the news digest's stored highlights,
@@ -264,6 +264,22 @@ New shared `account_options_html()`/`account_label()` helpers replace Planning's
 account-dropdown query, carrying its "`account_id` alone is the filter key, `display_name` is only
 the label" reasoning to all three screens at once instead of re-deriving it twice more.
 
+**`/budget/rescan` now also resolves a stuck pending AI Review proposal (4.6.0, a real bug found
+live).** Direct operator report: approving one transaction's category and re-scanning left a
+sibling from the same payee "not re-categorized, and remain un-reviewed." Root cause, found
+against the real `dgx-spark` `finance.db`: `rescan_corrections()` only ever compared the taught
+correction against `transactions.category` — if that already matched (common; S47d can propose,
+even auto-apply, the same payee's category more than once before a human reviews any of them),
+nothing happened, even though the sibling's own `category_proposals` row was still sitting
+`'proposed'` in the queue, since nothing before this ever reconciled that table against the
+correction cache a re-scan re-applies. `rescan_corrections()` now also promotes a matching payee's
+own pending proposal to `'approved'`, returned as a new third value, `proposals_resolved`
+(`hermes_finance_common.py` 1.8.0) — a resolved proposal counts as "touched" the same as a real
+category or label change, so it also gets the bucket/field pass and lands `reviewed=1`, rather
+than leaving the queue entry resolved on an otherwise-still-unclassified row. The re-scan banner
+names the count when it's nonzero, so a pass that only cleared stuck queue entries reads as real
+work rather than the "no transactions needed … update" message.
+
 **Benchmark entries hold several suites, not one.** A history row is
 `{model_id, date, role_or_endpoint, suites: {<name>: {metric, value}}, notes}` — the `value` key is
 the score, which is what `hermes-benchmark-compare.py` reads off the same file. A `0.0` is a real
@@ -322,9 +338,10 @@ route, since even with a stolen CSRF token a form on someone else's page cannot 
 
 ## 6. Tests
 
-`tests/test_fleetops_ui.py` — 299 offline checks (grown well past the original 231 as the Budget
-tab, its AI Review mode, freeform labels + the whole-database re-scan, and the account
-filter/full-column sort were built), no network, no live store, no socket bound. The
+`tests/test_fleetops_ui.py` — 301 offline checks (grown well past the original 231 as the Budget
+tab, its AI Review mode, freeform labels + the whole-database re-scan, the account
+filter/full-column sort, and the re-scan proposal-resolution fix were built), no network, no live
+store, no socket bound. The
 fixtures are the real schemas read off the live stores on 2026-10-09, because the first draft got
 two of them wrong from the plan's own prose. Also asserts the things that are easy to break
 silently: that the NAS and local history paths still equal `hermes_benchmark_common`'s own
@@ -373,6 +390,7 @@ this file.
 
 | Version | Date | Change |
 |---|---|---|
+| 3.5.0 | 2026-12-12 | **`/budget/rescan` now also resolves a stuck pending AI Review proposal, fixing a real bug found live** (`hermes_finance_common.py` 1.8.0, `hermes-fleetops-ui.py` 4.6.0). Direct operator report: approving one transaction's category and re-scanning left a sibling from the same payee "not re-categorized, and remain un-reviewed." Root cause, found against the real `dgx-spark` `finance.db`: `rescan_corrections()` only ever compared the correction against `transactions.category`; when that already matched, nothing happened, even though the sibling's own `category_proposals` row was still `'proposed'` in the queue — nothing before this ever reconciled that table against the correction cache. `rescan_corrections()` now also promotes a matching payee's pending proposal to `'approved'`, returned as a new third value, `proposals_resolved`, which also counts as "touched" for the bucket/field/reviewed pass. Full account in §4's new "`/budget/rescan` now also resolves a stuck pending AI Review proposal" paragraph. §6's test count corrected to 301 (was stuck at 299). `test_hermes_finance_common.py` bumped to 1.8.0, `test_fleetops_ui.py` to 3.6.0. Minor bump — a bug fix, nothing in this README's own scope reversed. |
 | 3.4.0 | 2026-12-12 | **Account filter and a full-column sort across all three `/budget` screens, direct operator request** (`hermes-fleetops-ui.py` 4.5.0). AI Review gains an account filter (narrowing its read-only `auto_applied` audit feed alongside the actionable queue) and its first sort of any kind; Planning's sort grows from 3 columns to 8; Report's account filter scopes its own worksheet sums rather than hiding rows. New shared `account_options_html()`/`account_label()` helpers replace Planning's own inline account-dropdown query. Full account in §4's new "Account filter and a full-column sort" paragraph. Also fixed, found stale while in this exact area: §1's opening paragraph never mentioned AI Review mode at all (added at 3.2.0, never backfilled here), and §6's test count was stuck at 280 since 3.3.0 despite growing to 299. `test_fleetops_ui.py` bumped to 3.5.0 (new `check_budget_report()`; `check_budget_bulk()`/`check_ai_review()` extended with a second seeded account each). Minor bump — new capability plus stale-doc fixes, nothing in this README's own scope reversed. |
 | 3.3.0 | 2026-12-11 | **Freeform metadata labels on transactions, plus a whole-database re-scan button, direct operator request** (`hermes-fleetops-ui.py` 4.4.0, `hermes_finance_common.py` 1.7.0). Full account in §4's new "Freeform labels" paragraph and the updated §4 opening paragraph (now three deliberate `finance_common.connect(readonly=False)` exceptions, not one — the third, classify_bulk's own label-write helper, predates this row but was never previously documented here either). §4's routes table, §6's test count (280, up from 260), and §2's scope paragraph all updated to match. Also folds in `hermes-fleetops-ui.py` 4.3.1's self-deadlock fix (2026-12-11, `/budget/review_bulk`'s approve action), which shipped without its own README row — referenced directly in the new label-writes paragraph since this feature's own review_bulk label writes had to deliberately avoid reintroducing that exact bug. Minor bump — new capability, nothing in this README's own scope reversed. |
 | 3.2.0 | 2026-12-10 | **New third `/budget` mode, "AI Review," direct operator request ("Dedicated section, and the correction cache.") closing the open item 3.1.0 left behind.** `hermes-fleetops-ui.py` 4.3.0 adds `render_ai_review()`/`category_known_values()` and a new write route, `/budget/review_bulk`, following the same indexed-row bulk-form pattern 3.1.0's own Planning rewrite established: a select checkbox per pending `category_proposals` row, its category input pre-filled with the LLM's own candidate and free to edit, then "Approve selected"/"Reject selected" for the whole selection in one POST. A read-only, most-recent-50 feed of already-`auto_applied` rows sits below it. Approving writes through the new correction cache (`category_corrections` table, `hermes_finance_common.py` 1.6.0) — the one deliberate exception to this file's "every write delegates to a shared-module function, never SQL embedded here" rule is this route's own `category_proposals.state` transition, bracketed inside the one `finance_common.connect(readonly=False)` this file now opens (documented in §4 below, asserted by name in `check_write_surface()` rather than left to slip past its older blanket check). `test_fleetops_ui.py` bumped to 3.3.0 (new `check_ai_review()`; the write-surface checks' route/connection-count expectations updated for three routes and one real write connection; 260 checks total, up from 245). §4's table and §6's stale test count (231, unmaintained since 3.0.0) both corrected while in this exact area. Minor bump — a new mode added to an already-built tab, nothing in this README's own scope reversed. |

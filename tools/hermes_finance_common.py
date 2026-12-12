@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-12) — fixed a real bug found live (direct operator report): rescan_corrections()
+# never reconciled category_proposals against the correction cache it was re-applying, so a
+# sibling payee's own still-'proposed' AI Review entry kept sitting in the queue after a re-scan,
+# unreviewed, even when its transaction's stored category already matched the just-taught
+# correction (S47d can propose, and even auto-apply, the same payee's category more than once
+# before a human ever reviews one of them, so this wasn't rare). rescan_corrections() now also
+# promotes a matching payee's own pending ('proposed') category_proposals row to 'approved',
+# counted in a new third return value (categories_changed, labels_changed, proposals_resolved) a
+# resolved proposal counts as "touched" the same as an actual category/label change, so it also
+# gets classify_budget()'s bucket/field pass and lands reviewed=1, instead of leaving the queue
+# entry resolved but the row itself still unclassified. Full root-cause narrative (the live query
+# chain that found it) in FINANCE_TRACKER_DESIGN.md's own §6d update.
 #
 # 1.7.0 (2026-12-11) — direct operator request: freeform metadata labels ("Dad Expenses",
 # "Gavin Expenses", "Discretionary", or any other value typed in) reviewable on any transaction-
@@ -903,11 +916,31 @@ def rescan_corrections(con, budget_rules):
     or a new label) is (re)marked reviewed, classified_by 'rescan', so it stays distinguishable
     from an ordinary rule match or a manual edit. A row no correction touches is left exactly as
     it was, reviewed state included. Labels are still only ever added here, never removed --
-    rescan can promote an old decision, it was never asked to erase one. Returns
-    (categories_changed, labels_changed), counting transactions, not individual labels."""
+    rescan can promote an old decision, it was never asked to erase one.
+
+    Also resolves a sibling's own PENDING category_proposals row (state='proposed') whenever a
+    correction exists for its payee -- found live (direct operator report): a payee can collect
+    several proposals before the operator ever reviews one of them (S47d proposes for every
+    NULL-category row it sees, independently, so the same real-world payee can get proposed, and
+    sometimes even auto-applied to the same category, many times over before a human ever acts).
+    Approving ONE teaches the correction and fixes every sibling's `transactions.category` that
+    was still NULL (apply_correction_retroactively(), at approval time) -- but every sibling that
+    ALREADY had its own 'proposed' row sitting untouched in the AI Review queue keeps sitting
+    there, correction or not, since nothing before this ever reconciled category_proposals.state
+    against the cache. That is true even when the sibling's OWN stored category already matches
+    the correction (it can, e.g. from a rule match at ingest, same as the correction itself) --
+    exactly the case that made a re-scan look like a no-op: category_changed is correctly False
+    (there is truly nothing to fix there), yet the proposal was still pending and the row still
+    read as unreviewed. A resolved proposal counts as touched the same as a real category or label
+    change -- it gets classify_budget()'s own bucket/field pass and is marked reviewed=1, rather
+    than being resolved in the queue while silently left unclassified. Only ever promotes
+    'proposed' -> 'approved'; a proposal already 'approved' or 'rejected' is left alone. Returns
+    (categories_changed, labels_changed, proposals_resolved), counting transactions (not
+    individual labels) for each."""
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     categories_changed = 0
     labels_changed = 0
+    proposals_resolved = 0
     rows = con.execute("SELECT source, txn_id, payee_raw, category FROM transactions").fetchall()
     for source, txn_id, payee_raw, category in rows:
         corrected_category = find_category_correction(con, payee_raw)
@@ -915,13 +948,25 @@ def rescan_corrections(con, budget_rules):
         effective_category = corrected_category if corrected_category is not None else category
         label_hits = find_label_correction(con, payee_raw)
         label_touched = add_labels(con, source, txn_id, label_hits, "rescan") if label_hits else False
+        proposal_resolved = False
+        if corrected_category is not None:
+            proposal_row = con.execute(
+                "SELECT state FROM category_proposals WHERE source = ? AND txn_id = ?",
+                (source, txn_id)).fetchone()
+            if proposal_row is not None and proposal_row[0] == "proposed":
+                con.execute(
+                    "UPDATE category_proposals SET state = 'approved', decided_at = ? "
+                    "WHERE source = ? AND txn_id = ?", (now, source, txn_id))
+                proposal_resolved = True
         if category_changed:
             con.execute("UPDATE transactions SET category = ? WHERE source = ? AND txn_id = ?",
                         (corrected_category, source, txn_id))
             categories_changed += 1
         if label_touched:
             labels_changed += 1
-        if category_changed or label_touched:
+        if proposal_resolved:
+            proposals_resolved += 1
+        if category_changed or label_touched or proposal_resolved:
             bucket, field, _classified_by, _reviewed = classify_budget(con, effective_category,
                                                                         payee_raw, budget_rules)
             con.execute("""
@@ -933,4 +978,4 @@ def rescan_corrections(con, budget_rules):
                     bucket=excluded.bucket, field=excluded.field, classified_by='rescan',
                     reviewed=1, reviewed_at=excluded.reviewed_at
             """, (source, txn_id, bucket, field, now, now))
-    return categories_changed, labels_changed
+    return categories_changed, labels_changed, proposals_resolved

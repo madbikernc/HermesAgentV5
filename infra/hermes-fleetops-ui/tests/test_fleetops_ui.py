@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-# Version: 3.5.0
+# Version: 3.6.0
+#
+# 3.6.0 (2026-12-12) — coverage for hermes-fleetops-ui.py 4.6.0's third rescan_corrections()
+# return value: check_rescan() now passes resolved alongside rescanned/relabeled, checks the
+# no-op banner requires all three at zero (not just the first two), confirms a zero-category/
+# zero-label re-scan that only resolved pending proposals still reads as real work rather than
+# the no-op message -- the exact shape the live bug report (a sibling's stored category already
+# matched the correction, but its own AI Review queue entry was still stuck pending) turned out
+# to need -- and confirms the "nothing resolved" case says nothing about pending proposals. The
+# underlying rescan_corrections() behavior itself (which proposals actually get resolved, and
+# when) is unit-tested in test_hermes_finance_common.py, not here; this file only covers the
+# banner's own rendering of the count this page receives back from it.
 #
 # 3.5.0 (2026-12-12) — coverage for hermes-fleetops-ui.py 4.5.0's account column/filter/sort
 # across all three /budget screens. check_budget_bulk() extended: an account-id filter narrows
@@ -1827,16 +1838,30 @@ def check_rescan(ui, tmp):
         check("Report does NOT carry the re-scan form -- it's read-only, never a review surface",
               'action="/budget/rescan"' not in html_report, html_report)
 
-        html_none = ui.page_budget({"rescanned": ["0"], "relabeled": ["0"]}).decode()
-        check("a no-op re-scan (nothing needed updating) says so plainly",
+        html_none = ui.page_budget(
+            {"rescanned": ["0"], "relabeled": ["0"], "resolved": ["0"]}).decode()
+        check("a no-op re-scan (nothing needed updating, nothing resolved) says so plainly",
               "no transactions needed a category or label update" in html_none, html_none)
 
-        html_some = ui.page_budget({"rescanned": ["3"], "relabeled": ["5"]}).decode()
+        html_some = ui.page_budget(
+            {"rescanned": ["3"], "relabeled": ["5"], "resolved": ["0"]}).decode()
         check("a real re-scan reports both counts, and says it swept the WHOLE database, not "
               "just what was on screen",
               "updated the category on 3 transaction(s)" in html_some
               and "the labels on 5 transaction(s)" in html_some
               and "across the whole database" in html_some, html_some)
+        check("with nothing resolved, the banner says nothing about pending proposals",
+              "pending AI Review proposal" not in html_some, html_some)
+
+        html_resolved = ui.page_budget(
+            {"rescanned": ["0"], "relabeled": ["0"], "resolved": ["2"]}).decode()
+        check("resolved pending proposals alone (no category/label change at all) still reads "
+              "as real re-scan work, not the no-op message -- the exact case the live bug report "
+              "this covers turned out to be: a sibling's stored category already matched the "
+              "correction, so there was truly nothing to fix there, but its own AI Review queue "
+              "entry was still stuck pending",
+              "no transactions needed a category or label update" not in html_resolved
+              and "Also resolved 2 pending AI Review proposal(s)" in html_resolved, html_resolved)
 
         html_absent = ui.page_budget({}).decode()
         check("with no rescanned param at all, no re-scan banner line appears",

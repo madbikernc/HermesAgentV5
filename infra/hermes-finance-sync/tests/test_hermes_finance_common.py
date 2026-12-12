@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-12) — coverage for hermes_finance_common.py 1.8.0's rescan_corrections() fix
+# (a real bug found live: a sibling's own pending category_proposals row stayed stuck in the AI
+# Review queue after a re-scan, even once its stored category already matched the just-taught
+# correction). Three new fixture rows in the same rescan_corrections() section: rs4 (category
+# already matches the correction, proposal still 'proposed' -- proves the proposal resolves and
+# counts as touched, reviewed=1/classified_by='rescan', even with zero category change), rs5 (a
+# proposal already 'approved' before this rescan runs -- proves it's left alone, not re-counted,
+# decided_at untouched), rs6 (no correction taught for its payee at all -- proves an unrelated
+# payee's pending proposal is never swept up just because another payee's resolved in the same
+# pass). Both pre-existing rescan_corrections() calls in this file updated for the function's new
+# three-value return (categories_changed, labels_changed, proposals_resolved), asserting 0
+# resolved for both since neither of their rows ever had a category_proposals entry at all.
 #
 # 1.7.0 (2026-12-11) — coverage for 1.7.0's freeform metadata labels: known_labels() (DEFAULT_LABELS
 # always present), set_labels() (full-replace-plus-teach, reports change/no-change correctly),
@@ -618,11 +631,13 @@ def main():
     con.commit()
     mod.set_category_correction(con, "Rescan Payee One", "New Category")
     con.commit()
-    cat_changed, label_changed = mod.rescan_corrections(con, brules)
+    cat_changed, label_changed, resolved = mod.rescan_corrections(con, brules)
     con.commit()
-    check("rescan reports exactly one category change (rs1) and zero label changes "
-          "(no label correction taught in this section yet)",
-          (cat_changed, label_changed) == (1, 0), (cat_changed, label_changed))
+    check("rescan reports exactly one category change (rs1), zero label changes (no label "
+          "correction taught in this section yet), and zero proposals resolved (neither row "
+          "has a category_proposals entry at all)",
+          (cat_changed, label_changed, resolved) == (1, 0, 0),
+          (cat_changed, label_changed, resolved))
     rs1_row = con.execute(
         "SELECT category FROM transactions WHERE source='test' AND txn_id='rs1'").fetchone()
     check("rescan overwrote rs1's category even though it was already reviewed -- the one place "
@@ -651,14 +666,72 @@ def main():
     con.commit()
     mod.set_labels(con, "test", "rs-teacher", "Rescan Label Payee", ["Discretionary"], who="tester")
     con.commit()
-    cat_changed2, label_changed2 = mod.rescan_corrections(con, brules)
+    cat_changed2, label_changed2, resolved2 = mod.rescan_corrections(con, brules)
     con.commit()
-    check("this pass finds one label change (rs3) and no category change",
-          (cat_changed2, label_changed2) == (0, 1), (cat_changed2, label_changed2))
+    check("this pass finds one label change (rs3), no category change, and nothing resolved",
+          (cat_changed2, label_changed2, resolved2) == (0, 1, 0),
+          (cat_changed2, label_changed2, resolved2))
     rs3_labels = [r[0] for r in con.execute(
         "SELECT label FROM transaction_labels WHERE source='test' AND txn_id='rs3'").fetchall()]
     check("rs3 picked up the label correction even though it was already reviewed",
           rs3_labels == ["Discretionary"], rs3_labels)
+
+    # Found live (direct operator report): a sibling payee can carry its OWN pending
+    # category_proposals row (S47d proposes independently per transaction, so the same payee can
+    # collect several before a human ever reviews one), and nothing before this reconciled that
+    # queue against the correction cache a re-scan re-applies -- even when the row's own stored
+    # category already matched the correction (rs4 below: both findings share the "nothing to fix
+    # in transactions.category" diagnosis, which is exactly what made it look like rescan did
+    # nothing, when a pending AI Review entry was the actual stuck state).
+    seed_transaction(con, "rs4", "Rescan Proposal Payee", category="New Category")
+    con.execute("""INSERT INTO category_proposals
+                    (source, txn_id, candidate_category, rationale, confidence, state, proposed_at)
+                    VALUES ('test', 'rs4', 'Some Other Guess', 'test fixture', 'medium',
+                            'proposed', '2026-12-10T00:00:00+00:00')""")
+    seed_transaction(con, "rs5", "Rescan Proposal Payee", category="New Category")
+    con.execute("""INSERT INTO category_proposals
+                    (source, txn_id, candidate_category, rationale, confidence, state,
+                     proposed_at, decided_at)
+                    VALUES ('test', 'rs5', 'New Category', 'test fixture', 'medium', 'approved',
+                            '2026-12-08T00:00:00+00:00', '2026-12-09T00:00:00+00:00')""")
+    seed_transaction(con, "rs6", "Rescan No Correction Payee", category=None)
+    con.execute("""INSERT INTO category_proposals
+                    (source, txn_id, candidate_category, rationale, confidence, state, proposed_at)
+                    VALUES ('test', 'rs6', 'Other', 'test fixture', 'low',
+                            'proposed', '2026-12-10T00:00:00+00:00')""")
+    con.commit()
+    mod.set_category_correction(con, "Rescan Proposal Payee", "New Category")
+    con.commit()
+    cat_changed3, label_changed3, resolved3 = mod.rescan_corrections(con, brules)
+    con.commit()
+    check("rs4's stored category already matched the correction (no category change needed) "
+          "but its pending proposal still gets resolved -- one proposal resolved, zero category "
+          "changes, from this pass",
+          (cat_changed3, resolved3) == (0, 1), (cat_changed3, resolved3))
+    rs4_proposal = con.execute(
+        "SELECT state, decided_at FROM category_proposals WHERE source='test' AND txn_id='rs4'"
+    ).fetchone()
+    check("rs4's proposal moved proposed -> approved and got a decided_at stamp",
+          rs4_proposal[0] == "approved" and rs4_proposal[1], rs4_proposal)
+    rs4_bc = con.execute(
+        "SELECT reviewed, classified_by FROM budget_classifications "
+        "WHERE source='test' AND txn_id='rs4'").fetchone()
+    check("resolving rs4's proposal counts as touched, same as a real category/label change -- "
+          "it gets classify_budget()'s own pass and lands reviewed=1, classified_by 'rescan', "
+          "rather than a resolved queue entry sitting on an otherwise-untouched row",
+          rs4_bc == (1, "rescan"), rs4_bc)
+    rs5_proposal = con.execute(
+        "SELECT state, decided_at FROM category_proposals WHERE source='test' AND txn_id='rs5'"
+    ).fetchone()
+    check("rs5's proposal was already 'approved' before this rescan ran -- left exactly alone, "
+          "not re-counted, its original decided_at untouched",
+          rs5_proposal == ("approved", "2026-12-09T00:00:00+00:00"), rs5_proposal)
+    rs6_proposal = con.execute(
+        "SELECT state FROM category_proposals WHERE source='test' AND txn_id='rs6'").fetchone()
+    check("rs6's payee has no correction taught for it at all -- its pending proposal is left "
+          "exactly as it was, not swept up just because some OTHER payee's proposal resolved "
+          "in the same pass",
+          rs6_proposal == ("proposed",), rs6_proposal)
     con.close()
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")

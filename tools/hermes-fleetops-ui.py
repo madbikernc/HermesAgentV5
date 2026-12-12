@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 4.5.0
+# Version: 4.6.0
+#
+# 4.6.0 (2026-12-12) — fixed a real bug found live (direct operator report: "the other transaction
+# with the same payee did not get re-categorized, and remain un-reviewed" after a re-scan):
+# finance_common.rescan_corrections() now returns a third value, proposals_resolved, for the
+# pending category_proposals rows it resolves against the correction cache (see that function's
+# own 1.8.0 changelog for the root cause) -- /budget/rescan's route and its result banner updated
+# to carry and show it alongside the category/label counts, so a re-scan that resolved stuck
+# AI Review queue entries says so rather than looking like it did nothing.
 #
 # 4.5.0 (2026-12-12) — direct operator request: all three /budget screens (Planning, AI Review,
 # Report) show the account a transaction belongs to, filter on it, and (Planning/AI Review, the
@@ -3082,17 +3090,23 @@ def page_budget(query=None):
     try:
         rescanned_n = int(rescanned_raw)
         relabeled_n = int((query.get("relabeled") or ["0"])[0])
+        resolved_n = int((query.get("resolved") or ["0"])[0])
     except ValueError:
         rescanned_n = None
         relabeled_n = 0
+        resolved_n = 0
     if rescanned_n is not None:
-        if rescanned_n == 0 and relabeled_n == 0:
+        if rescanned_n == 0 and relabeled_n == 0 and resolved_n == 0:
             banner += '<p class="note">Re-scan: no transactions needed a category or label update.</p>'
         else:
             banner += (f'<p class="note">Re-scan: updated the category on {rescanned_n} '
                        f'transaction(s) and the labels on {relabeled_n} transaction(s), against '
                        'every known correction -- across the whole database, not just what was '
-                       'on screen.</p>')
+                       'on screen.')
+            if resolved_n:
+                banner += (f' Also resolved {resolved_n} pending AI Review proposal(s) that were '
+                           'still sitting in the queue for an already-corrected payee.')
+            banner += '</p>'
     mode = (query.get("mode") or [""])[0]
     if mode not in ("report", "ai_review"):
         mode = "planning"
@@ -3462,16 +3476,18 @@ class Handler(BaseHTTPRequestHandler):
             budget_rules, _bb_bad = finance_common.load_budget_buckets()
             conn = finance_common.connect(readonly=False)
             try:
-                categories_changed, labels_changed = finance_common.rescan_corrections(
-                    conn, budget_rules)
+                categories_changed, labels_changed, proposals_resolved = (
+                    finance_common.rescan_corrections(conn, budget_rules))
                 conn.commit()
             finally:
                 conn.close()
             log(f"/budget/rescan: {categories_changed} categor{'y' if categories_changed == 1 else 'ies'} "
-                f"changed, {labels_changed} label set(s) changed, by {who or 'unidentified'}")
+                f"changed, {labels_changed} label set(s) changed, {proposals_resolved} pending "
+                f"AI Review proposal(s) resolved, by {who or 'unidentified'}")
             base = return_to[:-1] if return_to.endswith("?") else return_to
             sep = '&' if '?' in base else '?'
-            self._redirect(f"{base}{sep}rescanned={categories_changed}&relabeled={labels_changed}")
+            self._redirect(f"{base}{sep}rescanned={categories_changed}&relabeled={labels_changed}"
+                            f"&resolved={proposals_resolved}")
             return
 
     def _redirect(self, location):
