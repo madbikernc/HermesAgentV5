@@ -1,5 +1,20 @@
 #!/usr/bin/env python3
-# Version: 4.6.0
+# Version: 4.7.0
+#
+# 4.7.0 (2026-12-12) — direct operator request: AI Review's "Recently auto-applied" feed gains the
+# ability to correct a category S47d already applied on its own, not just view it. Its rows are
+# now rendered inside the SAME <form>/row-index space as the pending-proposals table above it
+# (continuing that table's own index rather than restarting at 0, one shared row_count covers
+# both) with an editable category input and a checkbox per row; a new "Apply correction to
+# selected" button runs /budget/review_bulk's existing approve_selected action against them --
+# zero route-code changes, since that action's own category_proposals UPDATE already has no WHERE
+# on the row's prior state, so 'auto_applied' -> 'approved' works exactly like 'proposed' ->
+# 'approved' already did. A corrected row drops off this feed afterward (it no longer matches the
+# feed's own `state = 'auto_applied'` filter), reading as human-reviewed from then on rather than
+# a loose end. Deliberately no reject control here -- rejecting a pending row leaves the
+# transaction "unclassified," which doesn't describe an already-applied one; Planning stays the
+# place for anything broader than a category fix. Benchmark-evaluation call: not needed -- a UI
+# capability over an existing write path, no model call anywhere in this feature.
 #
 # 4.6.0 (2026-12-12) — fixed a real bug found live (direct operator report: "the other transaction
 # with the same payee did not get re-categorized, and remain un-reviewed" after a re-scan):
@@ -2783,10 +2798,20 @@ def render_ai_review(query):
     never-reviewed transaction sharing the exact same payee is fixed too, for free
     (apply_correction_retroactively()). Rejecting a row leaves transactions.category untouched and
     writes no correction -- the operator disagreed with THIS candidate, not necessarily with
-    "unclassified." A read-only recent-auto_applied feed below the form gives visibility into what
-    S47d already decided on its own; fixing a wrong one there is a normal Planning-tab edit, not a
-    new undo mechanism. Direct operator request: an account filter (shared with Planning/Report)
-    narrows BOTH the actionable queue and the read-only audit feed together -- there's one picker
+    "unclassified." A recent-auto_applied feed below the form gives visibility into what S47d
+    already decided on its own, AND (direct operator request) lets a wrong one be corrected right
+    there -- edit its category and select it, then "Apply correction to selected" runs the exact
+    same apply_category()/set_category_correction()/apply_correction_retroactively() path
+    approving a pending row already does, in the SAME <form> and POST route (continuing the
+    pending table's own row index space rather than restarting at 0, so one shared row_count covers
+    both without any name collision); its proposals row moves 'auto_applied' -> 'approved' the same
+    way a pending row does on approval, which is also why it then drops out of this read-only-style
+    feed's own `state = 'auto_applied'` filter -- a corrected row reads as human-reviewed from then
+    on, not as a loose end. No reject control here, deliberately: "unclassified" (what rejecting a
+    pending row produces) doesn't describe an already-applied transaction, and Planning remains the
+    place for anything broader than a category fix (bucket/field, etc). Direct operator request: an
+    account filter (shared with Planning/Report)
+    narrows BOTH the pending queue and the auto-applied feed together -- there's one picker
     on this page, not two -- and a sort covering every column the actionable table shows."""
     if not finance_common.FINANCE_DB.is_file():
         return FINANCE_DB_MISSING_NOTE
@@ -2812,8 +2837,8 @@ def render_ai_review(query):
             LIMIT ?
         """, account_params + [MAX_PROPOSAL_ROWS + 1]).fetchall()
         audit_rows = conn.execute(f"""
-            SELECT t.date, t.account_id, a.display_name, t.payee_raw, t.amount_cents,
-                   p.candidate_category, p.confidence, p.decided_at
+            SELECT p.source, p.txn_id, t.date, t.account_id, a.display_name, t.payee_raw,
+                   t.amount_cents, p.candidate_category, p.confidence, p.decided_at
             FROM category_proposals p
             JOIN transactions t ON t.source = p.source AND t.txn_id = p.txn_id
             LEFT JOIN accounts a ON a.source = t.source AND a.account_id = t.account_id
@@ -2897,31 +2922,53 @@ def render_ai_review(query):
     )
     table_html = table(["", "date", "account", "payee", "amount", "confidence", "rationale",
                         "category", "labels"], body_rows, numeric={4})
+
+    audit_body_rows = []
+    for idx, (source, txn_id, date, account_id, display_name, payee, amount_cents, candidate,
+              confidence, decided_at) in enumerate(audit_rows, start=len(rows)):
+        audit_select_cell = f'<input type="checkbox" name="select_{idx}" value="1">'
+        audit_review_cell = (
+            f'<input type="hidden" name="source_{idx}" value="{esc(source)}">'
+            f'<input type="hidden" name="txn_id_{idx}" value="{esc(txn_id)}">'
+            f'<input type="hidden" name="payee_{idx}" value="{esc(payee)}">'
+            f'<input type="text" name="category_{idx}" list="review-categories" '
+            f'value="{esc(candidate or "")}" size="24">'
+        )
+        audit_body_rows.append([
+            audit_select_cell, esc(date), esc(display_name or account_id), esc(payee),
+            f'<span class="num">{amount_cents / 100:,.2f}</span>',
+            audit_review_cell, esc(confidence or ""), esc(decided_at or "")])
+    audit_table = table(["", "date", "account", "payee", "amount", "category", "confidence",
+                         "auto-applied at"], audit_body_rows, numeric={4})
+    audit_bulk_bar = (
+        '<p class="note">'
+        '<button type="button" data-select="all">select all</button> '
+        '<button type="button" data-select="none">select none</button> '
+        '<span data-count>0</span> selected &nbsp; '
+        '<button type="submit" name="action" value="approve_selected" '
+        'data-needs-selection disabled>Apply correction to selected</button>'
+        '</p>'
+    )
+    audit_section = (
+        '<h3>Recently auto-applied</h3>'
+        '<p class="note">High-confidence verdicts S47d already applied on its own. Edit a row\'s '
+        'category and select it, then "Apply correction to selected" below to override it — same '
+        'effect as approving a pending proposal (re-applies the category, teaches the correction '
+        'cache, fixes every other never-reviewed transaction from the same payee too) and the row '
+        'then drops off this list, since it reads as human-reviewed from then on. Anything broader '
+        'than a category fix is still a normal Planning-tab edit.'
+        '</p>' + audit_bulk_bar + audit_table + audit_bulk_bar
+    )
+
     bulk_form = (
         f'<form method="post" action="/budget/review_bulk">'
         f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
         f'<input type="hidden" name="return_to" value="{esc(return_to_value)}">'
-        f'<input type="hidden" name="row_count" value="{len(rows)}">'
-        f'{bulk_bar}{table_html}{bulk_bar}</form>'
+        f'<input type="hidden" name="row_count" value="{len(rows) + len(audit_rows)}">'
+        f'{bulk_bar}{table_html}{bulk_bar}{audit_section}</form>'
     )
 
-    audit_body_rows = [
-        [esc(date), esc(display_name or account_id), esc(payee),
-         f'<span class="num">{amount_cents / 100:,.2f}</span>',
-         esc(candidate or ""), esc(confidence or ""), esc(decided_at or "")]
-        for date, account_id, display_name, payee, amount_cents, candidate, confidence,
-            decided_at in audit_rows
-    ]
-    audit_table = table(["date", "account", "payee", "amount", "category", "confidence",
-                         "auto-applied at"], audit_body_rows, numeric={3})
-    audit_section = (
-        '<h3>Recently auto-applied (read-only)</h3>'
-        '<p class="note">High-confidence verdicts S47d already applied on its own — fix any of '
-        'these the normal way, in Planning, if one is wrong; nothing here undoes automatically.'
-        '</p>' + audit_table
-    )
-
-    return filter_form + f'<p class="note">{note}</p>' + category_list + bulk_form + audit_section
+    return filter_form + f'<p class="note">{note}</p>' + category_list + bulk_form
 
 
 # The worksheet's own two-tier grouping (FINANCE_TRACKER_DESIGN.md §6a) -- "Income" is this

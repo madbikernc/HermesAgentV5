@@ -1,6 +1,6 @@
 # hermes-fleetops-ui — recreate checklist
 
-**Version:** 3.5.0
+**Version:** 3.6.0
 
 S21. One browser page for the human-facing surfaces this fleet already has: what each role name
 resolves to under V6 (plus usage volume), benchmark results, the news digest's stored highlights,
@@ -280,6 +280,22 @@ than leaving the queue entry resolved on an otherwise-still-unclassified row. Th
 names the count when it's nonzero, so a pass that only cleared stuck queue entries reads as real
 work rather than the "no transactions needed … update" message.
 
+**AI Review's "Recently auto-applied" feed is no longer read-only (4.7.0, direct operator
+request: "add the ability for me to correct the classification").** Its rows now render inside
+the SAME `<form>`/row-index space as the pending-proposals table above it — continuing that
+table's own index (so one shared `row_count` covers both, with no name collision) rather than
+restarting at 0 — each with an editable category input and a checkbox, plus a new "Apply
+correction to selected" bar. That button reuses the existing `approve_selected` action with **zero
+route-code changes**: `/budget/review_bulk`'s own `category_proposals` UPDATE has no `WHERE` on
+the row's starting state, so `'auto_applied' -> 'approved'` runs through the identical
+`apply_category()`/`set_category_correction()`/`apply_correction_retroactively()` path
+`'proposed' -> 'approved'` already did for a pending row. A corrected row drops off the feed on
+the next render — it no longer matches the feed's own `state = 'auto_applied'` filter, reading as
+human-reviewed from then on. Deliberately no reject control here (rejecting a pending row leaves a
+transaction "unclassified," which doesn't describe an already-applied one) and no label editing
+(out of scope — the request named the classification specifically); Planning remains the place for
+anything broader than a category fix.
+
 **Benchmark entries hold several suites, not one.** A history row is
 `{model_id, date, role_or_endpoint, suites: {<name>: {metric, value}}, notes}` — the `value` key is
 the score, which is what `hermes-benchmark-compare.py` reads off the same file. A `0.0` is a real
@@ -338,10 +354,10 @@ route, since even with a stolen CSRF token a form on someone else's page cannot 
 
 ## 6. Tests
 
-`tests/test_fleetops_ui.py` — 301 offline checks (grown well past the original 231 as the Budget
+`tests/test_fleetops_ui.py` — 304 offline checks (grown well past the original 231 as the Budget
 tab, its AI Review mode, freeform labels + the whole-database re-scan, the account
-filter/full-column sort, and the re-scan proposal-resolution fix were built), no network, no live
-store, no socket bound. The
+filter/full-column sort, the re-scan proposal-resolution fix, and the auto-applied correction
+feature were built), no network, no live store, no socket bound. The
 fixtures are the real schemas read off the live stores on 2026-10-09, because the first draft got
 two of them wrong from the plan's own prose. Also asserts the things that are easy to break
 silently: that the NAS and local history paths still equal `hermes_benchmark_common`'s own
@@ -390,6 +406,7 @@ this file.
 
 | Version | Date | Change |
 |---|---|---|
+| 3.6.0 | 2026-12-12 | **AI Review's "Recently auto-applied" feed can now correct a category, not just show it, direct operator request** (`hermes-fleetops-ui.py` 4.7.0). Its rows now render inside the same `<form>`/row-index space as the pending-proposals table above it, each with an editable category input and a checkbox, plus a new "Apply correction to selected" bar reusing the existing `approve_selected` action — zero route-code changes, since that action's `category_proposals` UPDATE has no `WHERE` on the row's starting state, so `'auto_applied' -> 'approved'` runs the identical path `'proposed' -> 'approved'` already did. A corrected row drops off the feed afterward (no longer matches its own `state = 'auto_applied'` filter). Deliberately no reject control and no label editing on these rows — out of scope for what was asked. Full account in §4's new "AI Review's 'Recently auto-applied' feed is no longer read-only" paragraph. `test_fleetops_ui.py` bumped to 3.7.0 (304/304, up from 301/301). Minor bump — new capability on an already-built feed, nothing in this README's own scope reversed. |
 | 3.5.0 | 2026-12-12 | **`/budget/rescan` now also resolves a stuck pending AI Review proposal, fixing a real bug found live** (`hermes_finance_common.py` 1.8.0, `hermes-fleetops-ui.py` 4.6.0). Direct operator report: approving one transaction's category and re-scanning left a sibling from the same payee "not re-categorized, and remain un-reviewed." Root cause, found against the real `dgx-spark` `finance.db`: `rescan_corrections()` only ever compared the correction against `transactions.category`; when that already matched, nothing happened, even though the sibling's own `category_proposals` row was still `'proposed'` in the queue — nothing before this ever reconciled that table against the correction cache. `rescan_corrections()` now also promotes a matching payee's pending proposal to `'approved'`, returned as a new third value, `proposals_resolved`, which also counts as "touched" for the bucket/field/reviewed pass. Full account in §4's new "`/budget/rescan` now also resolves a stuck pending AI Review proposal" paragraph. §6's test count corrected to 301 (was stuck at 299). `test_hermes_finance_common.py` bumped to 1.8.0, `test_fleetops_ui.py` to 3.6.0. Minor bump — a bug fix, nothing in this README's own scope reversed. |
 | 3.4.0 | 2026-12-12 | **Account filter and a full-column sort across all three `/budget` screens, direct operator request** (`hermes-fleetops-ui.py` 4.5.0). AI Review gains an account filter (narrowing its read-only `auto_applied` audit feed alongside the actionable queue) and its first sort of any kind; Planning's sort grows from 3 columns to 8; Report's account filter scopes its own worksheet sums rather than hiding rows. New shared `account_options_html()`/`account_label()` helpers replace Planning's own inline account-dropdown query. Full account in §4's new "Account filter and a full-column sort" paragraph. Also fixed, found stale while in this exact area: §1's opening paragraph never mentioned AI Review mode at all (added at 3.2.0, never backfilled here), and §6's test count was stuck at 280 since 3.3.0 despite growing to 299. `test_fleetops_ui.py` bumped to 3.5.0 (new `check_budget_report()`; `check_budget_bulk()`/`check_ai_review()` extended with a second seeded account each). Minor bump — new capability plus stale-doc fixes, nothing in this README's own scope reversed. |
 | 3.3.0 | 2026-12-11 | **Freeform metadata labels on transactions, plus a whole-database re-scan button, direct operator request** (`hermes-fleetops-ui.py` 4.4.0, `hermes_finance_common.py` 1.7.0). Full account in §4's new "Freeform labels" paragraph and the updated §4 opening paragraph (now three deliberate `finance_common.connect(readonly=False)` exceptions, not one — the third, classify_bulk's own label-write helper, predates this row but was never previously documented here either). §4's routes table, §6's test count (280, up from 260), and §2's scope paragraph all updated to match. Also folds in `hermes-fleetops-ui.py` 4.3.1's self-deadlock fix (2026-12-11, `/budget/review_bulk`'s approve action), which shipped without its own README row — referenced directly in the new label-writes paragraph since this feature's own review_bulk label writes had to deliberately avoid reintroducing that exact bug. Minor bump — new capability, nothing in this README's own scope reversed. |

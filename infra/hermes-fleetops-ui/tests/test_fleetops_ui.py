@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-# Version: 3.6.0
+# Version: 3.7.0
+#
+# 3.7.0 (2026-12-12) — coverage for hermes-fleetops-ui.py 4.7.0's correctable auto_applied audit
+# feed (direct operator request): check_ai_review() updated throughout for the audit row (a1) now
+# sharing the pending table's own <form>/row-index space instead of sitting outside it read-only --
+# row_count now counts pending-plus-audit rows (3, not 2, for the unfiltered fixture; 2, not 1,
+# once filtered to acct1), a1's category/source/txn_id/payee render as editable/hidden inputs at
+# its own continued index (category_2 in the unfiltered case), and the audit section carries its
+# own "Apply correction to selected" bulk bar (sharing the approve_selected action, zero new route
+# code) but never a reject control, since "unclassified" doesn't describe an already-applied
+# transaction. The underlying write path itself (apply_category()/set_category_correction()/
+# apply_correction_retroactively(), state='approved') was already covered by check_write_surface()'s
+# existing source-level checks on /budget/review_bulk, unchanged by this feature since it adds no
+# route code at all -- only check_ai_review()'s own rendering assertions needed updating.
 #
 # 3.6.0 (2026-12-12) — coverage for hermes-fleetops-ui.py 4.6.0's third rescan_corrections()
 # return value: check_rescan() now passes resolved alongside rescanned/relabeled, checks the
@@ -1690,8 +1703,9 @@ def check_ai_review(ui, tmp):
               'name="category_0" list="review-categories" value="Groceries"' in html, html)
         check("the pending proposal's payee/confidence/rationale are shown, read-only",
               "Trader Joes #10" in html and "grocery-shaped payee" in html, html)
-        check("row_count counts BOTH pending proposals (p1 and p2), not just one",
-              'name="row_count" value="2"' in html, html)
+        check("row_count counts the pending proposals AND the auto_applied audit row, since "
+              "4.7.0 the latter shares the same form/index space (p1, p2, a1 -> 3)",
+              'name="row_count" value="3"' in html, html)
         check("the CSRF token is carried once for the whole form, not once per row",
               html.count('name="csrf"') == 1, html)
         check("approve/reject are two distinct submit actions",
@@ -1700,11 +1714,23 @@ def check_ai_review(ui, tmp):
               "a datalist, so an override isn't limited to the LLM's own candidate",
               '<datalist id="review-categories">' in html and
               '<option value="Dining">' in html, html)
-        check("the recently-auto_applied row is shown in the read-only audit feed, not the "
-              "editable bulk form",
+        check("the recently-auto_applied row is shown in its own feed section, continuing the "
+              "pending table's own row index (a1 lands at index 2, after p1/p2)",
               "Starbucks #42" in html and "Recently auto-applied" in html, html)
-        check("the audit feed's own payee never gets an editable category_N input",
-              'name="category_0" list="review-categories" value="Dining"' not in html, html)
+        check("4.7.0: the audit row's category IS now editable, at its own continued index, "
+              "prefilled with the already-applied category",
+              'name="category_2" list="review-categories" value="Dining"' in html, html)
+        check("the audit row carries its own hidden source/txn_id/payee, same shape the pending "
+              "rows use, so the shared POST route can act on it",
+              'name="source_2" value="plaid"' in html and 'name="txn_id_2" value="a1"' in html
+              and 'name="payee_2" value="Starbucks #42"' in html, html)
+        check("the audit section offers its own 'Apply correction to selected' action, "
+              "sharing approve_selected",
+              html.count("Apply correction to selected") == 3  # its note text + two buttons
+              and 'value="approve_selected"' in html, html)
+        check("reject_selected only appears in the pending table's two bulk bars, never in the "
+              "audit section -- 'unclassified' doesn't describe an already-applied transaction",
+              html.count('value="reject_selected"') == 2, html)
         check("the pending proposal's existing label is pre-filled in both the editable input "
               "and the hidden orig_label field",
               'name="label_0" list="known-labels" value="Gavin Expenses"' in html
@@ -1725,14 +1751,18 @@ def check_ai_review(ui, tmp):
               and '<option value="acct2">Savings Two</option>' in html, html)
 
         print(NL + "[AI Review: account filter narrows BOTH the actionable queue and the "
-                   "read-only audit feed, and a sort covering date/account/payee/amount/"
+                   "auto_applied audit feed, and a sort covering date/account/payee/amount/"
                    "confidence/category is offered]")
         html_acct1 = ui.render_ai_review({"account": ["acct1"]})
-        check("filtering to acct1 leaves only p1 in the actionable queue (p2 is acct2's)",
-              'name="row_count" value="1"' in html_acct1
+        check("filtering to acct1 leaves only p1 in the actionable queue (p2 is acct2's), plus "
+              "a1 (also acct1) in the audit feed sharing the same row_count -- 1 + 1 = 2",
+              'name="row_count" value="2"' in html_acct1
               and "Trader Joes #10" in html_acct1 and "Amazon.com" not in html_acct1, html_acct1)
-        check("filtering to acct1 keeps a1 (also acct1) in the audit feed",
-              "Starbucks #42" in html_acct1, html_acct1)
+        check("filtering to acct1 keeps a1 (also acct1) in the audit feed, now at index 1 "
+              "(continuing from the single filtered pending row)",
+              "Starbucks #42" in html_acct1
+              and 'name="category_1" list="review-categories" value="Dining"' in html_acct1,
+              html_acct1)
         html_acct2 = ui.render_ai_review({"account": ["acct2"]})
         check("filtering to acct2 leaves only p2 in the actionable queue",
               'name="row_count" value="1"' in html_acct2
