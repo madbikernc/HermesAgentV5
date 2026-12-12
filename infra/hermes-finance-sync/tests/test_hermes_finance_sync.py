@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-12) — coverage for hermes-finance-sync.py 1.4.1's account_display_name() fix (a
+# real bug found live: Fidelity's generic official_name "Investment" was winning over the real,
+# distinguishing `name` field, so every Fidelity sub-account -- HSA included -- showed the same
+# indistinguishable label). Four checks: Fidelity's own generic-official_name shape (twice, two
+# different real accounts, proving it's not a one-account fluke), the other three institutions'
+# name==official_name shape (a no-op for them), and the official_name fallback when name itself is
+# missing.
 #
 # 1.3.0 (2026-12-11) — coverage for 1.3.0/1.4.0's ingest-time label hook: a brand-new transaction
 # from a payee already taught a label correction is labeled automatically; a modified (is_new=
@@ -85,6 +93,28 @@ def main():
     check("a Plaid-negative (money IN) becomes a positive inflow",
           mod.plaid_amount_to_cents(-1200.00) == 120000)
     check("zero stays zero", mod.plaid_amount_to_cents(0) == 0)
+
+    print("\n[account_display_name: `name` wins over Plaid's own `official_name`]")
+    # Real, live-confirmed (2026-12-12): Fidelity returns the literal string "Investment" as
+    # official_name for every one of an account holder's sub-accounts, while `name` is the real
+    # distinguishing label ("Health Savings Account", "Rollover IRA", ...). This fixture mirrors
+    # that exact shape rather than inventing a hypothetical one.
+    check("Fidelity's generic official_name loses to the real, distinguishing name",
+          mod.account_display_name(
+              {"name": "Health Savings Account", "official_name": "Investment"})
+          == "Health Savings Account")
+    check("a second Fidelity sub-account with the same generic official_name still gets its "
+          "own distinct name, not Investment for every account alike",
+          mod.account_display_name({"name": "Rollover IRA", "official_name": "Investment"})
+          == "Rollover IRA")
+    check("Wells Fargo/Truliant/Merrill Lynch all return name == official_name live, so "
+          "preferring name is a no-op for them",
+          mod.account_display_name(
+              {"name": "Everyday Checking ...3230", "official_name": "Everyday Checking ...3230"})
+          == "Everyday Checking ...3230")
+    check("official_name is still the fallback if name itself is ever missing",
+          mod.account_display_name({"official_name": "Only Official Name"})
+          == "Only Official Name")
 
     print("\n[INVESTMENT_SLUGS / INVESTMENT_CASH_TYPES: sanity]")
     check("exactly the two brokerages linked with the investments product (§2a/§2d)",

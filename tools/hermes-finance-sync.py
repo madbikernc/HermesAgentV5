@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.4.1
+#
+# 1.4.1 (2026-12-12) — fixed a real bug found live (direct operator report: "check to make sure
+# that the 'account' displayed is the actual bank account… differentiate the Fidelity HSA account
+# from any other investment accounts"). sync_transactions()/sync_investments() both preferred
+# Plaid's `official_name` over `name` when picking an account's display_name; confirmed live
+# against all four linked institutions that Fidelity returns the literal string "Investment" as
+# `official_name` for every one of its sub-accounts (HSA, IRA, two different 401(k)s, brokerage,
+# ESPP all alike), while `name` is the real distinguishing label Fidelity itself gives each one.
+# Wells Fargo/Truliant FCU/Merrill Lynch all return `name` == `official_name`, so this is a no-op
+# fix for them and a real one for Fidelity. New account_display_name() (now the one place this
+# preference is decided, replacing the same inline expression duplicated in both functions) tried
+# first, `official_name` only a fallback. The seven already-stored Fidelity accounts' own
+# display_name in the live finance.db were corrected directly to their real Plaid `name` values
+# (fetched live, read-only) rather than left wrong until the next scheduled sync overwrites them.
 #
 # 1.4.0 (2026-12-11) — direct operator request: upsert_transaction() now also auto-applies any
 # label correction (hermes_finance_common.py 1.7.0's find_label_correction()/add_labels()) a
@@ -259,6 +273,20 @@ def plaid_amount_to_cents(amount):
     return round(-float(amount) * 100)
 
 
+def account_display_name(acct):
+    """Which of Plaid's two account-name fields to show. Found live (direct operator report):
+    Fidelity returns the literal string "Investment" as `official_name` for every one of an
+    account holder's sub-accounts -- HSA, IRA, 401(k)s, brokerage, ESPP all alike -- while its own
+    `name` field is the real, distinguishing label Fidelity itself gives each one ("Health Savings
+    Account", "Rollover IRA", "HEWLETT PACKARD ENTERPRISE 401(K) PLAN", ...). Checked live against
+    all four linked institutions before changing the preference, not assumed from Fidelity alone:
+    Wells Fargo, Truliant FCU, and Merrill Lynch all return `name` and `official_name` identical,
+    so preferring `name` is a no-op for them and a real fix for Fidelity. `name` is required by
+    Plaid's own account schema; `official_name` is the fallback only for the (unobserved so far)
+    case where `name` itself is somehow missing."""
+    return acct.get("name") or acct.get("official_name")
+
+
 def upsert_account(con, source, account_id, display_name, kind, plaid_item_id, as_of_date):
     con.execute("""
         INSERT INTO accounts (account_id, source, display_name, kind, plaid_item_id, last_synced_date)
@@ -326,7 +354,7 @@ def sync_transactions(con, item, category_rules, budget_rules):
                                 f"{resp.get('error_message')}")
 
         for acct in resp.get("accounts", []):
-            name = acct.get("official_name") or acct["name"]
+            name = account_display_name(acct)
             upsert_account(con, SOURCE, acct["account_id"], name,
                             acct.get("subtype") or acct.get("type"),
                             item["item_id"], datetime.date.today().isoformat())
@@ -394,7 +422,7 @@ def sync_investments(con, item, category_rules, budget_rules):
                                 f"{resp.get('error_message')}")
 
         for acct in resp.get("accounts", []):
-            name = acct.get("official_name") or acct["name"]
+            name = account_display_name(acct)
             upsert_account(con, SOURCE, acct["account_id"], name,
                             acct.get("subtype") or acct.get("type"),
                             item["item_id"], end_date.isoformat())

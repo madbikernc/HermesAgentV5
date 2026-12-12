@@ -1,5 +1,25 @@
 #!/usr/bin/env python3
-# Version: 1.8.0
+# Version: 1.9.0
+#
+# 1.9.0 (2026-12-12) — direct operator report: real payees often embed a transaction- or
+# date-specific code (a settlement date baked into a debit-card string, a long transaction
+# reference, a store number) that made the SAME real merchant produce a DIFFERENT exact payee_raw
+# on every transaction, defeating every correction-matching layer below. Confirmed live:
+# "...PSYCHIATRIC & PSYCHOLOGI919-479-1600 NC04142501048019700043 (Cash)" and "...NC03042501048019
+# 700043 (Cash)" are the same real provider a few days apart. normalize_payee() now also collapses
+# every run of 2+ consecutive digits to a single space (_DIGIT_RUN_RE) before whitespace cleanup --
+# a single digit survives untouched ("7-Eleven" stays "7-eleven"); payee_raw itself is never
+# touched, this is a matching-key-only change. find_reviewed_match()/find_category_correction()/
+# find_label_correction()/rescan_corrections() all recompute normalize_payee() fresh per call, so
+# they inherit the fix with no code change of their own. apply_correction_retroactively() and
+# apply_labels_retroactively() previously did their exact-match check in SQL
+# (LOWER(TRIM(t.payee_raw)) = ?), which can't express regex-based digit-collapsing -- both now pull
+# their existing, unrelated SQL-filtered candidate set and do the final normalize_payee() equality
+# check in Python instead, keeping their "exact match only, no substring fallback" conservatism
+# at the new, better-canonicalized layer. Migration note: payee_norm as already stored in
+# category_corrections/label_corrections was computed by the OLD normalize_payee() at teach-time --
+# an existing row's key isn't retroactively rewritten by this change; the one live row this applied
+# to was fixed directly (see FINANCE_TRACKER_DESIGN.md's own §6g).
 #
 # 1.8.0 (2026-12-12) — fixed a real bug found live (direct operator report): rescan_corrections()
 # never reconciled category_proposals against the correction cache it was re-applying, so a
@@ -159,6 +179,7 @@
 
 import datetime
 import os
+import re
 import sqlite3
 import urllib.parse
 from pathlib import Path
@@ -426,8 +447,30 @@ def classify_budget_rule(category, budget_rules):
     return (None, None)
 
 
+# Direct operator report: many real payees embed a transaction- or date-specific code -- a
+# settlement date baked into a debit-card payee string, a long transaction reference, a store
+# number -- that makes the SAME real merchant produce a DIFFERENT exact payee_raw on every single
+# transaction. Confirmed live: `"...PSYCHIATRIC & PSYCHOLOGI919-479-1600 NC04142501048019700043
+# (Cash)"` and `"...NC03042501048019700043 (Cash)"` are the same real provider, a few days apart --
+# every matcher below that keys off normalize_payee()'s output needs these to collapse to the
+# SAME string, not two unrelated ones, for a taught correction to ever generalize past the one
+# transaction it was taught on.
+_DIGIT_RUN_RE = re.compile(r"\d{2,}")
+
+
 def normalize_payee(text):
-    return (text or "").strip().lower()
+    """Lowercased, with every run of 2+ consecutive digits collapsed to a single space before
+    final whitespace cleanup -- a single digit survives untouched ("7-Eleven" stays "7-eleven"),
+    a date/reference/store-number code does not. This function's output is a MATCHING key only,
+    never shown to the operator -- `payee_raw` stays verbatim everywhere it is displayed, on every
+    `/budget` screen and in every log line. The tradeoff is deliberate and asymmetric: a real
+    merchant that genuinely varies only by an embedded code now matches every time, at the cost of
+    a slightly higher chance two unrelated merchants collapse onto the same key than exact text
+    comparison would allow -- accepted because a correction that never generalizes past the one
+    transaction it was taught on is the failure this exists to fix."""
+    text = (text or "").lower()
+    text = _DIGIT_RUN_RE.sub(" ", text)
+    return " ".join(text.split())
 
 
 def find_reviewed_match(conn, payee_raw):
@@ -435,9 +478,12 @@ def find_reviewed_match(conn, payee_raw):
     budget_classifications row is a prior human decision for a specific real payee string, and a
     new transaction from that same (or a containing/contained) payee should reuse it rather than
     fall back to the static rule chain or the review queue. Exact match on the normalized payee
-    wins outright; otherwise the LONGEST reviewed payee that is a substring of the new one (or vice
-    versa) wins, so a short, generic reviewed payee can't swallow an unrelated longer one. Plain
-    substring matching, not embeddings -- consistent with every other matcher in this codebase.
+    wins outright (normalize_payee() itself already collapses the embedded transaction/date codes
+    real payees carry, so two differently-coded transactions from the same merchant usually land
+    here, not in the fallback below); otherwise the LONGEST reviewed payee that is a substring of
+    the new one (or vice versa) wins, so a short, generic reviewed payee can't swallow an unrelated
+    longer one. Plain substring matching, not embeddings -- consistent with every other matcher in
+    this codebase.
 
     Returns (bucket, field) or None. A full table scan per call -- fine at personal-finance scale;
     revisit if `budget_classifications` ever grows large enough for this to matter."""
@@ -641,10 +687,16 @@ def find_category_correction(conn, payee_raw):
     section): a human's own confirmed category for a specific real payee, approved or typed as an
     override over one of S47d's LLM proposals, treated like a RAG result -- exactly the same
     precedence find_reviewed_match() already gives the bucket/field layer. Exact match on the
-    normalized payee wins outright; otherwise the LONGEST corrected payee that is a substring of
-    the new one (or vice versa) wins, so a short, generic correction can't swallow an unrelated
-    longer payee. Plain substring matching, not embeddings -- consistent with every other matcher
-    in this codebase. Returns a category string, or None if nothing matches."""
+    normalized payee wins outright (normalize_payee()'s own digit-run collapsing does most of the
+    work here, same as find_reviewed_match()); otherwise the LONGEST corrected payee that is a
+    substring of the new one (or vice versa) wins, so a short, generic correction can't swallow an
+    unrelated longer payee. Plain substring matching, not embeddings -- consistent with every other
+    matcher in this codebase. Returns a category string, or None if nothing matches.
+
+    Note: payee_norm as stored in category_corrections was computed by normalize_payee() at
+    teach-time (set_category_correction()) -- a row taught before normalize_payee() gained digit-run
+    collapsing keeps its OLD key until re-taught or fixed directly, since this function only
+    recomputes the lookup side, never rewrites what's already stored."""
     target = normalize_payee(payee_raw)
     if not target:
         return None
@@ -727,24 +779,29 @@ def apply_correction_retroactively(con, payee_raw, category, budget_rules, skip=
     transaction from the same normalized payee that S47d's LLM fallback has never yet looked at
     (category IS NULL, no category_proposals row in ANY state) is fixed too, for free -- the same
     real value find_reviewed_match()/the reviewed-match layer already gives bucket/field
-    corrections, now extended to the granular category layer. Deliberately EXACT normalized-payee
-    match only, unlike find_category_correction()'s own fuzzy substring matching for a single new
-    transaction at ingest time: this sweep can touch many rows in one bulk action with no
-    individual review, so it stays conservative rather than risking a short/generic correction
-    swallowing an unrelated payee at scale. Never touches a row the LLM already queued or decided
-    on -- that row surfaces in AI Review normally, for the operator to resolve by hand once.
-    `skip` excludes the (source, txn_id) pair(s) the caller is already applying this same
-    correction to directly, so they're never double-counted. Returns how many rows were fixed."""
+    corrections, now extended to the granular category layer. Matches on normalize_payee()
+    equality only (never its own additional substring fallback, unlike find_category_correction()'s
+    single-new-transaction lookup): this sweep can touch many rows in one bulk action with no
+    individual review, so it stays conservative at the TEXT-similarity layer, one level past
+    plain string equality -- normalize_payee() itself already collapses the embedded transaction/
+    date codes that would otherwise make the same real merchant fail even this exact check (see
+    its own docstring); widening further to substring containment here is a separate, larger risk
+    this sweep still declines to take. The equality check runs in Python, not SQL, since
+    normalize_payee()'s digit-collapsing has no SQL equivalent here. Never touches a row the LLM
+    already queued or decided on -- that row surfaces in AI Review normally, for the operator to
+    resolve by hand once. `skip` excludes the (source, txn_id) pair(s) the caller is already
+    applying this same correction to directly, so they're never double-counted. Returns how many
+    rows were fixed."""
     payee_norm = normalize_payee(payee_raw)
     if not payee_norm:
         return 0
-    rows = con.execute("""
+    candidates = con.execute("""
         SELECT t.source, t.txn_id, t.payee_raw FROM transactions t
         WHERE t.category IS NULL
-          AND LOWER(TRIM(t.payee_raw)) = ?
           AND NOT EXISTS (SELECT 1 FROM category_proposals p
                           WHERE p.source = t.source AND p.txn_id = t.txn_id)
-    """, (payee_norm,)).fetchall()
+    """).fetchall()
+    rows = [r for r in candidates if normalize_payee(r[2]) == payee_norm]
     fixed = 0
     for source, txn_id, row_payee in rows:
         if (source, txn_id) in skip:
@@ -798,9 +855,10 @@ def get_labels_for_transactions(conn, pairs):
 
 def find_label_correction(conn, payee_raw):
     """Every label taught for the best-matching payee -- the same exact-then-longest-substring
-    precedence find_category_correction() uses to pick ONE winning payee_norm, extended to return
-    every label tied to that winner rather than a single winning value, since one payee can teach
-    more than one label. Returns a (possibly empty) list, never None."""
+    precedence find_category_correction() uses to pick ONE winning payee_norm (including the same
+    normalize_payee() digit-run collapsing, and the same teach-time-key migration note), extended
+    to return every label tied to that winner rather than a single winning value, since one payee
+    can teach more than one label. Returns a (possibly empty) list, never None."""
     target = normalize_payee(payee_raw)
     if not target:
         return []
@@ -878,27 +936,28 @@ def set_labels(con, source, txn_id, payee_raw, labels, who=""):
 
 def apply_labels_retroactively(con, payee_raw, labels, skip=()):
     """apply_correction_retroactively()'s exact scope (never-reviewed, never-proposed siblings
-    from the same exact normalized payee) extended to labels -- but additive via add_labels()
-    rather than a replace: a label is independent metadata, not a bucket/field/category decision,
-    so gaining one doesn't imply the sibling's classification is now reviewed, and a sibling's own
-    other labels (set by hand, or by an earlier correction) are never removed just because this
-    particular correction doesn't mention them. `skip` excludes the (source, txn_id) the caller is
-    already applying this correction to directly. Returns how many sibling transactions were
-    actually touched."""
+    matching on normalize_payee() equality, same conservative one-level-past-plain-text-equality
+    choice -- see that function's own docstring) extended to labels -- but additive via
+    add_labels() rather than a replace: a label is independent metadata, not a bucket/field/
+    category decision, so gaining one doesn't imply the sibling's classification is now reviewed,
+    and a sibling's own other labels (set by hand, or by an earlier correction) are never removed
+    just because this particular correction doesn't mention them. `skip` excludes the
+    (source, txn_id) the caller is already applying this correction to directly. Returns how many
+    sibling transactions were actually touched."""
     payee_norm = normalize_payee(payee_raw)
     wanted = {l.strip() for l in labels if l and l.strip()}
     if not payee_norm or not wanted:
         return 0
-    rows = con.execute("""
-        SELECT t.source, t.txn_id FROM transactions t
+    candidates = con.execute("""
+        SELECT t.source, t.txn_id, t.payee_raw FROM transactions t
         LEFT JOIN budget_classifications b ON b.source = t.source AND b.txn_id = t.txn_id
-        WHERE LOWER(TRIM(t.payee_raw)) = ?
-          AND (b.reviewed IS NULL OR b.reviewed = 0)
+        WHERE (b.reviewed IS NULL OR b.reviewed = 0)
           AND NOT EXISTS (SELECT 1 FROM category_proposals p
                           WHERE p.source = t.source AND p.txn_id = t.txn_id)
-    """, (payee_norm,)).fetchall()
+    """).fetchall()
+    rows = [r for r in candidates if normalize_payee(r[2]) == payee_norm]
     fixed = 0
-    for source, txn_id in rows:
+    for source, txn_id, _row_payee in rows:
         if (source, txn_id) in skip:
             continue
         if add_labels(con, source, txn_id, wanted, "correction"):

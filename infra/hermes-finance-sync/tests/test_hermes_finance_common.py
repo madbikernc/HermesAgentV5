@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-# Version: 1.8.0
+# Version: 1.9.0
+#
+# 1.9.0 (2026-12-12) — coverage for hermes_finance_common.py 1.9.0's fuzzy normalize_payee(): a
+# new digit-run-collapsing section proves two real, differently-coded transactions from the same
+# merchant (the live PSYCHIATRIC & PSYCHOLOGI example) normalize to the identical key, a single
+# digit survives untouched, and None/whitespace handling is unchanged. New sections for
+# apply_correction_retroactively()/apply_labels_retroactively() prove the rewritten Python-side
+# equality check still matches siblings whose embedded transaction/store code differs from the
+# taught payee's, while every pre-existing fixture in both sections (none of which use embedded
+# digit codes) keeps passing with its original expected counts unchanged.
 #
 # 1.8.0 (2026-12-12) — coverage for hermes_finance_common.py 1.8.0's rescan_corrections() fix
 # (a real bug found live: a sibling's own pending category_proposals row stayed stuck in the AI
@@ -234,6 +243,23 @@ def main():
     print("\n[normalize_payee: lowercase + trim, never raises on None]")
     check("trims and lowercases", mod.normalize_payee("  AMAZON.com  ") == "amazon.com")
     check("None becomes empty string", mod.normalize_payee(None) == "")
+
+    print("\n[normalize_payee: digit-run collapsing, 1.9.0 -- same real merchant, different "
+          "embedded transaction/date code]")
+    p1 = mod.normalize_payee(
+        "DEBIT CARD PURCHASE PSYCHIATRIC & PSYCHOLOGI919-479-1600 NC04142501048019700043 (Cash)")
+    p2 = mod.normalize_payee(
+        "DEBIT CARD PURCHASE PSYCHIATRIC & PSYCHOLOGI919-479-1600 NC03042501048019700043 (Cash)")
+    check("two real transactions differing only by an embedded transaction/date code normalize "
+          "to the SAME key", p1 == p2)
+    check("the collapsed key still reads as the real merchant, not just digits-stripped-to-empty",
+          "psychiatric" in p1 and "psychologi" in p1)
+    check("a single digit survives untouched (\"7-Eleven\" stays \"7-eleven\", not collapsed)",
+          mod.normalize_payee("7-Eleven") == "7-eleven")
+    check("a 2+ digit run inside an otherwise-short payee still collapses",
+          mod.normalize_payee("Store #42 Central") == "store # central")
+    check("digit-collapsing still trims/lowercases and never raises on None",
+          mod.normalize_payee(None) == "" and mod.normalize_payee("  Foo123  ") == "foo")
 
     print("\n[connect(): idempotent schema creation against a temp finance.db]")
     tmp_db = Path(tempfile.mkdtemp()) / "finance.db"
@@ -513,6 +539,31 @@ def main():
           mod.apply_correction_retroactively(con, "Totally Unrelated Payee", "X", brules) == 0)
     con.close()
 
+    print("\n[apply_correction_retroactively: 1.9.0 digit-run collapsing -- same merchant, "
+          "different embedded transaction code, still matched]")
+    con = mod.connect(readonly=False)
+    seed_transaction(con, "ad1",
+                      "DEBIT CARD PURCHASE PSYCHIATRIC & PSYCHOLOGI919-479-1600 "
+                      "NC04142501048019700043 (Cash)", category=None)
+    seed_transaction(con, "ad2",
+                      "DEBIT CARD PURCHASE PSYCHIATRIC & PSYCHOLOGI919-479-1600 "
+                      "NC03042501048019700043 (Cash)", category=None)
+    con.commit()
+    digit_fixed = mod.apply_correction_retroactively(
+        con, "DEBIT CARD PURCHASE PSYCHIATRIC & PSYCHOLOGI919-479-1600 "
+             "NC05062501048019700043 (Cash)", "Healthcare", brules)
+    con.commit()
+    check("a THIRD differently-coded payee_raw still matches both never-reviewed siblings, "
+          "since normalize_payee() now collapses the embedded code", digit_fixed == 2, digit_fixed)
+    row_ad1 = con.execute(
+        "SELECT category FROM transactions WHERE source='test' AND txn_id='ad1'").fetchone()
+    row_ad2 = con.execute(
+        "SELECT category FROM transactions WHERE source='test' AND txn_id='ad2'").fetchone()
+    check("both siblings got the correction applied despite neither sharing the taught payee's "
+          "exact embedded code", row_ad1 == ("Healthcare",) and row_ad2 == ("Healthcare",),
+          (row_ad1, row_ad2))
+    con.close()
+
     print("\n[known_labels / set_labels / find_label_correction / get_labels_for_transactions: "
           "freeform metadata labels]")
     con = mod.connect(readonly=False)
@@ -612,6 +663,18 @@ def main():
     lr2_labels = [r[0] for r in con.execute(
         "SELECT label FROM transaction_labels WHERE source='test' AND txn_id='lr2'").fetchall()]
     check("lr2 (already reviewed) is untouched by the automatic sweep", lr2_labels == [], lr2_labels)
+    seed_transaction(con, "lr5", "Target Store T-5678", category=None)
+    con.commit()
+    lr_fixed3 = mod.apply_labels_retroactively(con, "Target Store T-9999", ["Discretionary"],
+                                                skip={("test", "lr1")})
+    con.commit()
+    check("1.9.0 digit-run collapsing: a sibling whose embedded store number differs from the "
+          "taught payee's still matches, since normalize_payee() collapses both the same way "
+          "(lr4 already has the label from the earlier sweep, so only lr5 is newly fixed here)",
+          lr_fixed3 == 1, lr_fixed3)
+    lr5_labels = [r[0] for r in con.execute(
+        "SELECT label FROM transaction_labels WHERE source='test' AND txn_id='lr5'").fetchall()]
+    check("lr5 got the label", lr5_labels == ["Discretionary"], lr5_labels)
     con.close()
 
     print("\n[rescan_corrections: the manual, broad sweep that CAN overwrite an already-reviewed row]")
