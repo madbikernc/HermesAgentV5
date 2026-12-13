@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-13) — coverage for hermes_restaurants_common.py 1.5.0 (S49 Build order Phase 6):
+# the four new research-fallback functions. unresearched_requests (only status='pending' rows,
+# the research tool's own input queue, distinct from pending_research_requests' status='researched'
+# operator queue); resolve_restaurant_id_by_exact_name (an exact normalized-name match resolves,
+# a genuinely new name and an ambiguous duplicate name are both treated as "don't guess" and
+# return None the same way); mark_research_result (applies only from status='pending', refuses a
+# repeat call against an already-'researched' row); mark_research_no_match (status='no_match'
+# leaves proposed_genre NULL rather than 'researched' with nothing to propose -- confirmed that
+# status is invisible to pending_research_requests()' own approve/reject queue, the real bug this
+# function exists to make unreachable rather than relying on operator discipline).
 #
 # 1.4.0 (2026-12-13) — coverage for hermes_restaurants_common.py 1.4.0 (S49 Phase 5):
 # update_restaurant_fields_from_phone/update_person_from_phone, both branches of the version
@@ -626,6 +637,67 @@ def main():
     ).fetchone()
     check("the person edit landed, is_default_attendee stored as 0/1, sync_version advanced once",
           person_row == ("Samuel", 0, sp1_version + 1), person_row)
+
+    print("\n[Build order Phase 6: unresearched_requests/resolve_restaurant_id_by_exact_name/"
+          "mark_research_result/mark_research_no_match]")
+    pending_requests = mod4.unresearched_requests(con4)
+    check("unresearched_requests surfaces the still-pending 'Mystery Diner' request from the "
+          "phone-creation section above",
+          [r["requested_name"] for r in pending_requests] == ["Mystery Diner"], pending_requests)
+    check("...with restaurant_id still None (create_research_request never sets one)",
+          pending_requests[0]["restaurant_id"] is None, pending_requests)
+
+    check("resolve_restaurant_id_by_exact_name finds the single exact (normalized) match",
+          mod4.resolve_restaurant_id_by_exact_name(con4, "sync place renamed") == "sr1")
+    check("...and is case/whitespace-insensitive via the same normalize_name() every other "
+          "dedup check here uses",
+          mod4.resolve_restaurant_id_by_exact_name(con4, "  SYNC PLACE   RENAMED  ") == "sr1")
+    check("a genuinely new name (no local row at all) resolves to None, not guessed",
+          mod4.resolve_restaurant_id_by_exact_name(con4, "Nobody's Diner") is None)
+
+    con4.execute("INSERT INTO restaurants (id,name,created_at,updated_at) VALUES "
+                  "('twin1','Twin','2020-01-01T00:00:00+00:00','2020-01-01T00:00:00+00:00')")
+    con4.execute("INSERT INTO restaurants (id,name,created_at,updated_at) VALUES "
+                  "('twin2','Twin','2020-01-01T00:00:00+00:00','2020-01-01T00:00:00+00:00')")
+    con4.commit()
+    check("an ambiguous name matching two different local restaurants also resolves to None -- "
+          "treated the same as no match, never guessing which one",
+          mod4.resolve_restaurant_id_by_exact_name(con4, "Twin") is None)
+
+    check("mark_research_result applies from status='pending' and returns True",
+          mod4.mark_research_result(con4, req_id, new_id, "diner", "some citation") is True)
+    researched_row = con4.execute(
+        "SELECT restaurant_id, proposed_genre, proposed_source_citation, status "
+        "FROM restaurant_research_requests WHERE id=?", (req_id,)
+    ).fetchone()
+    check("...and restaurant_id/proposed_genre/proposed_source_citation/status all land",
+          researched_row == (new_id, "diner", "some citation", "researched"), researched_row)
+    check("a repeat mark_research_result against the now-'researched' row is refused, not "
+          "silently reapplied",
+          mod4.mark_research_result(con4, req_id, new_id, "thai", "different citation") is False)
+    check("...confirmed: the refused call wrote nothing over the first result",
+          con4.execute("SELECT proposed_genre FROM restaurant_research_requests WHERE id=?",
+                        (req_id,)).fetchone() == ("diner",))
+    check("the now-'researched' request is gone from unresearched_requests' own queue",
+          mod4.unresearched_requests(con4) == [], mod4.unresearched_requests(con4))
+    check("...and has reached pending_research_requests' operator queue",
+          req_id in {r["id"] for r in mod4.pending_research_requests(con4)})
+
+    no_match_req_id = mod4.create_research_request(con4, "Untraceable Place", None)
+    check("mark_research_no_match applies from status='pending' and returns True",
+          mod4.mark_research_no_match(con4, no_match_req_id, "No web search results found.") is True)
+    no_match_row = con4.execute(
+        "SELECT proposed_genre, proposed_source_citation, status "
+        "FROM restaurant_research_requests WHERE id=?", (no_match_req_id,)
+    ).fetchone()
+    check("...leaving proposed_genre NULL (never 'researched' with nothing to propose) and "
+          "status='no_match'",
+          no_match_row == (None, "No web search results found.", "no_match"), no_match_row)
+    check("a 'no_match' row never reaches pending_research_requests' operator approve/reject "
+          "queue -- there's nothing actionable for a human here",
+          no_match_req_id not in {r["id"] for r in mod4.pending_research_requests(con4)})
+    check("a repeat mark_research_no_match against the now-'no_match' row is refused",
+          mod4.mark_research_no_match(con4, no_match_req_id, "second reason") is False)
 
     print("\n[discovery_for_location: cache-or-fetch orchestration, network mocked out]")
     fetch_calls = []

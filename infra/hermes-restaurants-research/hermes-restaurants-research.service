@@ -1,0 +1,25 @@
+[Unit]
+Description=hermes-restaurants-research - S49 Build order Phase 6: LLM-research fallback for restaurant_research_requests
+Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-restaurants-research/README.md
+RequiresMountsFor=/mnt/hermes-data
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pmoney
+Group=pmoney
+Environment=ROUTER_URL=http://10.129.1.16:8080
+Environment=RESTAURANTS_DB=/mnt/hermes-data/restaurants/restaurants.db
+# TAVILY_API_KEY is fetched from Vaultwarden by the wrapper script below, never inlined here --
+# same reasoning hermes-websearch-wrapper.sh already states for the identical vault item.
+ExecStart=/home/pmoney/HermesAgentV5/tools/hermes-restaurants-research-wrapper.sh
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true
+# The one write grant this tool needs: restaurants.db itself, same scope
+# hermes-restaurants-api.service's own grant already uses.
+ReadWritePaths=/mnt/hermes-data/restaurants
+StandardOutput=journal
+StandardError=journal

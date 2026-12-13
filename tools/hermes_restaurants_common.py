@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-13) — S49 Build order Phase 6: the read/write surface
+# hermes-restaurants-research.py (new) needs. unresearched_requests() is that tool's own input
+# queue (status='pending'), distinct from pending_research_requests()'s operator-facing queue
+# (status='researched'). resolve_restaurant_id_by_exact_name() deliberately only trusts an exact
+# normalize_name() match -- find_discovery_match() never trusts a bare name match either, for
+# the same reason (no coordinates to proximity-check a name-only request against), so this
+# doesn't invent a looser standard than the one already established. mark_research_result()/
+# mark_research_no_match() are the tool's two write paths; the no_match status exists
+# specifically so a failed/inconclusive research attempt can never reach
+# approve_research_request(), whose own existing guard checks restaurant_id is non-null but
+# never checks proposed_genre is non-null -- a 'researched' row with nothing proposed would let
+# an operator's approve silently null out a real restaurant's genre.
 #
 # 1.4.0 (2026-12-13) — S49 Phase 5: three push-side gaps Phase 4 left open.
 # update_restaurant_fields_from_phone()/update_person_from_phone() close the edit-an-existing-row
@@ -819,6 +832,71 @@ def reject_research_request(conn, request_id, reviewed_by):
     cur = conn.execute(
         "UPDATE restaurant_research_requests SET status='rejected', reviewed_by=?, reviewed_at=? "
         "WHERE id=? AND status='researched'", (reviewed_by, now, request_id),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def unresearched_requests(conn):
+    """hermes-restaurants-research.py's own input queue -- every row still sitting at
+    create_research_request()'s own starting status, distinct from pending_research_requests()
+    above, which reads status='researched' for the *operator's* queue instead."""
+    rows = conn.execute(
+        "SELECT id, restaurant_id, requested_name, requested_by_person_id, created_at "
+        "FROM restaurant_research_requests WHERE status = 'pending' ORDER BY created_at"
+    ).fetchall()
+    columns = ["id", "restaurant_id", "requested_name", "requested_by_person_id", "created_at"]
+    return [dict(zip(columns, row)) for row in rows]
+
+
+def resolve_restaurant_id_by_exact_name(conn, requested_name):
+    """Deliberately conservative: only an exact (normalize_name()-normalized) match links a
+    request to an existing restaurant. find_discovery_match() above never trusts a name match
+    alone either -- it requires a proximity check too, since two different towns can each have a
+    "Luigi's" -- and a bare requested_name has no coordinates to proximity-check against at all.
+    0 matches (genuinely new place) and 2+ matches (ambiguous) are treated the same way on
+    purpose: neither guesses, both leave restaurant_id unset for the research tool to record as
+    unknown rather than silently picking one. Does not write anything -- the caller decides
+    whether/when to persist what this resolves to."""
+    target = normalize_name(requested_name)
+    matches = [
+        row[0] for row in conn.execute("SELECT id, name FROM restaurants").fetchall()
+        if normalize_name(row[1]) == target
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def mark_research_result(conn, request_id, restaurant_id, proposed_genre, proposed_source_citation):
+    """hermes-restaurants-research.py's own success path: records what it found and flips status
+    to 'researched' for the operator's existing pending_research_requests()/
+    approve_research_request() queue to pick up -- never writes restaurants.genre directly,
+    design doc §6's own gate. Guarded to only apply from status='pending', so a request this
+    tool has already processed (or one an operator has somehow already decided) can't be
+    silently reprocessed. Returns True if applied."""
+    cur = conn.execute(
+        "UPDATE restaurant_research_requests SET restaurant_id=?, proposed_genre=?, "
+        "proposed_source_citation=?, status='researched' WHERE id=? AND status='pending'",
+        (restaurant_id, proposed_genre, proposed_source_citation, request_id),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def mark_research_no_match(conn, request_id, reason):
+    """hermes-restaurants-research.py's own give-up path -- a search/LLM failure or an explicit
+    "the model couldn't tell" verdict. Deliberately NOT status='researched' with a null
+    proposed_genre: approve_research_request()'s own existing guard only checks restaurant_id is
+    non-null, not that proposed_genre is non-null, so a 'researched' row with nothing to propose
+    would let an operator's approve silently null out a real restaurant's genre. A distinct
+    terminal status keeps that structurally unreachable rather than relying on UI discipline (or
+    an operator reading the blank field carefully) to avoid it. Not read by
+    pending_research_requests() -- these don't show up in the operator's approve/reject queue,
+    on purpose; there is nothing actionable for a human to approve or reject here. Returns True
+    if applied."""
+    cur = conn.execute(
+        "UPDATE restaurant_research_requests SET proposed_source_citation=?, status='no_match' "
+        "WHERE id=? AND status='pending'",
+        (reason, request_id),
     )
     conn.commit()
     return cur.rowcount > 0

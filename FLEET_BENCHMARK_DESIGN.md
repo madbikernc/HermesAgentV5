@@ -1,6 +1,6 @@
 # Firmament Fleet Benchmark Suite — Target Design
 
-**Version:** 1.21.0
+**Version:** 1.22.0
 
 **Status:** S39a cleared, Phases A-B-C-D(6.6) all executed (2026-10-22/23/24) — operator reviewed the
 gap list (§4) and phasing (§10), approved proceeding; schema unification (§7), the two
@@ -205,17 +205,25 @@ built."
     live-verification pass checked a singleton re-classification before trusting the batch result. Nothing
     in this document measures categorization accuracy for this role/domain today.
 
-11. **Restaurant Picker's planned LLM-research fallback for restaurants Overpass can't tag cleanly has
-    no ground truth anywhere in this document, found 2026-12-13 while designing its fleet integration
-    (`../RestaurantPickerApp/RESTAURANT_PICKER_INTEGRATION_DESIGN.md` §6).** The design proposes a gated
-    propose/approve pipeline — modeled directly on this fleet's own `exercise_research_requests`/AI-Review
-    shape — for restaurants whose OSM cuisine tag is missing or unusable: a web-search fallback for a
-    defensible genre estimate, written to a review queue, never auto-committed to `restaurants.genre`.
-    No existing suite covers this: it isn't `dispatch`'s routing or categorization work (gaps 9-10), and
-    it isn't any of the coder/log-analyst/vision/muse/digest roles. Unlike gaps 9-10, **not yet built or
-    even assigned a backend role** — this is a `[DECIDED]`-wanted feature with no implementation yet, so
-    there is no live deployment date to anchor the gap to. Revisit once the fallback is actually built and
-    a specific role/model is assigned to run it.
+11. **Restaurant Picker's LLM-research fallback for restaurants Overpass can't tag cleanly has no
+    ground truth anywhere in this document.** Found 2026-12-13 while designing its fleet integration
+    (`../RestaurantPickerApp/RESTAURANT_PICKER_INTEGRATION_DESIGN.md` §6); **built the same day** as
+    Build order Phase 6 (`tools/hermes-restaurants-research.py` 1.0.0 +
+    `tools/hermes_restaurants_common.py` 1.5.0's four new functions, `infra/hermes-restaurants-research/`)
+    — this revisits this gap's own prior "not yet built or even assigned a backend role" note, now stale.
+    A gated propose/approve pipeline — modeled directly on this fleet's own
+    `exercise_research_requests`/AI-Review shape — for restaurants whose OSM cuisine tag is missing or
+    unusable: a Tavily web search plus one `dispatch` call (`RESEARCH_MODEL` default) synthesizes a
+    defensible genre estimate from the real search results only, written to
+    `restaurant_research_requests` as a review-queue row, never auto-committed to `restaurants.genre`
+    (that still requires `hermes-fleetops-ui.py`'s existing human-approval gate, Phase 3). No existing
+    suite covers this: it isn't `dispatch`'s routing or categorization work (gaps 9-10), and it isn't any
+    of the coder/log-analyst/vision/muse/digest roles — a genuinely new synthesis task on `dispatch`, the
+    same "new capability, no ground truth" shape gap 9 was added for. Not yet deployed live to any host
+    (no systemd unit installed/enabled anywhere as of this note) — a built, role-assigned capability with
+    no live traffic yet, not a pure design proposal anymore. No suite built here either; gap stays named,
+    not closed, consistent with "evaluated does not mean built." Not added to §6.7/§6.8's candidate
+    tables — a web-search/genre-synthesis tool, not `coder`/`coder2` work.
 
 ---
 
@@ -886,3 +894,4 @@ live in-repo, in the same NAS path `history.jsonl` already uses, or elsewhere, b
 | 1.19.0 | 2026-12-08 | Direct operator instruction ("make sure the Matrix chat channel is still active") led to fixing `dispatch`'s live deployment on `homed13` — a dead config URL, a dispatcher streaming bug, and the discovery that the role's vLLM backend had never been started with tool-calling enabled at all (see `HermesAgentV6/Migration_Plan.md` 1.16.0 for the full fix). Benchmark-evaluation call: needed, unlike the coder-family calls above. Added gap 9 (§4): `dispatch`'s existing Tier 1 coverage (`fleet_dispatch_routing`) scores routing/classification accuracy only; tool-calling correctness for that role — deciding when to call a tool, picking the right one, producing well-formed arguments — has no ground truth anywhere in this document and could not have had any before today, since the capability itself didn't work until this fix enabled it. Not added to §6.7/§6.8's candidate tables — this isn't `coder`/`coder2` work. No suite built yet; gap named, not closed, consistent with "evaluated does not mean built." |
 | 1.20.0 | 2026-12-10 | Benchmark-evaluation call, revised after `FINANCE_TRACKER_DESIGN.md` S47d was actually built and live-verified (that doc's own 1.18.0): originally called "not needed" on the assumption that S47d's categorization fallback would be purely advisory, same as S38h's tag-scout. Live verification found otherwise — a high-confidence verdict auto-applies straight to `finance.db`'s `transactions.category` with no human in the loop, and a real near-miss was found doing so (a batched call misattributing one transaction's own rationale onto a different position, nearly auto-applying `'Transfer'` onto a real car-loan payment, `hermes-finance-sync.py` 1.2.1). Added gap 10 (§4), same shape as gap 9: `dispatch`'s existing Tier 1 coverage (`fleet_dispatch_routing`) scores 12-way chat-routing accuracy, not personal-finance transaction categorization, a different label space and domain with no ground truth here. Also corrected §4's own stale opening count ("Eight real gaps"), never updated when gap 9 landed — now states ten and names gaps 9-10's own distinct origin (surfaced by live-verifying unrelated builds, not a dedicated gap-finding pass). Not added to §6.7/§6.8's candidate tables — this isn't `coder`/`coder2` work. No suite built yet; gap named, not closed. |
 | 1.21.0 | 2026-12-13 | Benchmark-evaluation call per `RESTAURANT_PICKER_INTEGRATION_DESIGN.md`'s own §9: direct operator decision confirmed the design's optional §6 LLM-research fallback (for restaurants Overpass can't tag cleanly) is wanted, making it a genuinely new capability. Added gap 11 (§4) — unlike gaps 9-10, this gap has no live role or deployment to anchor to yet, since the capability itself isn't built. Corrected §4's own opening count from "Ten" to "Eleven." Not added to §6.7/§6.8's candidate tables — not `coder`/`coder2` work. No suite built yet; gap named, not closed, consistent with "evaluated does not mean built." |
+| 1.22.0 | 2026-12-13 | Same-day follow-up: gap 11's own fallback got built, as Build order Phase 6 (`tools/hermes-restaurants-research.py` 1.0.0). Revised gap 11's text to drop the now-stale "not yet built or even assigned a backend role" note — it runs on `dispatch` (the `RESEARCH_MODEL` default), the same "new synthesis capability, no ground truth" shape gap 9 was added for, though still not deployed live to any host. Benchmark-evaluation call: still not needed to build a suite now — "evaluated does not mean built," and this is a same-day text correction to an already-recorded gap, not a new capability decision. |

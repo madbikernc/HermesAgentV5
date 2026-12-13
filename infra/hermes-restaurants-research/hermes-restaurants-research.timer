@@ -1,0 +1,13 @@
+[Unit]
+Description=Periodic sweep of restaurant_research_requests for hermes-restaurants-research.py
+
+[Timer]
+# Every 4 hours, not daily like hermes-attention-reminder.timer -- a flagged restaurant should
+# not sit un-researched for most of a day, but these requests are rare (a person manually
+# flagging one restaurant from the Android app), so there's no reason to run it every few
+# minutes either. A free, revisable default, not a measured requirement.
+OnCalendar=*-*-* 00,04,08,12,16,20:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
