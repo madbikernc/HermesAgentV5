@@ -1,17 +1,18 @@
 # Firmament Fitness Tracker — Target Design
 
-**Version:** 2.3.0
+**Version:** 2.4.0
 
-**Status:** Planned, not executed. Direct operator request, 2026-12-12. §6a (offline-first and conflict
-arbitration) added 2026-12-13, reviewing `../RestaurantPickerApp/RESTAURANT_PICKER_INTEGRATION_DESIGN.md`'s
-tiebreak-arbitration and offline/online-handling concepts at direct operator request and proposing the
-equivalent here — reverses §6's original PWA-first recommendation (kept in place, marked superseded,
-rather than rewritten away). Same day, direct operator instruction ratified offline-first as a real
-requirement (not just proposed) and set two recency-first conflict rules with opposite tiebreak
-fallbacks: `goals` falls back to the fleet on a literal tie, `individuals`' profile fields fall back to
-the phone. Relocated from `HermesAgentV6` into this repo, 2026-12-13 (2.3.0), to match where the software
-it actually depends on (`hermes-fleetops-ui.py`, Tailscale config, the `hermes_finance_common.py`
-pattern) really lives — see Revision History.
+**Status:** Build order Phase 1 done (2026-12-13) — Phases 2-6 not started. Direct operator request,
+2026-12-12. §6a (offline-first and conflict arbitration) added 2026-12-13, reviewing
+`../RestaurantPickerApp/RESTAURANT_PICKER_INTEGRATION_DESIGN.md`'s tiebreak-arbitration and
+offline/online-handling concepts at direct operator request and proposing the equivalent here — reverses
+§6's original PWA-first recommendation (kept in place, marked superseded, rather than rewritten away).
+Same day, direct operator instruction ratified offline-first as a real requirement (not just proposed)
+and set two recency-first conflict rules with opposite tiebreak fallbacks: `goals` falls back to the
+fleet on a literal tie, `individuals`' profile fields fall back to the phone. Relocated from
+`HermesAgentV6` into this repo, 2026-12-13 (2.3.0), to match where the software it actually depends on
+(`hermes-fleetops-ui.py`, Tailscale config, the `hermes_finance_common.py` pattern) really lives — see
+Revision History.
 
 **Purpose:** a fleet-hosted fitness tracker and exercise planner for multiple individuals (household
 members, not just the operator) — a FleetopsUI page for management/overview, and an Android phone app
@@ -434,7 +435,7 @@ touched, the same call Restaurant Picker's own plan made for the identical mecha
 
 | Phase | Status | Date | Notes |
 |---|---|---|---|
-| 1. Schema + common module + seed MET table | not started | 2026-12-13 | Bicycling MET data needs re-extraction first (§2e); sync_version/updated_at columns per §6a |
+| 1. Schema + common module + seed MET table | done | 2026-12-13 | `tools/hermes_fitness_common.py` (1.0.0): schema (7 tables), `connect()`, `seed_exercise_types_from_compendium()` (62 rows, Bicycling excluded per §2e), `calories_for_activity()`. 14/14 checks, `infra/hermes-fitness/tests/test_hermes_fitness_common.py` (new). Bicycling re-extraction still owed before it can be seeded. |
 | 2. FleetopsUI `/fitness` page | not started | 2026-12-12 | |
 | 3. Exercise-research pipeline | not started | 2026-12-12 | |
 | 4. `hermes-fitness-api.py` + Tailscale exposure | not started | 2026-12-12 | |
@@ -458,3 +459,4 @@ follows this project's own `CLAUDE.md` versioning convention instead.
 | 2.1.0 | 2026-12-13 | Same-day direct operator instruction, resolving two of 2.0.0's open items. "Offline: yes" ratifies §6a's whole proposal from `[PROPOSED]` to `[DECIDED]` — the Room cache, connectivity-triggered sync, and the native-over-PWA reversal are all confirmed requirements now, not provisional; this also moots §7's separate "is a PWA acceptable" question (native was never optional once offline was confirmed) and points distribution at a sideloaded APK, matching `RestaurantPickerApp/Install/RestaurantPicker-0.2.0-debug.apk`'s own precedent, absent other instruction. `goals`' conflict rule was given directly, and it is *not* Restaurant Picker's category rule: recency decides first (whichever side's `updated_at` is later wins), fleet wins only a literal tie — the one table in this schema where two equally-legitimate writers (the individual on the phone, the operator on FleetopsUI) can both plausibly set the same value, so `bodyweight_kg`'s phone-always-wins rule doesn't fit it. `individuals`' profile-field conflict ownership remains the one unresolved `[UNKNOWN]` from 2.0.0 — not addressed by this instruction, left open rather than assumed resolved by proximity. Minor bump — decisions ratified/specified, nothing further reversed. |
 | 2.2.0 | 2026-12-13 | Same-day direct operator instruction resolving the one `[UNKNOWN]` 2.1.0 left open: `individuals`' profile-field (`display_name`/`unit_prefs`) conflict rule is recency-first, same two-step shape as `goals` — but its tiebreak fallback for an imprecise "latest wins" (equal timestamps, no resolvable write order) is the **phone**, the opposite of `goals`' fleet fallback. Reasoned why the two tables get opposite fallbacks despite the identical shape (§6a): a goal is closer to a fleet-tracked target even when self-set; a profile field is self-describing data about the person, so the person's own device breaks the tie. §6a's conflict-rule list restructured from "category, except goals" into three explicit shapes (fleet-wins-outright, phone-wins-outright, recency-first-with-fallback) now that two tables share the third shape. No `[UNKNOWN]`s remain in this document's conflict-ownership set. Minor bump — a decision specified, nothing reversed. |
 | 2.3.0 | 2026-12-13 | Direct operator instruction, same session as `RESTAURANT_PICKER_INTEGRATION_DESIGN.md`'s own 1.2.0: relocated this file from `HermesAgentV6` into `HermesAgentV5`, matching where the software it actually depends on (`hermes-fleetops-ui.py`'s `ROUTES`/Basic-Auth/CSP-CSRF machinery, the `tailscale serve` TLS-termination pattern, the `hermes_finance_common.py` module-split convention) really lives — `HermesAgentV6`'s own `IMPLEMENTATION_PLAN.md` §0 states that fleet started fresh with none of this. Converted this file's revision history from `HermesAgentV6`'s centralized `Revision_Histories.md` convention to `HermesAgentV5`'s own per-file embedded table (rows 1.0.0-2.2.0 above ported verbatim, this row is the first recorded directly here); added this `## Revision History` section and kept the existing §8 phase/status table immediately before it, per this project's own `CLAUDE.md` implementation-plans rule. Fixed this file's own two cross-references to `RESTAURANT_PICKER_INTEGRATION_DESIGN.md` (Status line, §6a), which had itself relocated the same session — from `../HermesAgentV5/RESTAURANT_PICKER_INTEGRATION_DESIGN.md` to `../RestaurantPickerApp/RESTAURANT_PICKER_INTEGRATION_DESIGN.md` — the opposite direction of this file's own move. `HermesAgentV6/Revision_Histories.md`'s own `## FITNESS_TRACKER_DESIGN.md` section left in place with a terminal row noting the move, per that project's append-only convention, rather than deleted. No content/decision reversed — minor bump. |
+| 2.4.0 | 2026-12-13 | Build order (§8) Phase 1 done: `tools/hermes_fitness_common.py` (1.0.0) — schema for all 7 §3 tables, `connect()` (same writer/reader-URI shape `hermes_restaurants_common.py`/`hermes_finance_common.py` already use), `seed_exercise_types_from_compendium()` (62 rows, verbatim from §2's table, Bicycling excluded per §2e's own `[RISK]`; a handful of §2 rows give a range rather than one value for a single effort level — seeded at the range's midpoint rather than narrowed to one end; the one row naming three distinct effort tiers under one activity name became three separate rows, one per tier, rather than inventing the JSON effort-tier column §3 only floated as an option), and `calories_for_activity()` (§2's own formula, this module's one calculation path per §2's `[DECIDED]` call). New `infra/hermes-fitness/tests/test_hermes_fitness_common.py`, 14/14 checks, verified by actually running the suite, not just reading the code — caught one hand-worked expected value in the test itself that was arithmetically wrong (120.05 kcal, not 114.1, for MET 9.8/70kg/10min), fixed before trusting the suite's green result. Not yet deployed to any live checkout, no commit/push — same standing reason S49's own phases gave before each was committed. Minor bump — build progress, no content/decision reversed. |
