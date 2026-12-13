@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 4.9.0
+# Version: 4.9.1
+#
+# 4.9.1 (2026-12-13) — found live during deploy, same shape 4.4.1 already named once for
+# /budget/rescan: the startup log line listing this service's armed write routes still named
+# only the original eight, never updated for the six new /fitness/* routes added in the same
+# change. Cosmetic only -- fixed by naming all fourteen. check_write_surface() extended with a
+# dedicated check so this specific regression (adding a route to the whitelist tuple without
+# adding it to the startup banner) can't recur silently a third time.
 #
 # 4.9.0 (2026-12-13) — S50 Build order Phase 2: a new "/fitness" page/tab set (Summary/Exercises/
 # Schedule), the first use of hermes_fitness_common.py here. An always-visible individual
@@ -4504,7 +4511,11 @@ def main():
         f"[armed -- finance.db], /budget/review_bulk [armed -- finance.db], /budget/rescan "
         f"[armed -- finance.db], /restaurants/pick [armed -- restaurants.db], "
         f"/restaurants/manage_bulk [armed -- restaurants.db], /restaurants/discovery_bulk "
-        f"[armed -- restaurants.db], /restaurants/research_bulk [armed -- restaurants.db])")
+        f"[armed -- restaurants.db], /restaurants/research_bulk [armed -- restaurants.db], "
+        f"/fitness/individual_add [armed -- fitness.db], /fitness/exercises_bulk "
+        f"[armed -- fitness.db], /fitness/research_submit [armed -- fitness.db], "
+        f"/fitness/research_bulk [armed -- fitness.db], /fitness/schedule_add "
+        f"[armed -- fitness.db], /fitness/schedule_delete [armed -- fitness.db])")
     ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
 
 

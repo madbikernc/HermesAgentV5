@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 3.9.0
+# Version: 3.9.1
+#
+# 3.9.1 (2026-12-13) — found live during the same deploy that prompted hermes-fleetops-ui.py's own
+# 4.9.1: the six new fitness routes landed in the whitelist tuple but not the startup log banner,
+# the exact regression 4.4.1 had already found and fixed once for /budget/rescan. Added a check_
+# write_surface() assertion that the startup banner names every route in expected_routes, so a
+# future added route missing from the banner fails the suite instead of only being caught live.
 #
 # 3.9.0 (2026-12-13) — coverage for hermes-fleetops-ui.py 4.9.0's new /fitness page (S50 Phase 2):
 # check_fitness() covers Summary (real logged-session minutes/calories, goal progress against a
@@ -695,6 +701,14 @@ def check_write_surface(ui):
           "/fitness/schedule_delete (S50 Phase 2 added the last six)",
           all(f'"{r}"' in routes_text for r in expected_routes)
           and routes_text.count('"') == 2 * len(expected_routes), routes_text)
+    banner_start = src.index('log(f"listening on')
+    banner_text = src[banner_start:src.index("ThreadingHTTPServer", banner_start)]
+    check("the startup log banner names every one of the fourteen write routes as armed -- "
+          "4.4.1 already found this exact regression once (a route added to the whitelist "
+          "tuple without being added to this banner) and 4.9.1 found it again for the six new "
+          "fitness routes, so it's asserted here now rather than left to be found live a third "
+          "time",
+          all(r in banner_text for r in expected_routes), banner_text)
     check("this file runs no subprocess at all",
           "import subprocess" not in src and "os.system(" not in src)
     check("the POST body cap is a named constant, not a bare magic number",
