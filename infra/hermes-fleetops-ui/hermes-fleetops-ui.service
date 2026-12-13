@@ -74,6 +74,11 @@ ReadWritePaths=/home/pmoney/.hermes/state
 # vectors.db, the RAG store) stays read-only; this grant is scoped to the one subdirectory that
 # needs it, the same "as narrow as systemd allows" rule the state-dir grant above follows.
 ReadWritePaths=/mnt/hermes-data/finance
+# A third, same-reasoning exception: /mnt/hermes-data/restaurants, for the Pick/Manage/Discovery
+# tabs' four write routes (S49 Build order Phase 3). Missed when that phase was first built --
+# found live while deploying it, the exact "attempt to write a readonly database" failure mode
+# the finance.db grant above already documents, not a new discovery.
+ReadWritePaths=/mnt/hermes-data/restaurants
 StandardOutput=journal
 StandardError=journal
 
