@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-13) -- coverage for hermes_fitness_common.py 1.1.0 (S50 Build order Phase 2):
+# list_individuals/add_individual; list_exercise_types/update_exercise_type (including the
+# invalid-input_mode defensive-floor branch); create_research_request/pending_research_requests/
+# approve_research_request (both the refusal paths -- a non-positive met_value, and a request
+# already decided -- and the real exercise_types row it creates on success)/
+# reject_research_request (including its own already-decided refusal); list_schedules/
+# add_schedule/delete_schedule; activity_summary (today/week/month buckets against a real
+# started_at spread)/recent_activity/active_goal_progress (both the no-goal-set and a-goal-exists
+# cases, against a hand-worked daily-calories target).
 #
 # 1.0.0 (2026-12-13) -- coverage for hermes_fitness_common.py 1.0.0 (S50 Build order Phase 1):
 # schema/connect() against a real temp SQLite file (including the readonly-against-missing-file
@@ -126,6 +136,109 @@ def main():
         (individual_id,)).fetchone()[0]
     check("a logged activity's stored calories match calories_for_activity()'s own output",
           abs(logged - computed) < 1e-9 and abs(logged - 210.0) < 1e-9, logged)
+
+    print("\n[individuals: list_individuals/add_individual]")
+    second_id = mod2.add_individual(con, "Second Person", 65.0, "metric")
+    individuals = mod2.list_individuals(con)
+    check("two individuals exist, ordered by display_name",
+          [i["display_name"] for i in individuals] == ["Second Person", "Test Individual"],
+          individuals)
+    check("the newly added individual's bodyweight/unit_prefs round-trip exactly",
+          next(i for i in individuals if i["id"] == second_id)["bodyweight_kg"] == 65.0,
+          individuals)
+
+    print("\n[exercise_types: list_exercise_types/update_exercise_type]")
+    all_types = mod2.list_exercise_types(con)
+    check("list_exercise_types returns every seeded row",
+          len(all_types) == len(mod2.COMPENDIUM_SEED), len(all_types))
+    update_ok = mod2.update_exercise_type(con, exercise_id, "Squats (edited)",
+                                           "Resistance/weights", 5.5, "duration_only", 45)
+    updated = con.execute("SELECT name, met_value, default_duration_minutes FROM exercise_types "
+                           "WHERE id = ?", (exercise_id,)).fetchone()
+    check("a valid update lands exactly as given and returns True",
+          update_ok is True and updated == ("Squats (edited)", 5.5, 45), updated)
+    check("updating a nonexistent id returns False, writing nothing",
+          mod2.update_exercise_type(con, "no-such-id", "x", "y", 1.0, "duration_only", 10)
+          is False)
+    mod2.update_exercise_type(con, exercise_id, "Squats (edited)", "Resistance/weights", 5.5,
+                               "not-a-real-mode", 45)
+    mode_after = con.execute("SELECT input_mode FROM exercise_types WHERE id = ?",
+                              (exercise_id,)).fetchone()[0]
+    check("an invalid input_mode leaves the stored value unchanged rather than writing garbage",
+          mode_after == "duration_only", mode_after)
+
+    print("\n[exercise research requests: create/pending/approve/reject]")
+    req_id = mod2.create_research_request(con, "Trampoline jumping", individual_id)
+    pending = mod2.pending_research_requests(con)
+    check("a freshly created request shows up in the pending queue",
+          any(r["id"] == req_id for r in pending), pending)
+    check("approve_research_request refuses a blank/non-positive met_value, writing nothing",
+          mod2.approve_research_request(con, req_id, 0, "a citation", "tester") is False,
+          "expected False")
+    check("...and the request is still pending, not silently consumed by the refused attempt",
+          con.execute("SELECT status FROM exercise_research_requests WHERE id = ?",
+                       (req_id,)).fetchone()[0] == "pending")
+    types_before = con.execute("SELECT COUNT(*) FROM exercise_types").fetchone()[0]
+    approved = mod2.approve_research_request(con, req_id, 8.0, "a real citation", "tester")
+    types_after = con.execute("SELECT COUNT(*) FROM exercise_types").fetchone()[0]
+    check("a real met_value approves and creates exactly one new exercise_types row",
+          approved is True and types_after == types_before + 1, (approved, types_before, types_after))
+    new_row = con.execute(
+        "SELECT name, met_value, source, source_citation FROM exercise_types "
+        "WHERE name = 'Trampoline jumping'").fetchone()
+    check("the new row carries the approved name/met_value/source/citation",
+          new_row == ("Trampoline jumping", 8.0, "ai_researched", "a real citation"), new_row)
+    check("a second approve attempt on the same, now-'approved' request is refused",
+          mod2.approve_research_request(con, req_id, 9.0, "x", "tester") is False, "expected False")
+    req2_id = mod2.create_research_request(con, "Something else", individual_id)
+    check("reject_research_request succeeds against a still-pending request",
+          mod2.reject_research_request(con, req2_id, "tester") is True)
+    check("...and a second rejection of the same, now-'rejected' request is refused",
+          mod2.reject_research_request(con, req2_id, "tester") is False)
+
+    print("\n[schedules: list_schedules/add_schedule/delete_schedule]")
+    sched_id = mod2.add_schedule(con, individual_id, exercise_id, "Mon,Wed,Fri", 30)
+    schedules = mod2.list_schedules(con, individual_id)
+    check("the new schedule shows up, joined with its exercise type's name",
+          len(schedules) == 1 and schedules[0]["id"] == sched_id
+          and schedules[0]["exercise_name"] == "Squats (edited)", schedules)
+    check("a v1 operator-authored schedule defaults to status='recommended', source='operator'",
+          schedules[0]["status"] == "recommended" and schedules[0]["source"] == "operator",
+          schedules)
+    mod2.delete_schedule(con, sched_id)
+    check("delete_schedule removes it", mod2.list_schedules(con, individual_id) == [])
+
+    print("\n[activity_summary/recent_activity/active_goal_progress]")
+    import datetime as _dt
+    fixed_now = _dt.datetime(2026, 12, 13, 18, 0, 0, tzinfo=_dt.timezone.utc)
+    # The one activity_log row inserted above (210.0 kcal, 30 minutes, "now" at insert time) is
+    # the only row so far; its started_at is real wall-clock "now", which is <= fixed_now's own
+    # day/week/month windows as long as this test doesn't run across midnight UTC -- acceptable
+    # for a unit test, same assumption every other same-process timestamp check here already makes.
+    summary = mod2.activity_summary(con, individual_id, now=fixed_now)
+    check("today's totals include the one logged activity (210.0 kcal, 30 minutes)",
+          summary["today"]["count"] == 1 and summary["today"]["minutes"] == 30
+          and abs(summary["today"]["calories"] - 210.0) < 1e-9, summary)
+    check("the week/month buckets are supersets of today's, so they see it too",
+          summary["week"]["count"] == 1 and summary["month"]["count"] == 1, summary)
+    recent = mod2.recent_activity(con, individual_id, limit=5)
+    check("recent_activity returns the one row, joined with its exercise type's name",
+          len(recent) == 1 and recent[0]["exercise_name"] == "Squats (edited)", recent)
+
+    no_goal = mod2.active_goal_progress(con, individual_id, summary=summary)
+    check("with no goals rows at all, active_goal_progress reports nothing rather than "
+          "fabricating a default",
+          no_goal == [], no_goal)
+    con.execute(
+        "INSERT INTO goals (id, individual_id, period, metric, target_value, created_at, "
+        "updated_at) VALUES (?, ?, 'daily', 'calories', 500, ?, ?)",
+        (uuid.uuid4().hex, individual_id, now, now))
+    con.commit()
+    with_goal = mod2.active_goal_progress(con, individual_id, summary=summary)
+    check("a real daily calorie goal pairs with today's own calorie total, hand-worked: "
+          "210.0 actual against a 500 target",
+          with_goal == [{"period": "daily", "metric": "calories", "target": 500,
+                          "actual": summary["today"]["calories"]}], with_goal)
 
     con.close()
 

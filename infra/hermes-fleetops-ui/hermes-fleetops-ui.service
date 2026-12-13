@@ -79,6 +79,11 @@ ReadWritePaths=/mnt/hermes-data/finance
 # found live while deploying it, the exact "attempt to write a readonly database" failure mode
 # the finance.db grant above already documents, not a new discovery.
 ReadWritePaths=/mnt/hermes-data/restaurants
+# A fourth, same-reasoning exception: /mnt/hermes-data/fitness, for the Summary/Exercises/
+# Schedule tabs' six write routes (S50 Build order Phase 2) -- the same "attempt to write a
+# readonly database" failure mode the finance.db/restaurants.db grants above already document,
+# added proactively this time rather than found live again.
+ReadWritePaths=/mnt/hermes-data/fitness
 StandardOutput=journal
 StandardError=journal
 

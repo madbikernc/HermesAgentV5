@@ -1,5 +1,22 @@
 #!/usr/bin/env python3
-# Version: 4.8.0
+# Version: 4.9.0
+#
+# 4.9.0 (2026-12-13) — S50 Build order Phase 2: a new "/fitness" page/tab set (Summary/Exercises/
+# Schedule), the first use of hermes_fitness_common.py here. An always-visible individual
+# selector (a GET <select>+"Switch" button, since CSP blocks onchange) plus an "Add individual"
+# POST form sit above the tabs -- nothing else creates an individual in v1. Summary reads
+# activity_summary()/active_goal_progress()/recent_activity() (goal-setting itself is out of
+# scope here -- Sec.1's own ask names the Android app, not FleetopsUI, as where a goal gets
+# registered). Exercises combines three things on one tab, same "two independent bulk forms"
+# shape Restaurants' Discovery tab already established: a manage_bulk indexed-row diff-against-
+# orig table for existing exercise_types, a single-row "register new exercise type" form that
+# creates a pending research request (not an exercise_types row directly), and a research_bulk
+# approve/reject queue where approving requires typing a MET value inline, since the automated
+# research tool (build order Phase 3) doesn't exist yet. Schedule lists/adds/deletes
+# per-individual schedule rows. Six new write routes (now fourteen total): /fitness/
+# individual_add, /fitness/exercises_bulk, /fitness/research_submit, /fitness/research_bulk,
+# /fitness/schedule_add, /fitness/schedule_delete -- same CSRF/body-cap/redirect discipline as
+# every existing route, added to do_POST's whitelist, docstring, and the startup/footer text.
 #
 # 4.8.0 (2026-12-13) — S49 Build order Phase 3: a new "/restaurants" page/tab set (Pick/Manage/
 # Discovery), the first use of hermes_restaurants_common.py here. Pick renders a person-selector
@@ -805,6 +822,7 @@ import hermes_market_common as market_common  # noqa: E402
 import hermes_benchmark_common as bc  # noqa: E402
 import hermes_finance_common as finance_common  # noqa: E402
 import hermes_restaurants_common as restaurants_common  # noqa: E402
+import hermes_fitness_common as fitness_common  # noqa: E402
 
 NAS_HISTORY = Path("/mnt/nas2-hermes-backup/Private/Hermes/Benchmarks/history.jsonl")
 LOCAL_HISTORY = Path.home() / ".hermes" / "state" / "benchmark-history.jsonl"
@@ -863,6 +881,9 @@ MAX_RESTAURANT_ROWS = 300
 MAX_PICK_HISTORY_ROWS = 50
 MAX_DISCOVERY_ROWS = 100
 MAX_RESEARCH_ROWS = 100
+MAX_EXERCISE_ROWS = 300
+MAX_FITNESS_RESEARCH_ROWS = 100
+MAX_FITNESS_LOG_ROWS = 20
 
 # A multi-row POST's body: one selected-row field per row plus the CSRF token and the action.
 # Raised again 4.2.0 (256 KiB -> 1 MiB): /budget/classify_bulk's own worst case is MAX_BUDGET_ROWS
@@ -970,7 +991,7 @@ NAV = [("/", "Home"), ("/models", "Models &amp; usage"),
        ("/benchmarks", "Benchmark results"), ("/highlights", "Topic highlights"),
        ("/recommendations", "Recommendations"),
        ("/market", "Market Watch"), ("/status", "System status and health"),
-       ("/budget", "Budget"), ("/restaurants", "Restaurants")]
+       ("/budget", "Budget"), ("/restaurants", "Restaurants"), ("/fitness", "Fitness")]
 
 
 def log(msg):
@@ -3531,6 +3552,289 @@ def page_restaurants(query=None):
     return shell("Restaurants", body)
 
 
+def _individual_options(individuals, selected_id):
+    opts = [f'<option value="{esc(ind["id"])}"{" selected" if ind["id"] == selected_id else ""}>'
+            f'{esc(ind["display_name"])}</option>' for ind in individuals]
+    return "".join(opts)
+
+
+def _exercise_type_options(exercise_types, selected_id=None):
+    opts = ['<option value="">(select)</option>']
+    opts += [f'<option value="{esc(et["id"])}"{" selected" if et["id"] == selected_id else ""}>'
+             f'{esc(et["category"])} -- {esc(et["name"])}</option>' for et in exercise_types]
+    return "".join(opts)
+
+
+def render_fitness_summary(individual_id):
+    conn = fitness_common.connect(readonly=True)
+    try:
+        summary = fitness_common.activity_summary(conn, individual_id)
+        goals = fitness_common.active_goal_progress(conn, individual_id, summary=summary)
+        recent = fitness_common.recent_activity(conn, individual_id, limit=MAX_FITNESS_LOG_ROWS)
+    finally:
+        conn.close()
+
+    totals_rows = [
+        ["today", summary["today"]["count"], f'{summary["today"]["minutes"]:.0f}',
+         f'{summary["today"]["calories"]:.0f}'],
+        ["this week", summary["week"]["count"], f'{summary["week"]["minutes"]:.0f}',
+         f'{summary["week"]["calories"]:.0f}'],
+        ["this month", summary["month"]["count"], f'{summary["month"]["minutes"]:.0f}',
+         f'{summary["month"]["calories"]:.0f}'],
+    ]
+    totals_html = table(["period", "sessions", "minutes", "calories"], totals_rows,
+                        numeric={1, 2, 3})
+
+    if not goals:
+        goals_html = ('<p class="empty">No goal set for this person yet -- goals are created '
+                      'via the Android app, not here.</p>')
+    else:
+        goal_rows = [[g["period"], g["metric"], f'{g["actual"]:.0f}', f'{g["target"]:.0f}']
+                     for g in goals]
+        goals_html = table(["period", "metric", "actual", "target"], goal_rows, numeric={2, 3})
+
+    if not recent:
+        recent_html = '<p class="empty">No activity logged yet.</p>'
+    else:
+        recent_rows = [[when(r["started_at"]), esc(r["exercise_name"]),
+                        f'{r["duration_minutes"]:.0f}', f'{r["computed_calories"]:.0f}',
+                        esc(r["logged_via"])] for r in recent]
+        recent_html = table(["when", "exercise", "minutes", "calories", "via"], recent_rows,
+                            numeric={2, 3})
+
+    return ('<h3 class="mkt-sec">Totals</h3>' + totals_html
+            + '<h3 class="mkt-sec">Goal progress</h3>' + goals_html
+            + '<h3 class="mkt-sec">Recent activity</h3>' + recent_html)
+
+
+def render_fitness_exercises(query):
+    saved_n = None
+    try:
+        saved_n = int((query.get("saved") or [""])[0])
+    except ValueError:
+        pass
+    banner = ""
+    if saved_n is not None:
+        banner = (f'<p class="note">Saved {saved_n} row(s).</p>' if saved_n
+                  else '<p class="note">No changes to save.</p>')
+
+    conn = fitness_common.connect(readonly=True)
+    try:
+        exercise_types = fitness_common.list_exercise_types(conn)[:MAX_EXERCISE_ROWS]
+        individuals = fitness_common.list_individuals(conn)
+        research = fitness_common.pending_research_requests(conn)[:MAX_FITNESS_RESEARCH_ROWS]
+    finally:
+        conn.close()
+
+    rows = []
+    for i, et in enumerate(exercise_types):
+        hidden = (f'<input type="hidden" name="exercise_type_id_{i}" value="{esc(et["id"])}">'
+                  f'<input type="hidden" name="orig_name_{i}" value="{esc(et["name"])}">'
+                  f'<input type="hidden" name="orig_category_{i}" value="{esc(et["category"])}">'
+                  f'<input type="hidden" name="orig_met_{i}" value="{et["met_value"]}">'
+                  f'<input type="hidden" name="orig_input_mode_{i}" value='
+                  f'"{esc(et["input_mode"])}">'
+                  f'<input type="hidden" name="orig_duration_{i}" value='
+                  f'"{et["default_duration_minutes"]}">')
+        name_cell = (hidden
+                     + f'<input type="text" name="name_{i}" value="{esc(et["name"])}" size="26">')
+        category_cell = (f'<input type="text" name="category_{i}" '
+                         f'value="{esc(et["category"])}" size="16">')
+        met_cell = (f'<input type="number" step="0.1" name="met_{i}" value="{et["met_value"]}" '
+                   f'size="5">')
+        mode_opts = "".join(
+            f'<option value="{m}"{" selected" if m == et["input_mode"] else ""}>{m}</option>'
+            for m in fitness_common.INPUT_MODES)
+        mode_cell = f'<select name="input_mode_{i}">{mode_opts}</select>'
+        duration_cell = (f'<input type="number" name="duration_{i}" '
+                         f'value="{et["default_duration_minutes"]}" size="4">')
+        rows.append([name_cell, category_cell, met_cell, mode_cell, duration_cell,
+                     esc(et["status"]), esc(et["source"])])
+    if exercise_types:
+        table_html = table(["name", "category", "MET", "input mode", "default min", "status",
+                            "source"], rows, numeric={2, 4})
+        manage_form = (
+            '<form method="post" action="/fitness/exercises_bulk">'
+            f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+            f'<input type="hidden" name="row_count" value="{len(exercise_types)}">'
+            f'{table_html}<p class="note"><button type="submit">Save changes</button></p></form>'
+        )
+    else:
+        manage_form = '<p class="empty">No exercise types yet.</p>'
+
+    requester_opts = ('<option value="">(unspecified)</option>'
+                       + _individual_options(individuals, ""))
+    register_form = (
+        '<form method="post" action="/fitness/research_submit">'
+        f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+        '<input type="text" name="requested_name" placeholder="exercise name" required> '
+        f'<select name="requested_by">{requester_opts}</select> '
+        '<button type="submit">Request</button></form>'
+    )
+
+    research_rows = []
+    for i, r in enumerate(research):
+        select_cell = f'<input type="checkbox" name="select_{i}" value="1">'
+        hidden = f'<input type="hidden" name="request_id_{i}" value="{esc(r["id"])}">'
+        requester = next((ind["display_name"] for ind in individuals
+                          if ind["id"] == r["requested_by_individual_id"]), "")
+        met_cell = f'<input type="number" step="0.1" name="met_value_{i}" size="5">'
+        citation_cell = (f'<input type="text" name="source_citation_{i}" size="30" '
+                         f'placeholder="source">')
+        research_rows.append([select_cell + hidden, esc(r["requested_name"]), esc(requester),
+                              met_cell, citation_cell, esc(r["created_at"])])
+    research_bulk_bar = (
+        '<p class="note">'
+        '<button type="button" data-select="all">select all</button> '
+        '<button type="button" data-select="none">select none</button> '
+        '<span data-count>0</span> selected &nbsp; '
+        '<button type="submit" name="action" value="approve_selected" data-needs-selection '
+        'disabled>Approve selected</button> '
+        '<button type="submit" name="action" value="reject_selected" data-needs-selection '
+        'disabled data-confirm="Reject {n} selected request(s)?">Reject selected</button></p>'
+    )
+    if research:
+        research_table = table(["", "requested", "requested by", "MET value",
+                                "source citation", "requested at"], research_rows)
+        research_form = (
+            '<form method="post" action="/fitness/research_bulk">'
+            f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+            f'<input type="hidden" name="row_count" value="{len(research)}">'
+            f'{research_bulk_bar}{research_table}{research_bulk_bar}</form>'
+        )
+    else:
+        research_form = '<p class="empty">Nothing pending.</p>'
+
+    return (banner
+            + '<h3 class="mkt-sec">Exercise types</h3>' + manage_form
+            + '<h3 class="mkt-sec">Register new exercise type</h3>'
+            '<p class="note">Creates a pending research request below -- approving it requires '
+            'typing a MET value directly, since the automated research tool (build order Phase '
+            "3) doesn't exist yet.</p>" + register_form
+            + '<h3 class="mkt-sec">Pending research requests</h3>' + research_form)
+
+
+def render_fitness_schedule(individual_id, query):
+    saved_n = None
+    try:
+        saved_n = int((query.get("saved") or [""])[0])
+    except ValueError:
+        pass
+    banner = ""
+    if saved_n is not None:
+        banner = (f'<p class="note">Saved.</p>' if saved_n else '<p class="note">No change.</p>')
+
+    conn = fitness_common.connect(readonly=True)
+    try:
+        schedules = fitness_common.list_schedules(conn, individual_id)
+        exercise_types = fitness_common.list_exercise_types(conn)
+    finally:
+        conn.close()
+
+    rows = []
+    for s in schedules:
+        delete_form = (
+            '<form method="post" action="/fitness/schedule_delete" style="display:inline">'
+            f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+            f'<input type="hidden" name="schedule_id" value="{esc(s["id"])}">'
+            f'<input type="hidden" name="individual_id" value="{esc(individual_id)}">'
+            '<button type="submit">Delete</button></form>'
+        )
+        rows.append([esc(s["exercise_name"]), esc(s["recurrence"]),
+                    str(s["target_duration_minutes"] or ""), esc(s["status"]), esc(s["source"]),
+                    delete_form])
+    if schedules:
+        schedule_table = table(["exercise", "recurrence", "target min", "status", "source", ""],
+                               rows, numeric={2})
+    else:
+        schedule_table = '<p class="empty">No schedule entries for this person yet.</p>'
+
+    add_form = (
+        '<form method="post" action="/fitness/schedule_add">'
+        f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+        f'<input type="hidden" name="individual_id" value="{esc(individual_id)}">'
+        f'<select name="exercise_type_id">{_exercise_type_options(exercise_types)}</select> '
+        '<input type="text" name="recurrence" placeholder="e.g. 3x/week" size="14"> '
+        '<input type="number" name="target_duration_minutes" placeholder="minutes" size="6"> '
+        '<button type="submit">Add</button></form>'
+    )
+    return (banner + '<h3 class="mkt-sec">Planned / recommended schedule</h3>' + schedule_table
+            + '<h3 class="mkt-sec">Add schedule entry</h3>' + add_form)
+
+
+def page_fitness(query=None):
+    query = query or {}
+    mode = (query.get("mode") or [""])[0]
+    if mode not in ("exercises", "schedule"):
+        mode = "summary"
+    if not fitness_common.FITNESS_DB.exists():
+        # Same first-run gap render_restaurants_pick()'s own page guard exists for -- a GET must
+        # never auto-create the store, so a truly fresh install gets one honest message instead
+        # of three redundant section() error boxes.
+        return shell("Fitness", '<p class="empty">No fitness database exists at this path yet '
+                     '-- nothing has written to it. connect(readonly=False) creates it '
+                     'automatically on first use.</p>')
+
+    conn = fitness_common.connect(readonly=True)
+    try:
+        individuals = fitness_common.list_individuals(conn)
+    finally:
+        conn.close()
+
+    individual_id = (query.get("individual") or [""])[0]
+    if individual_id not in {i["id"] for i in individuals}:
+        individual_id = individuals[0]["id"] if individuals else ""
+
+    added_name = (query.get("added") or [""])[0]
+    banner = f'<p class="note">Added {esc(added_name)}.</p>' if added_name else ""
+
+    if individuals:
+        switch_form = (
+            f'<form method="get" style="display:inline">'
+            f'<input type="hidden" name="mode" value="{esc(mode)}">'
+            f'<select name="individual">{_individual_options(individuals, individual_id)}'
+            f'</select> <button type="submit">Switch</button></form>'
+        )
+    else:
+        switch_form = '<span class="note">No one registered yet.</span>'
+    add_individual_form = (
+        '<form method="post" action="/fitness/individual_add" style="display:inline">'
+        f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+        f'<input type="hidden" name="mode" value="{esc(mode)}">'
+        '<input type="text" name="display_name" placeholder="name" required size="14"> '
+        '<input type="number" step="0.1" name="bodyweight_kg" placeholder="kg" size="6"> '
+        '<button type="submit">Add individual</button></form>'
+    )
+    selector = f'<p class="note">{switch_form} &nbsp; {add_individual_form}</p>'
+
+    if not individuals:
+        return shell("Fitness", banner + selector
+                     + '<p class="empty">Add an individual above to get started.</p>')
+
+    tabs = (
+        '<p class="mode-tabs">'
+        + ('<span class="active">Summary</span>' if mode == "summary"
+           else f'<a href="/fitness?mode=summary&individual={esc(individual_id)}">Summary</a>')
+        + ('<span class="active">Exercises</span>' if mode == "exercises"
+           else f'<a href="/fitness?mode=exercises&individual={esc(individual_id)}">Exercises'
+                '</a>')
+        + ('<span class="active">Schedule</span>' if mode == "schedule"
+           else f'<a href="/fitness?mode=schedule&individual={esc(individual_id)}">Schedule</a>')
+        + '</p>'
+    )
+    if mode == "exercises":
+        body = (banner + selector + tabs
+                + section("Fitness -- Exercises", "", lambda: render_fitness_exercises(query)))
+    elif mode == "schedule":
+        body = (banner + selector + tabs
+                + section("Fitness -- Schedule", "",
+                          lambda: render_fitness_schedule(individual_id, query)))
+    else:
+        body = (banner + selector + tabs
+                + section("Fitness -- Summary", "", lambda: render_fitness_summary(individual_id)))
+    return shell("Fitness", body)
+
+
 # ── server ────────────────────────────────────────────────────────────────────────────────────
 
 ROUTES = {
@@ -3545,6 +3849,7 @@ ROUTES = {
     "/status": page_system_status,
     "/budget": page_budget,
     "/restaurants": page_restaurants,
+    "/fitness": page_fitness,
 }
 
 
@@ -3613,7 +3918,8 @@ class Handler(BaseHTTPRequestHandler):
                                            f'{esc(type(exc).__name__)}: {esc(exc)}</div>'))
 
     def do_POST(self):
-        """This service's eight write routes (four budget/market, four S49 restaurants).
+        """This service's fourteen write routes (four budget/market, four S49 restaurants, six
+        S50 fitness).
 
         A GET never changes state — every write arrives here as a form POST, so a link, a
         prefetch or a crawler cannot add a monitored ticker or bulk-save budget rows.
@@ -3632,14 +3938,25 @@ class Handler(BaseHTTPRequestHandler):
         /restaurants/manage_bulk follows classify_bulk's own indexed-row diff-against-orig shape.
         /restaurants/discovery_bulk and /restaurants/research_bulk follow review_bulk's indexed
         select_N/action shape for their own add_selected/dismiss_selected and
-        approve_selected/reject_selected pairs."""
+        approve_selected/reject_selected pairs. /fitness/individual_add and /fitness/
+        research_submit (S50 Phase 2) are single-row creates, same shape as /restaurants/pick.
+        /fitness/exercises_bulk follows manage_bulk's own diff-against-orig shape.
+        /fitness/research_bulk follows research_bulk's select_N/action shape, except
+        approve_selected also reads a per-row met_value_N/source_citation_N the operator types
+        inline -- the automated research tool (build order Phase 3) doesn't exist yet.
+        /fitness/schedule_add and /fitness/schedule_delete are single-row creates/deletes, not
+        bulk forms -- a schedule page lists few enough rows per person that one at a time is
+        fine."""
         parsed = urllib.parse.urlparse(self.path)
         if not self._authed():
             return
         path = parsed.path.rstrip("/")
         if path not in ("/market/monitor/add", "/budget/classify_bulk", "/budget/review_bulk",
                          "/budget/rescan", "/restaurants/pick", "/restaurants/manage_bulk",
-                         "/restaurants/discovery_bulk", "/restaurants/research_bulk"):
+                         "/restaurants/discovery_bulk", "/restaurants/research_bulk",
+                         "/fitness/individual_add", "/fitness/exercises_bulk",
+                         "/fitness/research_submit", "/fitness/research_bulk",
+                         "/fitness/schedule_add", "/fitness/schedule_delete"):
             self._send(404, shell("Not found", '<p class="empty">No such route.</p>'))
             return
         try:
@@ -3661,7 +3978,8 @@ class Handler(BaseHTTPRequestHandler):
             # maliciously) large.
             self.close_connection = True
             self._redirect("/market?monitor=badaction" if path == "/market/monitor/add"
-                           else "/restaurants" if path.startswith("/restaurants/") else "/budget")
+                           else "/restaurants" if path.startswith("/restaurants/")
+                           else "/fitness" if path.startswith("/fitness/") else "/budget")
             return
         form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
         if not csrf_ok(self.headers, (form.get("csrf") or [""])[0]):
@@ -3669,6 +3987,7 @@ class Handler(BaseHTTPRequestHandler):
                 f"(Sec-Fetch-Site={self.headers.get('Sec-Fetch-Site')!r})")
             self._redirect("/market?monitor=csrf" if path == "/market/monitor/add"
                            else "/restaurants?csrf=1" if path.startswith("/restaurants/")
+                           else "/fitness?csrf=1" if path.startswith("/fitness/")
                            else "/budget?csrf=1")
             return
 
@@ -4001,6 +4320,165 @@ class Handler(BaseHTTPRequestHandler):
             log(f"/restaurants/research_bulk: action={action!r} {changed} of {row_count} row(s) "
                 f"by {who or 'unidentified'}")
             self._redirect(f"/restaurants?mode=discovery&saved={changed}")
+            return
+
+        if path == "/fitness/individual_add":
+            display_name = (form.get("display_name") or [""])[0].strip()
+            bodyweight_raw = (form.get("bodyweight_kg") or [""])[0].strip()
+            mode = (form.get("mode") or [""])[0]
+            who = tailnet_identity(self.headers)
+            added_name = ""
+            if display_name:
+                try:
+                    bodyweight_kg = float(bodyweight_raw) if bodyweight_raw else None
+                except ValueError:
+                    bodyweight_kg = None
+                conn = fitness_common.connect(readonly=False)
+                try:
+                    fitness_common.add_individual(conn, display_name, bodyweight_kg, "metric")
+                    added_name = display_name
+                finally:
+                    conn.close()
+            log(f"/fitness/individual_add: display_name={display_name!r} by "
+                f"{who or 'unidentified'}")
+            qs = urllib.parse.urlencode({"mode": mode or "summary", "added": added_name})
+            self._redirect(f"/fitness?{qs}")
+            return
+
+        if path == "/fitness/exercises_bulk":
+            try:
+                row_count = int((form.get("row_count") or ["0"])[0])
+            except ValueError:
+                row_count = 0
+            who = tailnet_identity(self.headers)
+            changed = 0
+            conn = fitness_common.connect(readonly=False)
+            try:
+                for i in range(row_count):
+                    exercise_type_id = (form.get(f"exercise_type_id_{i}") or [""])[0].strip()
+                    if not exercise_type_id:
+                        continue  # a malformed/truncated row is skipped, not fatal to the rest
+                    name = (form.get(f"name_{i}") or [""])[0]
+                    orig_name = (form.get(f"orig_name_{i}") or [""])[0]
+                    category = (form.get(f"category_{i}") or [""])[0]
+                    orig_category = (form.get(f"orig_category_{i}") or [""])[0]
+                    met_raw = (form.get(f"met_{i}") or [""])[0]
+                    orig_met = (form.get(f"orig_met_{i}") or [""])[0]
+                    input_mode = (form.get(f"input_mode_{i}") or [""])[0]
+                    orig_input_mode = (form.get(f"orig_input_mode_{i}") or [""])[0]
+                    duration_raw = (form.get(f"duration_{i}") or [""])[0]
+                    orig_duration = (form.get(f"orig_duration_{i}") or [""])[0]
+                    if ((name.strip(), category.strip(), met_raw.strip(), input_mode.strip(),
+                         duration_raw.strip())
+                            == (orig_name.strip(), orig_category.strip(), orig_met.strip(),
+                                orig_input_mode.strip(), orig_duration.strip())):
+                        continue  # nothing in this row actually changed from what was rendered
+                    try:
+                        met_value = float(met_raw)
+                        default_duration_minutes = int(duration_raw)
+                    except ValueError:
+                        continue
+                    if fitness_common.update_exercise_type(conn, exercise_type_id, name, category,
+                                                             met_value, input_mode,
+                                                             default_duration_minutes):
+                        changed += 1
+            finally:
+                conn.close()
+            log(f"/fitness/exercises_bulk: {changed} of {row_count} row(s) changed by "
+                f"{who or 'unidentified'}")
+            self._redirect(f"/fitness?mode=exercises&saved={changed}")
+            return
+
+        if path == "/fitness/research_submit":
+            requested_name = (form.get("requested_name") or [""])[0].strip()
+            requested_by = (form.get("requested_by") or [""])[0].strip() or None
+            who = tailnet_identity(self.headers)
+            if requested_name:
+                conn = fitness_common.connect(readonly=False)
+                try:
+                    fitness_common.create_research_request(conn, requested_name, requested_by)
+                finally:
+                    conn.close()
+            log(f"/fitness/research_submit: requested_name={requested_name!r} by "
+                f"{who or 'unidentified'}")
+            self._redirect("/fitness?mode=exercises")
+            return
+
+        if path == "/fitness/research_bulk":
+            action = (form.get("action") or [""])[0]
+            try:
+                row_count = int((form.get("row_count") or ["0"])[0])
+            except ValueError:
+                row_count = 0
+            who = tailnet_identity(self.headers)
+            changed = 0
+            conn = fitness_common.connect(readonly=False)
+            try:
+                for i in range(row_count):
+                    if (form.get(f"select_{i}") or [""])[0] != "1":
+                        continue
+                    request_id = (form.get(f"request_id_{i}") or [""])[0].strip()
+                    if not request_id:
+                        continue
+                    if action == "approve_selected":
+                        met_raw = (form.get(f"met_value_{i}") or [""])[0].strip()
+                        source_citation = (form.get(f"source_citation_{i}") or [""])[0].strip()
+                        try:
+                            met_value = float(met_raw) if met_raw else None
+                        except ValueError:
+                            met_value = None
+                        if fitness_common.approve_research_request(conn, request_id, met_value,
+                                                                     source_citation,
+                                                                     who or "unidentified"):
+                            changed += 1
+                    elif action == "reject_selected":
+                        if fitness_common.reject_research_request(conn, request_id,
+                                                                    who or "unidentified"):
+                            changed += 1
+            finally:
+                conn.close()
+            log(f"/fitness/research_bulk: action={action!r} {changed} of {row_count} row(s) by "
+                f"{who or 'unidentified'}")
+            self._redirect(f"/fitness?mode=exercises&saved={changed}")
+            return
+
+        if path == "/fitness/schedule_add":
+            individual_id = (form.get("individual_id") or [""])[0].strip()
+            exercise_type_id = (form.get("exercise_type_id") or [""])[0].strip()
+            recurrence = (form.get("recurrence") or [""])[0].strip()
+            duration_raw = (form.get("target_duration_minutes") or [""])[0].strip()
+            who = tailnet_identity(self.headers)
+            if individual_id and exercise_type_id and recurrence:
+                try:
+                    target_duration_minutes = int(duration_raw) if duration_raw else None
+                except ValueError:
+                    target_duration_minutes = None
+                conn = fitness_common.connect(readonly=False)
+                try:
+                    fitness_common.add_schedule(conn, individual_id, exercise_type_id, recurrence,
+                                                 target_duration_minutes)
+                finally:
+                    conn.close()
+            log(f"/fitness/schedule_add: individual_id={individual_id!r} exercise_type_id="
+                f"{exercise_type_id!r} by {who or 'unidentified'}")
+            qs = urllib.parse.urlencode({"mode": "schedule", "individual": individual_id})
+            self._redirect(f"/fitness?{qs}")
+            return
+
+        if path == "/fitness/schedule_delete":
+            schedule_id = (form.get("schedule_id") or [""])[0].strip()
+            individual_id = (form.get("individual_id") or [""])[0].strip()
+            who = tailnet_identity(self.headers)
+            if schedule_id:
+                conn = fitness_common.connect(readonly=False)
+                try:
+                    fitness_common.delete_schedule(conn, schedule_id)
+                finally:
+                    conn.close()
+            log(f"/fitness/schedule_delete: schedule_id={schedule_id!r} by "
+                f"{who or 'unidentified'}")
+            qs = urllib.parse.urlencode({"mode": "schedule", "individual": individual_id})
+            self._redirect(f"/fitness?{qs}")
             return
 
     def _redirect(self, location):

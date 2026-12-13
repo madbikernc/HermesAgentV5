@@ -1,5 +1,25 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-13) -- S50 Build order Phase 2: the read/write surface the new FleetopsUI
+# /fitness page needs. list_individuals/add_individual back the individual selector -- nothing
+# else creates one yet, so this page is the only way the table is ever populated in v1.
+# list_exercise_types/update_exercise_type back exercise-type management (name/category/
+# met_value/input_mode/default_duration_minutes, validated against INPUT_MODES rather than
+# accepted as free text). create_research_request/pending_research_requests/
+# approve_research_request/reject_research_request back the "register new exercise type" ask
+# (Sec.4) -- deliberately let the operator type a MET value and citation directly on a pending
+# row and approve it in the same step, since the automated research tool (Build order Phase 3)
+# doesn't exist yet; approve_research_request() refuses a blank/non-positive met_value rather
+# than creating a zero-MET exercise_types row, the same "don't guess" discipline
+# hermes_restaurants_common.py's approve_research_request() already applies to a missing genre.
+# list_schedules/add_schedule/delete_schedule back the planned/recommended-schedule ask (Sec.5
+# point 4) -- v1 is operator-authored only, and this is the only surface that can create one.
+# activity_summary/recent_activity/active_goal_progress back the activity-summary ask (Sec.5
+# point 1); goal-setting itself stays out of this page deliberately (Sec.1's own ask list names
+# the Android app, not FleetopsUI, as where a goal gets registered) -- active_goal_progress()
+# just reads whatever already exists, which for now is nothing, and reports that honestly rather
+# than fabricating a default.
 #
 # 1.0.0 (2026-12-13) -- S50 Build order Phase 1: schema (individuals, bodyweight_history,
 # exercise_types, activity_log, schedules, goals, exercise_research_requests), connect(), and
@@ -242,3 +262,215 @@ def seed_exercise_types_from_compendium(con):
         inserted += 1
     con.commit()
     return inserted
+
+
+# ---------------------------------------------------------------------------
+# Individuals -- Sec.5 point 5 (the individual selector). Nothing else creates one in v1.
+# ---------------------------------------------------------------------------
+
+def list_individuals(con):
+    rows = con.execute(
+        "SELECT id, display_name, bodyweight_kg, unit_prefs, created_at FROM individuals "
+        "ORDER BY display_name").fetchall()
+    return [{"id": r[0], "display_name": r[1], "bodyweight_kg": r[2], "unit_prefs": r[3],
+             "created_at": r[4]} for r in rows]
+
+
+def add_individual(con, display_name, bodyweight_kg, unit_prefs):
+    individual_id = uuid.uuid4().hex
+    now = _now_iso()
+    con.execute(
+        "INSERT INTO individuals (id, display_name, bodyweight_kg, unit_prefs, created_at, "
+        "sync_version, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+        (individual_id, display_name, bodyweight_kg, unit_prefs, now, now))
+    con.commit()
+    return individual_id
+
+
+# ---------------------------------------------------------------------------
+# Exercise types -- Sec.5 point 2 (management). INPUT_MODES is the one validated vocabulary;
+# everything else here is free text, matching exercise_types' own schema.
+# ---------------------------------------------------------------------------
+
+INPUT_MODES = ("duration_only", "duration_distance", "duration_watts", "reps_sets")
+
+
+def list_exercise_types(con):
+    rows = con.execute(
+        "SELECT id, name, category, met_value, input_mode, default_duration_minutes, status, "
+        "source, source_citation FROM exercise_types ORDER BY category, name").fetchall()
+    return [{"id": r[0], "name": r[1], "category": r[2], "met_value": r[3], "input_mode": r[4],
+             "default_duration_minutes": r[5], "status": r[6], "source": r[7],
+             "source_citation": r[8]} for r in rows]
+
+
+def update_exercise_type(con, exercise_type_id, name, category, met_value, input_mode,
+                          default_duration_minutes):
+    """An invalid input_mode (not one of INPUT_MODES) leaves the stored value unchanged rather
+    than writing garbage into a column the UI's own <select> should never actually be able to
+    produce -- a defensive floor, not the primary validation. Self-commits and returns False if
+    exercise_type_id doesn't exist, True otherwise -- same shape
+    hermes_restaurants_common.py's update_restaurant_fields() already uses."""
+    row = con.execute("SELECT input_mode FROM exercise_types WHERE id = ?",
+                       (exercise_type_id,)).fetchone()
+    if row is None:
+        return False
+    if input_mode not in INPUT_MODES:
+        input_mode = row[0]
+    con.execute(
+        "UPDATE exercise_types SET name = ?, category = ?, met_value = ?, input_mode = ?, "
+        "default_duration_minutes = ? WHERE id = ?",
+        (name, category, met_value, input_mode, default_duration_minutes, exercise_type_id))
+    con.commit()
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Exercise research requests -- Sec.4/Sec.5 point 3 (register a new exercise type). The automated
+# research tool (Build order Phase 3) doesn't exist yet, so approve_research_request() lets the
+# operator supply met_value/source_citation directly on a still-'pending' row -- the same single
+# approval gate serves both a future tool's proposal and today's manual entry.
+# ---------------------------------------------------------------------------
+
+def create_research_request(con, requested_name, requested_by_individual_id):
+    request_id = uuid.uuid4().hex
+    con.execute(
+        "INSERT INTO exercise_research_requests (id, requested_name, requested_by_individual_id, "
+        "status, created_at) VALUES (?, ?, ?, 'pending', ?)",
+        (request_id, requested_name, requested_by_individual_id, _now_iso()))
+    con.commit()
+    return request_id
+
+
+def pending_research_requests(con):
+    rows = con.execute(
+        "SELECT id, requested_name, requested_by_individual_id, proposed_met_value, "
+        "proposed_source_citation, created_at FROM exercise_research_requests "
+        "WHERE status IN ('pending', 'researched') ORDER BY created_at").fetchall()
+    return [{"id": r[0], "requested_name": r[1], "requested_by_individual_id": r[2],
+             "proposed_met_value": r[3], "proposed_source_citation": r[4], "created_at": r[5]}
+            for r in rows]
+
+
+def approve_research_request(con, request_id, met_value, source_citation, reviewed_by):
+    """Refuses (returns False, writes nothing) a request that's already been decided, or a
+    blank/non-positive met_value -- the same "don't guess" guard
+    hermes_restaurants_common.py's approve_research_request() applies to a missing genre, so a
+    naive click can't create a zero-MET exercise_types row that would silently wreck every future
+    calories_for_activity() call against it."""
+    row = con.execute(
+        "SELECT requested_name, status FROM exercise_research_requests WHERE id = ?",
+        (request_id,)).fetchone()
+    if row is None or row[1] not in ("pending", "researched"):
+        return False
+    if met_value is None or met_value <= 0:
+        return False
+    requested_name = row[0]
+    now = _now_iso()
+    con.execute(
+        "INSERT INTO exercise_types (id, name, category, met_value, input_mode, "
+        "default_duration_minutes, status, source, source_citation, created_at) "
+        "VALUES (?, ?, 'Researched', ?, 'duration_only', 30, 'approved', 'ai_researched', ?, ?)",
+        (uuid.uuid4().hex, requested_name, met_value, source_citation or None, now))
+    con.execute(
+        "UPDATE exercise_research_requests SET status = 'approved', proposed_met_value = ?, "
+        "proposed_source_citation = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?",
+        (met_value, source_citation or None, reviewed_by, now, request_id))
+    con.commit()
+    return True
+
+
+def reject_research_request(con, request_id, reviewed_by):
+    row = con.execute("SELECT status FROM exercise_research_requests WHERE id = ?",
+                       (request_id,)).fetchone()
+    if row is None or row[0] not in ("pending", "researched"):
+        return False
+    con.execute(
+        "UPDATE exercise_research_requests SET status = 'rejected', reviewed_by = ?, "
+        "reviewed_at = ? WHERE id = ?", (reviewed_by, _now_iso(), request_id))
+    con.commit()
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Schedules -- Sec.5 point 4. v1 is operator-authored only (no phone edit path per Sec.3's own
+# "fleet, trivially" conflict-owner call), so this is the only surface that ever creates one.
+# ---------------------------------------------------------------------------
+
+def list_schedules(con, individual_id):
+    rows = con.execute(
+        "SELECT s.id, s.exercise_type_id, e.name, s.recurrence, s.target_duration_minutes, "
+        "s.status, s.source, s.created_at FROM schedules s "
+        "JOIN exercise_types e ON e.id = s.exercise_type_id "
+        "WHERE s.individual_id = ? ORDER BY s.created_at DESC", (individual_id,)).fetchall()
+    return [{"id": r[0], "exercise_type_id": r[1], "exercise_name": r[2], "recurrence": r[3],
+             "target_duration_minutes": r[4], "status": r[5], "source": r[6], "created_at": r[7]}
+            for r in rows]
+
+
+def add_schedule(con, individual_id, exercise_type_id, recurrence, target_duration_minutes):
+    schedule_id = uuid.uuid4().hex
+    con.execute(
+        "INSERT INTO schedules (id, individual_id, exercise_type_id, recurrence, "
+        "target_duration_minutes, source, created_at) VALUES (?, ?, ?, ?, ?, 'operator', ?)",
+        (schedule_id, individual_id, exercise_type_id, recurrence, target_duration_minutes,
+         _now_iso()))
+    con.commit()
+    return schedule_id
+
+
+def delete_schedule(con, schedule_id):
+    con.execute("DELETE FROM schedules WHERE id = ?", (schedule_id,))
+    con.commit()
+
+
+# ---------------------------------------------------------------------------
+# Activity summary -- Sec.5 point 1. Goal-setting itself is deliberately not built here (Sec.1's
+# own ask names the Android app, not FleetopsUI, as where a goal gets registered);
+# active_goal_progress() only ever reads whatever already exists.
+# ---------------------------------------------------------------------------
+
+def activity_summary(con, individual_id, now=None):
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    week_start = today_start - datetime.timedelta(days=now.weekday())
+    month_start = today_start.replace(day=1)
+
+    def totals_since(since):
+        row = con.execute(
+            "SELECT COUNT(*), COALESCE(SUM(duration_minutes), 0), "
+            "COALESCE(SUM(computed_calories), 0) FROM activity_log "
+            "WHERE individual_id = ? AND started_at >= ?",
+            (individual_id, since.isoformat())).fetchone()
+        return {"count": row[0], "minutes": row[1], "calories": row[2]}
+
+    return {"today": totals_since(today_start), "week": totals_since(week_start),
+            "month": totals_since(month_start)}
+
+
+def recent_activity(con, individual_id, limit=20):
+    rows = con.execute(
+        "SELECT a.started_at, a.duration_minutes, a.computed_calories, a.logged_via, e.name "
+        "FROM activity_log a JOIN exercise_types e ON e.id = a.exercise_type_id "
+        "WHERE a.individual_id = ? ORDER BY a.started_at DESC LIMIT ?",
+        (individual_id, limit)).fetchall()
+    return [{"started_at": r[0], "duration_minutes": r[1], "computed_calories": r[2],
+             "logged_via": r[3], "exercise_name": r[4]} for r in rows]
+
+
+def active_goal_progress(con, individual_id, summary=None, now=None):
+    if summary is None:
+        summary = activity_summary(con, individual_id, now)
+    metric_key = {"calories": "calories", "minutes": "minutes", "sessions": "count"}
+    results = []
+    for period, bucket in (("daily", "today"), ("weekly", "week")):
+        goal = con.execute(
+            "SELECT metric, target_value FROM goals WHERE individual_id = ? AND period = ? "
+            "ORDER BY updated_at DESC LIMIT 1", (individual_id, period)).fetchone()
+        if goal is None:
+            continue
+        metric, target_value = goal
+        actual = summary[bucket].get(metric_key.get(metric, metric), 0)
+        results.append({"period": period, "metric": metric, "target": target_value,
+                         "actual": actual})
+    return results

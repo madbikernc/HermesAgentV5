@@ -1,5 +1,24 @@
 #!/usr/bin/env python3
-# Version: 3.8.0
+# Version: 3.9.0
+#
+# 3.9.0 (2026-12-13) — coverage for hermes-fleetops-ui.py 4.9.0's new /fitness page (S50 Phase 2):
+# check_fitness() covers Summary (real logged-session minutes/calories, goal progress against a
+# real daily-calories goal, recent activity), Exercises (the seeded exercise types in the bulk-
+# edit table, orig_* diffing fields, the register-new-exercise-type form, a pending research
+# request showing its requester's real name, and research review + exercise management as two
+# INDEPENDENT bulk forms on the same page), and Schedule (a seeded entry's real exercise name/
+# recurrence, the single-row delete form, the add form carrying the individual id).
+# Source-level checks mirror check_write_surface()'s/check_restaurants()'s own style for the six
+# new routes. check_unit_sandbox() and check_write_surface()'s own route-count/list were also
+# fixed in this same pass: the former had been asserting the unit's ReadWritePaths at a stale
+# two-line/finance-only count ever since the restaurants grant was added in an earlier, already-
+# committed change that never updated this assertion -- found live by actually running this
+# suite as a baseline before starting Phase 2, not caused by it, and fixed in the same pass that
+# was already touching this exact area rather than left broken. research_bulk_body's own slice
+# bound (and the "every restaurants route...finally" check right after it) had the identical
+# "def _redirect as end anchor" flaw 3.8.0 itself already found and fixed twice for review_bulk/
+# rescan, now reintroduced by this same session's own six new fitness route blocks landing right
+# before "def _redirect" -- fixed before it could silently over-count, not after.
 #
 # 3.8.0 (2026-12-13) — coverage for hermes-fleetops-ui.py 4.8.0's new /restaurants page (S49 Phase
 # 3): check_restaurants() covers Pick (default-attendee pre-check, the real ranked score, the
@@ -656,7 +675,7 @@ def check_degradation(ui):
 
 
 def check_write_surface(ui):
-    print(NL + "[the write surface is exactly one guarded dispatcher, eight named routes]")
+    print(NL + "[the write surface is exactly one guarded dispatcher, fourteen named routes]")
     src = (TOOLS / "hermes-fleetops-ui.py").read_text(encoding="utf-8")
     check("there is exactly one write handler", src.count("def do_POST") == 1)
     start = src.index("path not in (") + len("path not in (")
@@ -664,11 +683,16 @@ def check_write_surface(ui):
     routes_text = src[start:end]
     expected_routes = ["/market/monitor/add", "/budget/classify_bulk", "/budget/review_bulk",
                         "/budget/rescan", "/restaurants/pick", "/restaurants/manage_bulk",
-                        "/restaurants/discovery_bulk", "/restaurants/research_bulk"]
-    check("and it serves only eight named routes -- /market/monitor/add, /budget/classify_bulk, "
-          "/budget/review_bulk, /budget/rescan, /restaurants/pick, /restaurants/manage_bulk, "
-          "/restaurants/discovery_bulk, /restaurants/research_bulk (S49 Phase 3 added the last "
-          "four)",
+                        "/restaurants/discovery_bulk", "/restaurants/research_bulk",
+                        "/fitness/individual_add", "/fitness/exercises_bulk",
+                        "/fitness/research_submit", "/fitness/research_bulk",
+                        "/fitness/schedule_add", "/fitness/schedule_delete"]
+    check("and it serves only fourteen named routes -- /market/monitor/add, "
+          "/budget/classify_bulk, /budget/review_bulk, /budget/rescan, /restaurants/pick, "
+          "/restaurants/manage_bulk, /restaurants/discovery_bulk, /restaurants/research_bulk "
+          "(S49 Phase 3), /fitness/individual_add, /fitness/exercises_bulk, "
+          "/fitness/research_submit, /fitness/research_bulk, /fitness/schedule_add, "
+          "/fitness/schedule_delete (S50 Phase 2 added the last six)",
           all(f'"{r}"' in routes_text for r in expected_routes)
           and routes_text.count('"') == 2 * len(expected_routes), routes_text)
     check("this file runs no subprocess at all",
@@ -774,19 +798,22 @@ def check_unit_sandbox():
         encoding="utf-8")
     rw = [l.split("=", 1)[1].strip() for l in unit.splitlines()
           if l.startswith("ReadWritePaths=")]
-    check("there are exactly two ReadWritePaths lines", len(rw) == 2, str(rw))
-    check("and together they grant only the state directory and the budget classifier's own "
-          "finance subdirectory",
-          sorted(rw) == sorted(["/home/pmoney/.hermes/state", "/mnt/hermes-data/finance"]),
+    check("there are exactly four ReadWritePaths lines", len(rw) == 4, str(rw))
+    check("and together they grant only the state directory and the budget classifier's, "
+          "restaurants' and fitness tracker's own subdirectories",
+          sorted(rw) == sorted(["/home/pmoney/.hermes/state", "/mnt/hermes-data/finance",
+                                 "/mnt/hermes-data/restaurants", "/mnt/hermes-data/fitness"]),
           str(rw))
     check("each grant is a single path, not a list that has grown",
           all(len(line.split()) == 1 for line in rw), str(rw))
     # The grants must never reach the stores where the approval/price/vector state lives --
     # memory.db's task states say whether a candidate is approved, and market.db/vectors.db hold
-    # their own live data -- only the budget classifier's own finance subdirectory is writable.
+    # their own live data -- only each feature's own subdirectory is writable.
     granted = [p for line in rw for p in line.split()]
-    check("the finance grant is scoped to its own subdirectory, not all of /mnt/hermes-data",
-          "/mnt/hermes-data/finance" in granted and "/mnt/hermes-data" not in granted,
+    check("the finance/restaurants/fitness grants are each scoped to their own subdirectory, "
+          "not all of /mnt/hermes-data",
+          "/mnt/hermes-data/finance" in granted and "/mnt/hermes-data/restaurants" in granted
+          and "/mnt/hermes-data/fitness" in granted and "/mnt/hermes-data" not in granted,
           str(granted))
     check("it does not reach memory.db, market.db or vectors.db's own directories",
           not any(g.startswith(("/mnt/hermes-data/memory", "/mnt/hermes-data/market",
@@ -804,6 +831,10 @@ def check_unit_sandbox():
           "memory.db" in unit and "read-only" in unit)
     check("the unit explains why the finance exception exists too, not just that it does",
           "/budget/classify_bulk" in unit and "attempt to write a readonly database" in unit)
+    check("and why the restaurants exception exists",
+          "/mnt/hermes-data/restaurants" in unit and "S49" in unit)
+    check("and why the fitness exception exists",
+          "/mnt/hermes-data/fitness" in unit and "S50" in unit)
 
 
 def check_csrf(ui):
@@ -2029,8 +2060,13 @@ def check_restaurants(ui, tmp):
           "function exactly once, not raw SQL embedded here",
           discovery_bulk_body.count("restaurants_common.add_discovery_candidate(") == 1
           and discovery_bulk_body.count("restaurants_common.dismiss_suggestion(") == 1)
+    # Bounded by the NEXT route block (S50's /fitness/individual_add), not "def _redirect" --
+    # S50 Phase 2 added six fitness route blocks after this one, each with its own "finally:",
+    # so "def _redirect" no longer immediately follows it and would have pulled those blocks'
+    # own legitimate connection-handling into this slice (the exact flaw S49 Phase 3 itself was
+    # found to have introduced in review_bulk_body/rescan_body above, now recurring here).
     research_bulk_body = src[src.index('if path == "/restaurants/research_bulk"'):
-                             src.index("def _redirect")]
+                             src.index('if path == "/fitness/individual_add"')]
     check("research_bulk's approve_selected and reject_selected each call their own single "
           "named function exactly once",
           research_bulk_body.count("restaurants_common.approve_research_request(") == 1
@@ -2039,7 +2075,124 @@ def check_restaurants(ui, tmp):
           "same discipline review_bulk/rescan already use",
           src.count("restaurants_common.connect(readonly=False)") == 4
           and src[src.index('if path == "/restaurants/pick"'):
-                  src.index("def _redirect")].count("finally:") == 4)
+                  src.index('if path == "/fitness/individual_add"')].count("finally:") == 4)
+
+
+def check_fitness(ui, tmp):
+    print(NL + "[Fitness: Summary/Exercises/Schedule tabs, S50 Phase 2's first live page]")
+    db = tmp / "fitness-fleetops.db"
+    orig_db = ui.fitness_common.FITNESS_DB
+    ui.fitness_common.FITNESS_DB = db
+    try:
+        conn = ui.fitness_common.connect(readonly=False)
+        now = "2026-12-13T00:00:00+00:00"
+        individual_id = ui.fitness_common.add_individual(conn, "Alice", 70.0, "metric")
+        ui.fitness_common.seed_exercise_types_from_compendium(conn)
+        exercise_type_id = conn.execute(
+            "SELECT id FROM exercise_types WHERE name = 'Jogging, self-selected pace'"
+        ).fetchone()[0]
+        calories = ui.fitness_common.calories_for_activity(7.5, 70.0, 30)
+        conn.execute(
+            "INSERT INTO activity_log (id, individual_id, exercise_type_id, started_at, "
+            "duration_minutes, computed_calories, logged_via, client_uuid, created_at) "
+            "VALUES ('act1', ?, ?, ?, 30, ?, 'fleetops', 'client1', ?)",
+            (individual_id, exercise_type_id, now, calories, now))
+        conn.execute(
+            "INSERT INTO goals (id, individual_id, period, metric, target_value, created_at, "
+            "sync_version, updated_at) VALUES ('goal1', ?, 'daily', 'calories', 500, ?, 0, ?)",
+            (individual_id, now, now))
+        ui.fitness_common.create_research_request(conn, "Pickleball, competitive", individual_id)
+        ui.fitness_common.add_schedule(conn, individual_id, exercise_type_id, "3x/week", 30)
+        conn.commit()
+        conn.close()
+
+        summary_html = ui.render_fitness_summary(individual_id)
+        check("today's totals include the logged session's real minutes/calories",
+              "30" in summary_html and f'{calories:.0f}' in summary_html, summary_html)
+        check("the daily calories goal (500) renders against today's real actual",
+              "500" in summary_html, summary_html)
+        check("the logged session shows up in recent activity with its real exercise name",
+              "Jogging" in summary_html, summary_html)
+
+        exercises_html = ui.render_fitness_exercises({})
+        check("the seeded exercise types render in the bulk-edit table",
+              "Jogging, self-selected pace" in exercises_html, exercises_html)
+        check("the management table is exactly one bulk form, matching manage_bulk's own shape",
+              exercises_html.count('action="/fitness/exercises_bulk"') == 1, exercises_html)
+        check("a row carries both the current and original met/input_mode for diffing, plus "
+              "the exercise_type id",
+              'name="exercise_type_id_0"' in exercises_html
+              and "orig_met_0" in exercises_html, exercises_html)
+        check("the register-new-exercise-type form posts to research_submit",
+              'action="/fitness/research_submit"' in exercises_html, exercises_html)
+        check("the pending research request shows up with the requester's real name",
+              "Pickleball, competitive" in exercises_html and "Alice" in exercises_html,
+              exercises_html)
+        check("research review and exercise management are two INDEPENDENT bulk forms on the "
+              "same page, same shape Restaurants' Discovery tab already established",
+              exercises_html.count('action="/fitness/research_bulk"') == 1, exercises_html)
+
+        schedule_html = ui.render_fitness_schedule(individual_id, {})
+        check("the seeded schedule entry renders with its real exercise name and recurrence",
+              "Jogging, self-selected pace" in schedule_html and "3x/week" in schedule_html,
+              schedule_html)
+        check("each schedule row offers a single-row delete form, not a bulk one",
+              'action="/fitness/schedule_delete"' in schedule_html, schedule_html)
+        check("the add-schedule form posts to schedule_add and carries the individual id",
+              'action="/fitness/schedule_add"' in schedule_html
+              and f'value="{individual_id}"' in schedule_html, schedule_html)
+
+        page_html = ui.page_fitness({"individual": [individual_id]}).decode()
+        check("the summary tab is the default mode", "Totals" in page_html, page_html)
+        page_html_ex = ui.page_fitness({"individual": [individual_id],
+                                         "mode": ["exercises"]}).decode()
+        check("the exercises tab renders when selected", "Exercise types" in page_html_ex,
+              page_html_ex)
+    finally:
+        ui.fitness_common.FITNESS_DB = orig_db
+
+    print(NL + "[Fitness: the six new write routes are correctly wired, source-level]")
+    src = (TOOLS / "hermes-fleetops-ui.py").read_text(encoding="utf-8")
+    individual_add_body = src[src.index('if path == "/fitness/individual_add"'):
+                              src.index('if path == "/fitness/exercises_bulk"')]
+    check("individual_add calls add_individual exactly once, and only when a display_name was "
+          "actually given",
+          individual_add_body.count("fitness_common.add_individual(") == 1
+          and "if display_name:" in individual_add_body)
+    exercises_bulk_body = src[src.index('if path == "/fitness/exercises_bulk"'):
+                             src.index('if path == "/fitness/research_submit"')]
+    check("exercises_bulk only writes a row whose name/category/met/input_mode/duration "
+          "actually changed from what the page was rendered with, same discipline "
+          "manage_bulk/classify_bulk already established",
+          "continue  # nothing in this row actually changed" in exercises_bulk_body
+          and exercises_bulk_body.count("fitness_common.update_exercise_type(") == 1)
+    research_submit_body = src[src.index('if path == "/fitness/research_submit"'):
+                               src.index('if path == "/fitness/research_bulk"')]
+    check("research_submit calls create_research_request exactly once, only when a name was "
+          "actually typed",
+          research_submit_body.count("fitness_common.create_research_request(") == 1
+          and "if requested_name:" in research_submit_body)
+    research_bulk_body = src[src.index('if path == "/fitness/research_bulk"'):
+                             src.index('if path == "/fitness/schedule_add"')]
+    check("research_bulk's approve_selected reads a per-row met_value/source_citation the "
+          "operator typed inline, and refuses via the shared module rather than guessing",
+          "met_value_" in research_bulk_body and "source_citation_" in research_bulk_body
+          and research_bulk_body.count("fitness_common.approve_research_request(") == 1
+          and research_bulk_body.count("fitness_common.reject_research_request(") == 1)
+    schedule_add_body = src[src.index('if path == "/fitness/schedule_add"'):
+                            src.index('if path == "/fitness/schedule_delete"')]
+    check("schedule_add calls add_schedule exactly once, only when individual/exercise_type/"
+          "recurrence were all actually given",
+          schedule_add_body.count("fitness_common.add_schedule(") == 1
+          and "if individual_id and exercise_type_id and recurrence:" in schedule_add_body)
+    schedule_delete_body = src[src.index('if path == "/fitness/schedule_delete"'):
+                               src.index("def _redirect")]
+    check("schedule_delete calls delete_schedule exactly once",
+          schedule_delete_body.count("fitness_common.delete_schedule(") == 1)
+    check("every fitness route opens its own fresh connection and closes it in a finally",
+          src.count("fitness_common.connect(readonly=False)") == 6
+          and src[src.index('if path == "/fitness/individual_add"'):
+                  src.index("def _redirect")].count("finally:") == 6)
 
 
 def main():
@@ -2068,6 +2221,7 @@ def main():
         check_budget_report(ui, tmp)
         check_rescan(ui, tmp)
         check_restaurants(ui, tmp)
+        check_fitness(ui, tmp)
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")
     if FAILURES:
