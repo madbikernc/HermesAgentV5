@@ -1,0 +1,35 @@
+[Unit]
+Description=hermes-restaurants-api - fleet-hosted JSON API for RestaurantPickerApp's Android sync worker
+Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-restaurants-api/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pmoney
+Group=pmoney
+# TLS is terminated by `tailscale serve`, the identical pattern hermes-fleetops-ui.service already
+# uses for spark.tail1a534.ts.net -- this process must stay loopback-only, or there would be a
+# plaintext way in beside the encrypted one. Unlike hermes-fleetops-ui.py, this service has no
+# Basic Auth at all (see hermes-restaurants-api.py's own 1.0.0 header for why that's a deliberate
+# design decision, not an oversight) -- tailnet membership alone is this service's access
+# boundary, so the loopback-only bind matters even more here, not less.
+Environment=RESTAURANTS_API_BIND=127.0.0.1
+Environment=RESTAURANTS_API_PORT=8106
+Environment=RESTAURANTS_DB=/mnt/hermes-data/restaurants/restaurants.db
+ExecStart=/usr/bin/python3 /home/pmoney/HermesAgentV5/tools/hermes-restaurants-api.py
+Restart=on-failure
+RestartSec=10s
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true
+# The one write grant this service needs: restaurants.db itself. Scoped to the one directory
+# that needs it, same "as narrow as systemd allows" rule hermes-fleetops-ui.service's own
+# finance.db grant already follows -- the rest of /mnt/hermes-data stays untouched by this unit.
+ReadWritePaths=/mnt/hermes-data/restaurants
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

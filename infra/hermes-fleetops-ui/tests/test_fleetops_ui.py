@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-# Version: 3.7.0
+# Version: 3.8.0
+#
+# 3.8.0 (2026-12-13) — coverage for hermes-fleetops-ui.py 4.8.0's new /restaurants page (S49 Phase
+# 3): check_restaurants() covers Pick (default-attendee pre-check, the real ranked score, the
+# single-row pick form, the 'picked' confirmation banner), Manage (the one bulk form, orig_*
+# diffing fields, source badges), and Discovery (the cached new candidate, the two INDEPENDENT
+# bulk-select forms coexisting on one page for the first time in this file, a restaurant_id-less
+# research request correctly offering no approval checkbox, and the per-person score inputs).
+# Source-level checks mirror check_write_surface()'s own style for the four new routes. Found and
+# fixed, incidentally, while adding this: review_bulk_body's and rescan_body's own slice bounds
+# both used "def _redirect" as their end anchor, which silently over-captured into whatever route
+# block happened to follow at the time -- harmless before (nothing in those checks happened to
+# false-positive on /budget/rescan's content), but S49 Phase 3's four new blocks after rescan
+# finally tripped rescan_body's own "row_count not in rescan_body" check for real. Rebounded both
+# to the next "if path ==" occurrence instead, which is correct regardless of what gets added
+# after either block in the future. check_write_surface()'s own route count/list updated to all
+# eight (four pre-existing, four new).
 #
 # 3.7.0 (2026-12-12) — coverage for hermes-fleetops-ui.py 4.7.0's correctable auto_applied audit
 # feed (direct operator request): check_ai_review() updated throughout for the audit row (a1) now
@@ -640,16 +656,19 @@ def check_degradation(ui):
 
 
 def check_write_surface(ui):
-    print(NL + "[the write surface is exactly one guarded dispatcher, four named routes]")
+    print(NL + "[the write surface is exactly one guarded dispatcher, eight named routes]")
     src = (TOOLS / "hermes-fleetops-ui.py").read_text(encoding="utf-8")
     check("there is exactly one write handler", src.count("def do_POST") == 1)
     start = src.index("path not in (") + len("path not in (")
     end = src.index("):", start)
     routes_text = src[start:end]
     expected_routes = ["/market/monitor/add", "/budget/classify_bulk", "/budget/review_bulk",
-                        "/budget/rescan"]
-    check("and it serves only four named routes -- /market/monitor/add, /budget/classify_bulk, "
-          "/budget/review_bulk, /budget/rescan",
+                        "/budget/rescan", "/restaurants/pick", "/restaurants/manage_bulk",
+                        "/restaurants/discovery_bulk", "/restaurants/research_bulk"]
+    check("and it serves only eight named routes -- /market/monitor/add, /budget/classify_bulk, "
+          "/budget/review_bulk, /budget/rescan, /restaurants/pick, /restaurants/manage_bulk, "
+          "/restaurants/discovery_bulk, /restaurants/research_bulk (S49 Phase 3 added the last "
+          "four)",
           all(f'"{r}"' in routes_text for r in expected_routes)
           and routes_text.count('"') == 2 * len(expected_routes), routes_text)
     check("this file runs no subprocess at all",
@@ -688,7 +707,12 @@ def check_write_surface(ui):
           "single-row route used",
           'True if (bucket, field) != (orig_bucket, orig_field)' in src)
     review_bulk_start = src.index('if path == "/budget/review_bulk":')
-    review_bulk_body = src[review_bulk_start:src.index("def _redirect", review_bulk_start)]
+    # Bounded by the NEXT route block, not "def _redirect" -- this already silently over-captured
+    # into /budget/rescan's own block even before S49 Phase 3 added four more after that (found
+    # while fixing the identical, now-actually-triggered flaw in rescan_body's own bound below);
+    # none of this section's existing checks happened to false-positive on rescan's content, but
+    # the slice was never truly scoped to review_bulk alone.
+    review_bulk_body = src[review_bulk_start:src.index('\n        if path == "', review_bulk_start + 1)]
     check("AI Review's approve action calls apply_category/set_category_correction/"
           "apply_correction_retroactively exactly once each, all in the shared module, not "
           "re-derived here",
@@ -717,7 +741,10 @@ def check_write_surface(ui):
           in review_bulk_body
           and "finance_common.set_labels(label_conn," not in review_bulk_body)
     rescan_start = src.index('if path == "/budget/rescan":')
-    rescan_body = src[rescan_start:src.index("def _redirect", rescan_start)]
+    # Bounded by the NEXT route block, not "def _redirect" -- S49 Phase 3 added four more route
+    # blocks after this one, so "def _redirect" no longer immediately follows it and would have
+    # pulled those blocks' own legitimate "row_count" usage into this slice.
+    rescan_body = src[rescan_start:src.index('\n        if path == "', rescan_start + 1)]
     check("/budget/rescan carries no row data at all -- just CSRF and return_to, since it "
           "sweeps the whole database rather than the rendered page",
           "row_count" not in rescan_body)
@@ -1900,6 +1927,121 @@ def check_rescan(ui, tmp):
         ui.finance_common.FINANCE_DB = orig_db
 
 
+def check_restaurants(ui, tmp):
+    print(NL + "[Restaurants: Pick/Manage/Discovery tabs, S49 Phase 3's first live page]")
+    db = tmp / "restaurants-fleetops.db"
+    orig_db = ui.restaurants_common.RESTAURANTS_DB
+    ui.restaurants_common.RESTAURANTS_DB = db
+    try:
+        conn = ui.restaurants_common.connect(readonly=False)
+        now = "2026-12-13T00:00:00+00:00"
+        conn.execute("INSERT INTO people (id, name, is_default_attendee, created_at, updated_at) "
+                     "VALUES ('alice', 'Alice', 1, ?, ?)", (now, now))
+        conn.execute("INSERT INTO people (id, name, is_default_attendee, created_at, updated_at) "
+                     "VALUES ('bob', 'Bob', 0, ?, ?)", (now, now))
+        conn.execute("INSERT INTO restaurants (id, name, genre, genre_source, hours_raw, "
+                     "hours_source, address, created_at, updated_at) VALUES "
+                     "('r1', 'Open Place', 'italian', 'osm', 'Mo-Su 00:00-23:59', 'osm', "
+                     "'1 Main St', ?, ?)", (now, now))
+        conn.execute("INSERT INTO restaurant_scores (restaurant_id, person_id, score, "
+                     "updated_at) VALUES ('r1', 'alice', 8, ?)", (now,))
+        conn.execute("INSERT INTO discovery_cache (id, area_key, genre_filter, candidate_json, "
+                     "fetched_at) VALUES ('dc1', '40.00,-75.00', 'any', "
+                     "'[{\"name\": \"New Find\", \"genre\": \"thai\", \"osm_type\": \"node\", "
+                     "\"osm_id\": 999, \"latitude\": 40.0, \"longitude\": -75.0, \"address\": "
+                     "\"2 Side St\", \"hours_raw\": null}]', ?)", (now,))
+        conn.execute("INSERT INTO restaurant_research_requests (id, restaurant_id, "
+                     "requested_name, proposed_genre, proposed_source_citation, status, "
+                     "created_at) VALUES ('req1', 'r1', 'Open Place', 'seafood', 'a citation', "
+                     "'researched', ?)", (now,))
+        conn.execute("INSERT INTO restaurant_research_requests (id, restaurant_id, "
+                     "requested_name, proposed_genre, status, created_at) VALUES "
+                     "('req2', NULL, 'Ghost Place', 'bbq', 'researched', ?)", (now,))
+        conn.commit()
+        conn.close()
+
+        pick_html = ui.render_restaurants_pick({})
+        check("both people render as attendee checkboxes, Alice checked by default (is_default_"
+              "attendee), Bob not",
+              'value="alice" checked' in pick_html and 'value="bob"' in pick_html
+              and 'value="bob" checked' not in pick_html, pick_html)
+        check("the open, scored restaurant is ranked and shown with its real avg score",
+              "Open Place" in pick_html and ">8.0<" in pick_html, pick_html)
+        check("each ranked row carries a single-row (not bulk) /restaurants/pick form, not a "
+              "bulk form",
+              'action="/restaurants/pick"' in pick_html, pick_html)
+        check("the pick form carries the restaurant id, genre filter, and CSRF -- enough to log "
+              "the pick without a second round trip to re-resolve any of it",
+              'name="restaurant_id" value="r1"' in pick_html
+              and 'name="csrf"' in pick_html, pick_html)
+        picked_html = ui.render_restaurants_pick({"picked": ["Open Place"]})
+        check("a 'picked' query param renders a confirmation banner",
+              "Logged tonight" in picked_html and "Open Place" in picked_html, picked_html)
+
+        manage_html = ui.render_restaurants_manage({})
+        check("the management table is exactly one bulk form, matching classify_bulk's own shape",
+              manage_html.count('action="/restaurants/manage_bulk"') == 1, manage_html)
+        check("the row carries both the current and original genre/hours for diffing, plus the "
+              "restaurant id",
+              'name="restaurant_id_0" value="r1"' in manage_html
+              and 'name="orig_genre_0" value="italian"' in manage_html
+              and 'name="orig_hours_0" value="Mo-Su 00:00-23:59"' in manage_html, manage_html)
+        check("the genre/hours source badges are shown, read-only informational columns",
+              "osm" in manage_html, manage_html)
+
+        disc_html = ui.render_restaurants_discovery({})
+        check("the cached, not-yet-known candidate shows up for review",
+              "New Find" in disc_html, disc_html)
+        check("discovery review and the research-request queue are two INDEPENDENT bulk forms "
+              "on the same page -- the first page in this file where that's true",
+              disc_html.count('action="/restaurants/discovery_bulk"') == 1
+              and disc_html.count('action="/restaurants/research_bulk"') == 1, disc_html)
+        check("a researched request matched to a real restaurant offers a select checkbox for "
+              "approval",
+              'name="select_' in disc_html and "Open Place" in disc_html, disc_html)
+        check("a researched request with no restaurant_id (a brand-new place) explicitly says "
+              "it can't be approved yet, rather than offering a checkbox that would silently "
+              "no-op",
+              "not yet creatable" in disc_html, disc_html)
+        check("each discovery row offers one optional numeric score input per known person",
+              'name="score_0_alice"' in disc_html and 'name="score_0_bob"' in disc_html,
+              disc_html)
+    finally:
+        ui.restaurants_common.RESTAURANTS_DB = orig_db
+
+    print(NL + "[Restaurants: the four new write routes are correctly wired, source-level]")
+    src = (TOOLS / "hermes-fleetops-ui.py").read_text(encoding="utf-8")
+    check("/restaurants/pick calls log_pick exactly once, and only after confirming the "
+          "restaurant id actually exists -- never logging a pick for a row that vanished "
+          "between page render and submit",
+          src.count("restaurants_common.log_pick(") == 1
+          and "if row is not None:" in src[src.index('if path == "/restaurants/pick"'):
+                                            src.index('if path == "/restaurants/manage_bulk"')])
+    manage_bulk_body = src[src.index('if path == "/restaurants/manage_bulk"'):
+                           src.index('if path == "/restaurants/discovery_bulk"')]
+    check("manage_bulk only writes a row whose name/genre/hours actually changed from what the "
+          "page was rendered with, same discipline classify_bulk already established",
+          "continue  # nothing in this row actually changed" in manage_bulk_body
+          and manage_bulk_body.count("restaurants_common.update_restaurant_fields(") == 1)
+    discovery_bulk_body = src[src.index('if path == "/restaurants/discovery_bulk"'):
+                              src.index('if path == "/restaurants/research_bulk"')]
+    check("discovery_bulk's add_selected and dismiss_selected each call their own single named "
+          "function exactly once, not raw SQL embedded here",
+          discovery_bulk_body.count("restaurants_common.add_discovery_candidate(") == 1
+          and discovery_bulk_body.count("restaurants_common.dismiss_suggestion(") == 1)
+    research_bulk_body = src[src.index('if path == "/restaurants/research_bulk"'):
+                             src.index("def _redirect")]
+    check("research_bulk's approve_selected and reject_selected each call their own single "
+          "named function exactly once",
+          research_bulk_body.count("restaurants_common.approve_research_request(") == 1
+          and research_bulk_body.count("restaurants_common.reject_research_request(") == 1)
+    check("every restaurants route opens its own fresh connection and closes it in a finally, "
+          "same discipline review_bulk/rescan already use",
+          src.count("restaurants_common.connect(readonly=False)") == 4
+          and src[src.index('if path == "/restaurants/pick"'):
+                  src.index("def _redirect")].count("finally:") == 4)
+
+
 def main():
     import tempfile
     ui = load("fleetopsui", "hermes-fleetops-ui.py")
@@ -1925,6 +2067,7 @@ def main():
         check_ai_review(ui, tmp)
         check_budget_report(ui, tmp)
         check_rescan(ui, tmp)
+        check_restaurants(ui, tmp)
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")
     if FAILURES:

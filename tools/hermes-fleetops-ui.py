@@ -1,5 +1,22 @@
 #!/usr/bin/env python3
-# Version: 4.7.0
+# Version: 4.8.0
+#
+# 4.8.0 (2026-12-13) — S49 Build order Phase 3: a new "/restaurants" page/tab set (Pick/Manage/
+# Discovery), the first use of hermes_restaurants_common.py here. Pick renders a person-selector
+# GET form, ranks via the module's own candidates_with_scores()/rank_restaurants() (one formula,
+# shared with the phone, per RESTAURANT_PICKER_INTEGRATION_DESIGN.md §7.4), and a single-row
+# (not bulk) /restaurants/pick POST logs the chosen restaurant. Manage follows classify_bulk's
+# diff-against-orig indexed-row shape for inline name/genre/hours edits. Discovery stacks TWO
+# independent bulk-select forms on one page at once (discovery-review add/dismiss, and the
+# research-request approve/reject queue) -- a first for this file, since every other bulk page
+# (budget's review_bulk) deliberately keeps its whole selection in one <form> precisely so the
+# old global PAGE_SCRIPT selection counter worked. Fixed that counter to scope to the closest
+# <form> instead of the whole document (selected()/refresh()/refreshAll(), the data-select and
+# select_N change handlers) rather than hack around it per-page -- verified it changes nothing
+# for budget/AI Review, which only ever had one selection scope active anyway. Four new write
+# routes (now eight total): /restaurants/pick, /restaurants/manage_bulk, /restaurants/
+# discovery_bulk, /restaurants/research_bulk -- same CSRF/body-cap/redirect discipline as the
+# existing four, added to do_POST's whitelist, docstring, and the startup/footer text.
 #
 # 4.7.0 (2026-12-12) — direct operator request: AI Review's "Recently auto-applied" feed gains the
 # ability to correct a category S47d already applied on its own, not just view it. Its rows are
@@ -787,6 +804,7 @@ sys.path.insert(0, str(TOOLS))
 import hermes_market_common as market_common  # noqa: E402
 import hermes_benchmark_common as bc  # noqa: E402
 import hermes_finance_common as finance_common  # noqa: E402
+import hermes_restaurants_common as restaurants_common  # noqa: E402
 
 NAS_HISTORY = Path("/mnt/nas2-hermes-backup/Private/Hermes/Benchmarks/history.jsonl")
 LOCAL_HISTORY = Path.home() / ".hermes" / "state" / "benchmark-history.jsonl"
@@ -841,6 +859,10 @@ MAX_HIGHLIGHT_ROWS = 100
 MAX_RECOMMENDATION_ROWS = 400
 MAX_MARKET_ROWS = 400
 MAX_TAG_PROPOSAL_ROWS = 400
+MAX_RESTAURANT_ROWS = 300
+MAX_PICK_HISTORY_ROWS = 50
+MAX_DISCOVERY_ROWS = 100
+MAX_RESEARCH_ROWS = 100
 
 # A multi-row POST's body: one selected-row field per row plus the CSRF token and the action.
 # Raised again 4.2.0 (256 KiB -> 1 MiB): /budget/classify_bulk's own worst case is MAX_BUDGET_ROWS
@@ -948,7 +970,7 @@ NAV = [("/", "Home"), ("/models", "Models &amp; usage"),
        ("/benchmarks", "Benchmark results"), ("/highlights", "Topic highlights"),
        ("/recommendations", "Recommendations"),
        ("/market", "Market Watch"), ("/status", "System status and health"),
-       ("/budget", "Budget")]
+       ("/budget", "Budget"), ("/restaurants", "Restaurants")]
 
 
 def log(msg):
@@ -969,13 +991,26 @@ def esc(x):
 # cannot be nonced -- only elements can -- so the handlers move here and the block carries a
 # per-response nonce. No external script is loaded, and nothing here is built from page data.
 PAGE_SCRIPT = """
-function selected() {
-  return document.querySelectorAll('input[name^="select_"]:checked').length;
+// Scoped to the closest enclosing <form> rather than the whole document (S49 Phase 3, needed by
+// /restaurants' Discovery tab -- the first page with two INDEPENDENT bulk-select forms visible
+// at once, discovery-review select_N and research-request select_N). Every existing bulk form on
+// every other page already wraps its whole selection in one <form> (budget's review_bulk form
+// wraps both its proposals table AND its audit table in one element precisely so they share one
+// selection scope), so scoping to "nearest form" instead of "whole document" changes nothing for
+// any of them -- there was only ever one form's worth of select_N checkboxes on screen anyway.
+function selected(scope) {
+  return (scope || document).querySelectorAll('input[name^="select_"]:checked').length;
 }
-function refresh() {
-  var n = selected();
-  document.querySelectorAll('[data-count]').forEach(function (el) { el.textContent = n; });
-  document.querySelectorAll('[data-needs-selection]').forEach(function (b) { b.disabled = !n; });
+function refresh(scope) {
+  var root = scope || document;
+  var n = selected(root);
+  root.querySelectorAll('[data-count]').forEach(function (el) { el.textContent = n; });
+  root.querySelectorAll('[data-needs-selection]').forEach(function (b) { b.disabled = !n; });
+}
+function refreshAll() {
+  document.querySelectorAll('form').forEach(function (f) {
+    if (f.querySelector('input[name^="select_"]')) { refresh(f); }
+  });
 }
 document.addEventListener('click', function (e) {
   var copy = e.target.closest('[data-copy]');
@@ -987,14 +1022,15 @@ document.addEventListener('click', function (e) {
   }
   var all = e.target.closest('[data-select]');
   if (all) {
+    var form = all.closest('form') || document;
     var on = all.dataset.select === 'all';
-    document.querySelectorAll('input[name^="select_"]').forEach(function (b) { b.checked = on; });
-    refresh();
+    form.querySelectorAll('input[name^="select_"]').forEach(function (b) { b.checked = on; });
+    refresh(form);
     return;
   }
   var act = e.target.closest('button[data-confirm]');
   if (act) {
-    var n = selected();
+    var n = selected(act.closest('form'));
     if (!n) { e.preventDefault(); return; }
     if (!window.confirm(act.dataset.confirm.replace('{n}', n))) { e.preventDefault(); }
   }
@@ -1004,7 +1040,7 @@ document.addEventListener('click', function (e) {
   }
 });
 document.addEventListener('change', function (e) {
-  if (e.target.name.indexOf('select_') === 0) { refresh(); }
+  if (e.target.name.indexOf('select_') === 0) { refresh(e.target.closest('form')); }
 });
 // Budget Planning: a row's field input only ever suggests ITS bucket's own values (direct
 // operator request) -- budgetSlug() must match hermes-fleetops-ui.py's own budget_slug()
@@ -1072,7 +1108,7 @@ document.addEventListener('mousemove', function (e) {
   tip.style.display = 'block';
   tip.style.left = ((p[0] / vb.width) * rect.width) + 'px';
 });
-refresh();
+refreshAll();
 """
 
 
@@ -1084,9 +1120,9 @@ def shell(title, body, subtitle=""):
             f"<header><h1>hermes-fleetops</h1><nav>{nav}</nav>"
             f"<span style=\"color:var(--dim);margin-left:auto\">{esc(subtitle)}</span></header>"
             f"<main>{body}</main>"
-            f"<footer>Reports are read-only. The market watchlist's and the budget tab's "
-            f"add/classify buttons are this page's only write routes; starting and stopping "
-            f"services stays an SSH + systemctl action. "
+            f"<footer>Reports are read-only. The market watchlist's, the budget tab's, and the "
+            f"restaurants tab's add/classify/pick buttons are this page's only write routes; "
+            f"starting and stopping services stays an SSH + systemctl action. "
             f"Rendered {esc(datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}.</footer>"
             f'<script nonce="__CSP_NONCE__">{PAGE_SCRIPT}</script>'
             f"</body></html>").encode()
@@ -3222,6 +3258,279 @@ def page_budget(query=None):
     return shell("Budget", body)
 
 
+# ── S49: Restaurant Picker fleet integration ─────────────────────────────────────────────────
+
+
+def _restaurant_genre_options(restaurants, selected):
+    genres = sorted({r["genre"] for r in restaurants if r["genre"]})
+    opts = [f'<option value="any"{" selected" if selected == "any" else ""}>any</option>']
+    opts += [f'<option value="{esc(g)}"{" selected" if g == selected else ""}>{esc(g)}</option>'
+             for g in genres]
+    return "".join(opts)
+
+
+def render_restaurants_pick(query):
+    genre = (query.get("genre") or ["any"])[0]
+    conn = restaurants_common.connect(readonly=True)
+    try:
+        people = restaurants_common.list_people(conn)
+        all_restaurants = restaurants_common.list_restaurants(conn)
+        given_attendees = query.get("attendee")
+        attendee_ids = (given_attendees if given_attendees is not None
+                         else [p["id"] for p in people if p["is_default_attendee"]])
+        ranked = []
+        if attendee_ids:
+            candidates = restaurants_common.candidates_with_scores(conn, attendee_ids, genre)
+            ranked = restaurants_common.rank_restaurants(candidates, datetime.datetime.now())
+        picks = restaurants_common.recent_picks(conn, limit=MAX_PICK_HISTORY_ROWS)
+    finally:
+        conn.close()
+
+    picked_name = (query.get("picked") or [""])[0]
+    banner = (f'<p class="note">Logged tonight\'s pick: {esc(picked_name)}.</p>'
+              if picked_name else "")
+
+    if not people:
+        person_block = '<p class="note">No people configured yet -- add them via the Android app.</p>'
+    else:
+        person_block = "".join(
+            f'<label style="margin-right:12px"><input type="checkbox" name="attendee" '
+            f'value="{esc(p["id"])}"{" checked" if p["id"] in attendee_ids else ""}> '
+            f'{esc(p["name"])}</label>' for p in people)
+    genre_options = _restaurant_genre_options(all_restaurants, genre)
+    filter_form = (
+        '<form method="get">'
+        '<input type="hidden" name="mode" value="pick">'
+        f'<p class="note">{person_block}</p>'
+        f'<select name="genre">{genre_options}</select> '
+        '<button type="submit">Rank restaurants</button></form>'
+    )
+
+    if not people:
+        ranked_html = '<p class="empty">No people configured -- nothing to rank for.</p>'
+    elif not attendee_ids:
+        ranked_html = '<p class="empty">Select at least one attendee above.</p>'
+    elif not ranked:
+        ranked_html = '<p class="empty">Nothing open right now matches this filter.</p>'
+    else:
+        rows = []
+        for c in ranked:
+            r = c["restaurant"]
+            avg = f'{c["avg_score"]:.1f}' if c["avg_score"] is not None else "unrated"
+            open_until = c["open_until"].strftime("%H:%M") if c["open_until"] else ""
+            pick_form = (
+                '<form method="post" action="/restaurants/pick" style="display:inline">'
+                f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+                f'<input type="hidden" name="restaurant_id" value="{esc(r["id"])}">'
+                f'<input type="hidden" name="genre_filter" value="{esc(genre)}">'
+                + "".join(f'<input type="hidden" name="attendee" value="{esc(a)}">'
+                          for a in attendee_ids)
+                + '<button type="submit">Pick this</button></form>'
+            )
+            rows.append([esc(r["name"]), esc(r["genre"] or ""), avg, open_until,
+                         f'{c["rank_score"]:.2f}', pick_form])
+        ranked_html = table(["name", "genre", "avg score", "open until", "rank score", ""],
+                            rows, numeric={2, 4})
+
+    history_rows = []
+    for p in picks:
+        names_by_id = {person["id"]: person["name"] for person in people}
+        attendee_names = ", ".join(names_by_id.get(a, a) for a in p["attendee_person_ids"])
+        history_rows.append([when(p["picked_at"]), esc(p["restaurant_name"]),
+                              esc(attendee_names), esc(p["genre_filter"] or "any"),
+                              esc(p["logged_via"])])
+    history_html = table(["when", "restaurant", "attendees", "genre", "via"], history_rows)
+
+    return (banner + filter_form
+            + '<h3 class="mkt-sec">Tonight\'s ranking</h3>' + ranked_html
+            + '<h3 class="mkt-sec">Recent picks</h3>' + history_html)
+
+
+def render_restaurants_manage(query):
+    saved_n = None
+    try:
+        saved_n = int((query.get("saved") or [""])[0])
+    except ValueError:
+        pass
+    banner = ""
+    if saved_n is not None:
+        banner = (f'<p class="note">Saved {saved_n} row(s).</p>' if saved_n
+                  else '<p class="note">No changes to save.</p>')
+
+    conn = restaurants_common.connect(readonly=True)
+    try:
+        restaurants = restaurants_common.list_restaurants(conn)[:MAX_RESTAURANT_ROWS]
+    finally:
+        conn.close()
+    if not restaurants:
+        return banner + '<p class="empty">No restaurants yet -- add one via Discovery review.</p>'
+
+    rows = []
+    for i, r in enumerate(restaurants):
+        name_cell = (f'<input type="hidden" name="restaurant_id_{i}" value="{esc(r["id"])}">'
+                     f'<input type="hidden" name="orig_name_{i}" value="{esc(r["name"])}">'
+                     f'<input type="text" name="name_{i}" value="{esc(r["name"])}" size="20">')
+        genre_cell = (f'<input type="hidden" name="orig_genre_{i}" value="{esc(r["genre"] or "")}">'
+                      f'<input type="text" name="genre_{i}" value="{esc(r["genre"] or "")}" size="14">')
+        hours_cell = (f'<input type="hidden" name="orig_hours_{i}" value="{esc(r["hours_raw"] or "")}">'
+                      f'<input type="text" name="hours_{i}" value="{esc(r["hours_raw"] or "")}" size="26">')
+        rows.append([name_cell, genre_cell, hours_cell,
+                     f'<span class="pill">{esc(r["genre_source"])}</span>',
+                     esc(r["hours_source"] or ""), "yes" if r["user_added"] else "no",
+                     esc(r["address"] or "")])
+    table_html = table(["name", "genre", "hours", "genre source", "hours source", "user-added",
+                        "address"], rows)
+    note = ('<p class="note">Editing genre never changes its tracked source (osm/user) -- the '
+            'Android app\'s own edit screen doesn\'t either. Editing hours marks them '
+            'user-sourced and clears the last-fetched stamp, so a future refresh won\'t '
+            'silently overwrite a manual correction without noticing it changed.</p>')
+    form = (
+        '<form method="post" action="/restaurants/manage_bulk">'
+        f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+        f'<input type="hidden" name="row_count" value="{len(restaurants)}">'
+        f'{table_html}<p class="note"><button type="submit">Save changes</button></p></form>'
+    )
+    return banner + note + form
+
+
+def render_restaurants_discovery(query):
+    conn = restaurants_common.connect(readonly=True)
+    try:
+        people = restaurants_common.list_people(conn)
+        suggestions = restaurants_common.all_pending_discovery_suggestions(conn)[:MAX_DISCOVERY_ROWS]
+        research = restaurants_common.pending_research_requests(conn)[:MAX_RESEARCH_ROWS]
+        restaurants_by_id = {r["id"]: r for r in restaurants_common.list_restaurants(conn)}
+    finally:
+        conn.close()
+
+    disc_rows = []
+    for i, c in enumerate(suggestions):
+        select_cell = f'<input type="checkbox" name="select_{i}" value="1">'
+        # Falsy-but-real values (osm_id/latitude/longitude 0) must not fall through "or ''" to
+        # blank -- a longitude straddling the prime meridian is unlikely for this household but
+        # not impossible, and esc(None) already renders "" on its own without that fallback.
+        hidden = (
+            f'<input type="hidden" name="osm_type_{i}" value="{esc(c.get("osm_type"))}">'
+            f'<input type="hidden" name="osm_id_{i}" value="{esc(c.get("osm_id"))}">'
+            f'<input type="hidden" name="name_{i}" value="{esc(c.get("name"))}">'
+            f'<input type="hidden" name="genre_{i}" value="{esc(c.get("genre"))}">'
+            f'<input type="hidden" name="latitude_{i}" value="{esc(c.get("latitude"))}">'
+            f'<input type="hidden" name="longitude_{i}" value="{esc(c.get("longitude"))}">'
+            f'<input type="hidden" name="address_{i}" value="{esc(c.get("address"))}">'
+            f'<input type="hidden" name="hours_raw_{i}" value="{esc(c.get("hours_raw"))}">'
+        )
+        score_cells = "".join(
+            f'<input type="number" name="score_{i}_{esc(p["id"])}" min="1" max="10" '
+            f'style="width:3em" placeholder="{esc(p["name"])}" title="{esc(p["name"])}"> '
+            for p in people)
+        disc_rows.append([select_cell + hidden, esc(c.get("name") or ""),
+                          esc(c.get("genre") or ""), esc(c.get("address") or ""),
+                          esc(c.get("genre_filter") or "any"), score_cells or "(no people yet)"])
+    disc_bulk_bar = (
+        '<p class="note">'
+        '<button type="button" data-select="all">select all</button> '
+        '<button type="button" data-select="none">select none</button> '
+        '<span data-count>0</span> selected &nbsp; '
+        '<button type="submit" name="action" value="add_selected" data-needs-selection disabled>'
+        'Add selected</button> '
+        '<button type="submit" name="action" value="dismiss_selected" data-needs-selection disabled>'
+        'Dismiss selected</button></p>'
+    )
+    if suggestions:
+        disc_table = table(["", "name", "genre", "address", "search genre", "scores (optional)"],
+                           disc_rows)
+        disc_form = (
+            '<form method="post" action="/restaurants/discovery_bulk">'
+            f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+            f'<input type="hidden" name="row_count" value="{len(suggestions)}">'
+            f'{disc_bulk_bar}{disc_table}{disc_bulk_bar}</form>'
+        )
+    else:
+        disc_form = '<p class="empty">Nothing new to review.</p>'
+
+    research_rows = []
+    for i, r in enumerate(research):
+        has_restaurant = r["restaurant_id"] is not None
+        existing = restaurants_by_id.get(r["restaurant_id"]) if has_restaurant else None
+        select_cell = (f'<input type="checkbox" name="select_{i}" value="1">' if has_restaurant
+                       else '<span class="pill">new place -- not yet creatable</span>')
+        hidden = f'<input type="hidden" name="request_id_{i}" value="{esc(r["id"])}">'
+        research_rows.append([
+            select_cell + hidden, esc(r["requested_name"]),
+            esc(existing["name"] if existing else "(new place)"), esc(r["proposed_genre"] or ""),
+            esc(r["proposed_source_citation"] or ""), esc(r["created_at"])])
+    research_bulk_bar = (
+        '<p class="note">'
+        '<button type="button" data-select="all">select all</button> '
+        '<button type="button" data-select="none">select none</button> '
+        '<span data-count>0</span> selected &nbsp; '
+        '<button type="submit" name="action" value="approve_selected" data-needs-selection disabled>'
+        'Approve selected</button> '
+        '<button type="submit" name="action" value="reject_selected" data-needs-selection disabled '
+        'data-confirm="Reject {n} selected research request(s)?">Reject selected</button></p>'
+    )
+    if research:
+        research_table = table(["", "requested", "matches", "proposed genre", "source",
+                                "requested at"], research_rows)
+        research_form = (
+            '<form method="post" action="/restaurants/research_bulk">'
+            f'<input type="hidden" name="csrf" value="{esc(CSRF_TOKEN)}">'
+            f'<input type="hidden" name="row_count" value="{len(research)}">'
+            f'{research_bulk_bar}{research_table}{research_bulk_bar}</form>'
+        )
+    else:
+        research_form = ('<p class="empty">Nothing pending -- this queue is fed by '
+                         'hermes-restaurants-research.py (build order Phase 6, not yet built).'
+                         '</p>')
+
+    return ('<h3 class="mkt-sec">Discovery review</h3>'
+            '<p class="note">"Add selected" creates a new restaurant from a cached Overpass '
+            'candidate, optionally scored per person in the same action. "Dismiss selected" '
+            'hides it for good -- once dismissed, stays dismissed.</p>' + disc_form
+            + '<h3 class="mkt-sec">Research requests</h3>'
+            '<p class="note">Approving commits the proposed genre onto the matched restaurant; '
+            'a request for a brand-new place (no local row yet) can only be rejected until '
+            'build order Phase 6 exists to create one.</p>' + research_form)
+
+
+def page_restaurants(query=None):
+    query = query or {}
+    mode = (query.get("mode") or [""])[0]
+    if mode not in ("manage", "discovery"):
+        mode = "pick"
+    if not restaurants_common.RESTAURANTS_DB.exists():
+        # connect(readonly=True) correctly refuses to auto-create a missing file (Phase 1's own
+        # "a bug in a read path cannot write to a store it has no business writing to"), and this
+        # page must not paper over that by calling connect(readonly=False) from a GET -- every
+        # other route here holds "a GET never changes state" as a real security property, not a
+        # convenience. Without this check, all three tabs would each independently raise the same
+        # OperationalError, caught and hidden behind three redundant section() error boxes -- a
+        # real first-run gap found live (an empty, truly fresh DB path) before landing this page.
+        return shell("Restaurants", '<p class="empty">No restaurants database exists at this '
+                     'path yet -- nothing has written to it. connect(readonly=False) creates it '
+                     'automatically on first use (an Android sync once build order Phase 5 '
+                     'lands, hermes-restaurants-api.py once Phase 4 lands, or a one-off manual '
+                     "connect() on this host) -- until then there's nothing for this page to "
+                     'show.</p>')
+    tabs = (
+        '<p class="mode-tabs">'
+        + ('<span class="active">Pick</span>' if mode == "pick"
+           else '<a href="/restaurants?mode=pick">Pick</a>')
+        + ('<span class="active">Manage</span>' if mode == "manage"
+           else '<a href="/restaurants?mode=manage">Manage</a>')
+        + ('<span class="active">Discovery</span>' if mode == "discovery"
+           else '<a href="/restaurants?mode=discovery">Discovery</a>')
+        + '</p>'
+    )
+    if mode == "manage":
+        body = tabs + section("Restaurants -- Manage", "", lambda: render_restaurants_manage(query))
+    elif mode == "discovery":
+        body = tabs + section("Restaurants -- Discovery", "", lambda: render_restaurants_discovery(query))
+    else:
+        body = tabs + section("Restaurants -- Pick", "", lambda: render_restaurants_pick(query))
+    return shell("Restaurants", body)
+
+
 # ── server ────────────────────────────────────────────────────────────────────────────────────
 
 ROUTES = {
@@ -3235,6 +3544,7 @@ ROUTES = {
     "/market/company": page_market_company,
     "/status": page_system_status,
     "/budget": page_budget,
+    "/restaurants": page_restaurants,
 }
 
 
@@ -3303,11 +3613,11 @@ class Handler(BaseHTTPRequestHandler):
                                            f'{esc(type(exc).__name__)}: {esc(exc)}</div>'))
 
     def do_POST(self):
-        """This service's only four write routes.
+        """This service's eight write routes (four budget/market, four S49 restaurants).
 
         A GET never changes state — every write arrives here as a form POST, so a link, a
         prefetch or a crawler cannot add a monitored ticker or bulk-save budget rows.
-        Body-length cap and CSRF check are shared by all four routes below; only the field names
+        Body-length cap and CSRF check are shared by every route below; only the field names
         and the action taken differ. /budget/classify_bulk (direct operator request, 4.2.0)
         replaced the original one-form-per-row /budget/classify: the whole visible page of rows
         now posts as one indexed form (source_N/txn_id_N/bucket_N/field_N/reviewed_N/select_N,
@@ -3317,13 +3627,19 @@ class Handler(BaseHTTPRequestHandler):
         AI Review's approve_selected/reject_selected actions. /budget/rescan (4.4.0, the same
         operator request that added labels) carries no row data at all -- it sweeps every
         transaction in the database through the correction caches, so its only fields are the
-        CSRF token and return_to."""
+        CSRF token and return_to. /restaurants/pick (S49 Phase 3) is the one single-row action
+        here, not a bulk form -- "run tonight's pick" only ever picks one restaurant at a time.
+        /restaurants/manage_bulk follows classify_bulk's own indexed-row diff-against-orig shape.
+        /restaurants/discovery_bulk and /restaurants/research_bulk follow review_bulk's indexed
+        select_N/action shape for their own add_selected/dismiss_selected and
+        approve_selected/reject_selected pairs."""
         parsed = urllib.parse.urlparse(self.path)
         if not self._authed():
             return
         path = parsed.path.rstrip("/")
         if path not in ("/market/monitor/add", "/budget/classify_bulk", "/budget/review_bulk",
-                         "/budget/rescan"):
+                         "/budget/rescan", "/restaurants/pick", "/restaurants/manage_bulk",
+                         "/restaurants/discovery_bulk", "/restaurants/research_bulk"):
             self._send(404, shell("Not found", '<p class="empty">No such route.</p>'))
             return
         try:
@@ -3345,13 +3661,14 @@ class Handler(BaseHTTPRequestHandler):
             # maliciously) large.
             self.close_connection = True
             self._redirect("/market?monitor=badaction" if path == "/market/monitor/add"
-                           else "/budget")
+                           else "/restaurants" if path.startswith("/restaurants/") else "/budget")
             return
         form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
         if not csrf_ok(self.headers, (form.get("csrf") or [""])[0]):
             log(f"{path} refused: CSRF check failed from {self.address_string()} "
                 f"(Sec-Fetch-Site={self.headers.get('Sec-Fetch-Site')!r})")
             self._redirect("/market?monitor=csrf" if path == "/market/monitor/add"
+                           else "/restaurants?csrf=1" if path.startswith("/restaurants/")
                            else "/budget?csrf=1")
             return
 
@@ -3537,6 +3854,155 @@ class Handler(BaseHTTPRequestHandler):
                             f"&resolved={proposals_resolved}")
             return
 
+        if path == "/restaurants/pick":
+            restaurant_id = (form.get("restaurant_id") or [""])[0].strip()
+            genre_filter = (form.get("genre_filter") or ["any"])[0]
+            attendee_ids = form.get("attendee") or []
+            who = tailnet_identity(self.headers)
+            picked_name = ""
+            if restaurant_id:
+                conn = restaurants_common.connect(readonly=False)
+                try:
+                    row = conn.execute("SELECT name FROM restaurants WHERE id = ?",
+                                        (restaurant_id,)).fetchone()
+                    if row is not None:
+                        picked_name = row[0]
+                        restaurants_common.log_pick(conn, restaurant_id, attendee_ids,
+                                                     genre_filter, "fleetops")
+                finally:
+                    conn.close()
+            log(f"/restaurants/pick: restaurant_id={restaurant_id!r} picked_name={picked_name!r} "
+                f"by {who or 'unidentified'}")
+            qs = urllib.parse.urlencode(
+                {"mode": "pick", "genre": genre_filter, "picked": picked_name,
+                 "attendee": attendee_ids}, doseq=True)
+            self._redirect(f"/restaurants?{qs}")
+            return
+
+        if path == "/restaurants/manage_bulk":
+            try:
+                row_count = int((form.get("row_count") or ["0"])[0])
+            except ValueError:
+                row_count = 0
+            who = tailnet_identity(self.headers)
+            changed = 0
+            conn = restaurants_common.connect(readonly=False)
+            try:
+                for i in range(row_count):
+                    restaurant_id = (form.get(f"restaurant_id_{i}") or [""])[0].strip()
+                    if not restaurant_id:
+                        continue  # a malformed/truncated row is skipped, not fatal to the rest
+                    name = (form.get(f"name_{i}") or [""])[0]
+                    orig_name = (form.get(f"orig_name_{i}") or [""])[0]
+                    genre = (form.get(f"genre_{i}") or [""])[0]
+                    orig_genre = (form.get(f"orig_genre_{i}") or [""])[0]
+                    hours_raw = (form.get(f"hours_{i}") or [""])[0]
+                    orig_hours = (form.get(f"orig_hours_{i}") or [""])[0]
+                    if ((name.strip(), genre.strip(), hours_raw.strip())
+                            == (orig_name.strip(), orig_genre.strip(), orig_hours.strip())):
+                        continue  # nothing in this row actually changed from what was rendered
+                    if restaurants_common.update_restaurant_fields(conn, restaurant_id, name,
+                                                                     genre, hours_raw):
+                        changed += 1
+            finally:
+                conn.close()
+            log(f"/restaurants/manage_bulk: {changed} of {row_count} row(s) changed by "
+                f"{who or 'unidentified'}")
+            self._redirect(f"/restaurants?mode=manage&saved={changed}")
+            return
+
+        if path == "/restaurants/discovery_bulk":
+            action = (form.get("action") or [""])[0]
+            try:
+                row_count = int((form.get("row_count") or ["0"])[0])
+            except ValueError:
+                row_count = 0
+            who = tailnet_identity(self.headers)
+            changed = 0
+            conn = restaurants_common.connect(readonly=False)
+            try:
+                for i in range(row_count):
+                    if (form.get(f"select_{i}") or [""])[0] != "1":
+                        continue
+                    osm_type = (form.get(f"osm_type_{i}") or [""])[0].strip() or None
+                    osm_id_raw = (form.get(f"osm_id_{i}") or [""])[0].strip()
+                    osm_id = int(osm_id_raw) if osm_id_raw.lstrip("-").isdigit() else None
+                    if action == "dismiss_selected":
+                        if osm_type and osm_id is not None:
+                            restaurants_common.dismiss_suggestion(conn, osm_type, osm_id)
+                            changed += 1
+                        continue
+                    if action != "add_selected":
+                        continue
+                    lat_raw = (form.get(f"latitude_{i}") or [""])[0].strip()
+                    lon_raw = (form.get(f"longitude_{i}") or [""])[0].strip()
+                    candidate = {
+                        "name": (form.get(f"name_{i}") or [""])[0].strip(),
+                        "genre": (form.get(f"genre_{i}") or [""])[0].strip() or None,
+                        "osm_type": osm_type,
+                        "osm_id": osm_id,
+                        "latitude": float(lat_raw) if lat_raw else None,
+                        "longitude": float(lon_raw) if lon_raw else None,
+                        "address": (form.get(f"address_{i}") or [""])[0].strip() or None,
+                        "hours_raw": (form.get(f"hours_raw_{i}") or [""])[0].strip() or None,
+                    }
+                    # One optional number input per known person, named score_<row>_<person_id>
+                    # by render_restaurants_discovery() -- "add-with-scores" (design doc §7.3).
+                    # find_discovery_match() already excludes a just-added candidate from future
+                    # suggestions once its osm_type/osm_id match a real row, so no separate
+                    # dismiss_suggestion() call is needed here the way Kotlin's own add() makes.
+                    prefix = f"score_{i}_"
+                    scores = {}
+                    for key, values in form.items():
+                        if not key.startswith(prefix):
+                            continue
+                        raw = (values[0] if values else "").strip()
+                        if not raw:
+                            continue
+                        try:
+                            scores[key[len(prefix):]] = int(raw)
+                        except ValueError:
+                            pass  # a non-numeric score input is dropped, not fatal to the add
+                    restaurants_common.add_discovery_candidate(conn, candidate, scores=scores)
+                    changed += 1
+            finally:
+                conn.close()
+            log(f"/restaurants/discovery_bulk: action={action!r} {changed} of {row_count} row(s) "
+                f"by {who or 'unidentified'}")
+            self._redirect(f"/restaurants?mode=discovery&saved={changed}")
+            return
+
+        if path == "/restaurants/research_bulk":
+            action = (form.get("action") or [""])[0]
+            try:
+                row_count = int((form.get("row_count") or ["0"])[0])
+            except ValueError:
+                row_count = 0
+            who = tailnet_identity(self.headers)
+            changed = 0
+            conn = restaurants_common.connect(readonly=False)
+            try:
+                for i in range(row_count):
+                    if (form.get(f"select_{i}") or [""])[0] != "1":
+                        continue
+                    request_id = (form.get(f"request_id_{i}") or [""])[0].strip()
+                    if not request_id:
+                        continue
+                    if action == "approve_selected":
+                        if restaurants_common.approve_research_request(conn, request_id,
+                                                                         who or "unidentified"):
+                            changed += 1
+                    elif action == "reject_selected":
+                        if restaurants_common.reject_research_request(conn, request_id,
+                                                                        who or "unidentified"):
+                            changed += 1
+            finally:
+                conn.close()
+            log(f"/restaurants/research_bulk: action={action!r} {changed} of {row_count} row(s) "
+                f"by {who or 'unidentified'}")
+            self._redirect(f"/restaurants?mode=discovery&saved={changed}")
+            return
+
     def _redirect(self, location):
         """POST -> redirect -> GET, so a decision is never replayed by a refresh or a back button.
         The outcome travels as a fixed code, never as text, so nothing from the URL is rendered."""
@@ -3558,7 +4024,9 @@ def main():
     log(f"listening on {BIND}:{PORT} "
         f"(reports read-only; write routes /market/monitor/add [armed], /budget/classify_bulk "
         f"[armed -- finance.db], /budget/review_bulk [armed -- finance.db], /budget/rescan "
-        f"[armed -- finance.db])")
+        f"[armed -- finance.db], /restaurants/pick [armed -- restaurants.db], "
+        f"/restaurants/manage_bulk [armed -- restaurants.db], /restaurants/discovery_bulk "
+        f"[armed -- restaurants.db], /restaurants/research_bulk [armed -- restaurants.db])")
     ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
 
 

@@ -1,6 +1,6 @@
 # Firmament Fleet Benchmark Suite — Target Design
 
-**Version:** 1.20.0
+**Version:** 1.21.0
 
 **Status:** S39a cleared, Phases A-B-C-D(6.6) all executed (2026-10-22/23/24) — operator reviewed the
 gap list (§4) and phasing (§10), approved proceeding; schema unification (§7), the two
@@ -118,14 +118,16 @@ any one script, is the source of truth for which suites get a speed column at al
 
 ## 4. Gaps — roles and questions with no accuracy ground truth today
 
-Ten real gaps: the original six, found by cross-checking the role list above against §2's existing
+Eleven real gaps: the original six, found by cross-checking the role list above against §2's existing
 coverage, plus two more (7-8) found in a 2026-10-20 follow-up pass that asked a narrower question — not
 "which roles have no accuracy ground truth" but "does any existing or proposed suite test the coder role
 family on tasks actually shaped like this fleet's own real work" — plus two more (9-10) found later,
 each the same "role already covered, this specific capability on it isn't" shape as 7-8, surfaced not by
 a dedicated pass but by live-verifying an unrelated build that happened to exercise `dispatch` in a way
-no existing suite measures. These are the actual new benchmark designs this proposal adds (§6); everything
-else in §2 stays as is — gaps 9-10 are named, not yet built, consistent with "evaluated does not mean
+no existing suite measures, plus one more (11) found while designing a new capability rather than
+verifying an existing one — the first gap in this document with no live role or deployment to anchor to
+yet. These are the actual new benchmark designs this proposal adds (§6); everything
+else in §2 stays as is — gaps 9-11 are named, not yet built, consistent with "evaluated does not mean
 built."
 
 1. **`super` as log analyst has no correctness ground truth at all.** S11 explicitly scoped "the log
@@ -202,6 +204,18 @@ built."
     car-loan payment (`hermes-finance-sync.py` 1.2.1's own changelog), caught only because that build's own
     live-verification pass checked a singleton re-classification before trusting the batch result. Nothing
     in this document measures categorization accuracy for this role/domain today.
+
+11. **Restaurant Picker's planned LLM-research fallback for restaurants Overpass can't tag cleanly has
+    no ground truth anywhere in this document, found 2026-12-13 while designing its fleet integration
+    (`../RestaurantPickerApp/RESTAURANT_PICKER_INTEGRATION_DESIGN.md` §6).** The design proposes a gated
+    propose/approve pipeline — modeled directly on this fleet's own `exercise_research_requests`/AI-Review
+    shape — for restaurants whose OSM cuisine tag is missing or unusable: a web-search fallback for a
+    defensible genre estimate, written to a review queue, never auto-committed to `restaurants.genre`.
+    No existing suite covers this: it isn't `dispatch`'s routing or categorization work (gaps 9-10), and
+    it isn't any of the coder/log-analyst/vision/muse/digest roles. Unlike gaps 9-10, **not yet built or
+    even assigned a backend role** — this is a `[DECIDED]`-wanted feature with no implementation yet, so
+    there is no live deployment date to anchor the gap to. Revisit once the fallback is actually built and
+    a specific role/model is assigned to run it.
 
 ---
 
@@ -871,3 +885,4 @@ live in-repo, in the same NAS path `history.jsonl` already uses, or elsewhere, b
 | 1.18.3 | 2026-12-04 | Filled the 1.18.2 candidate hash, now that the Phase 57 fix is committed as `e680faf`. |
 | 1.19.0 | 2026-12-08 | Direct operator instruction ("make sure the Matrix chat channel is still active") led to fixing `dispatch`'s live deployment on `homed13` — a dead config URL, a dispatcher streaming bug, and the discovery that the role's vLLM backend had never been started with tool-calling enabled at all (see `HermesAgentV6/Migration_Plan.md` 1.16.0 for the full fix). Benchmark-evaluation call: needed, unlike the coder-family calls above. Added gap 9 (§4): `dispatch`'s existing Tier 1 coverage (`fleet_dispatch_routing`) scores routing/classification accuracy only; tool-calling correctness for that role — deciding when to call a tool, picking the right one, producing well-formed arguments — has no ground truth anywhere in this document and could not have had any before today, since the capability itself didn't work until this fix enabled it. Not added to §6.7/§6.8's candidate tables — this isn't `coder`/`coder2` work. No suite built yet; gap named, not closed, consistent with "evaluated does not mean built." |
 | 1.20.0 | 2026-12-10 | Benchmark-evaluation call, revised after `FINANCE_TRACKER_DESIGN.md` S47d was actually built and live-verified (that doc's own 1.18.0): originally called "not needed" on the assumption that S47d's categorization fallback would be purely advisory, same as S38h's tag-scout. Live verification found otherwise — a high-confidence verdict auto-applies straight to `finance.db`'s `transactions.category` with no human in the loop, and a real near-miss was found doing so (a batched call misattributing one transaction's own rationale onto a different position, nearly auto-applying `'Transfer'` onto a real car-loan payment, `hermes-finance-sync.py` 1.2.1). Added gap 10 (§4), same shape as gap 9: `dispatch`'s existing Tier 1 coverage (`fleet_dispatch_routing`) scores 12-way chat-routing accuracy, not personal-finance transaction categorization, a different label space and domain with no ground truth here. Also corrected §4's own stale opening count ("Eight real gaps"), never updated when gap 9 landed — now states ten and names gaps 9-10's own distinct origin (surfaced by live-verifying unrelated builds, not a dedicated gap-finding pass). Not added to §6.7/§6.8's candidate tables — this isn't `coder`/`coder2` work. No suite built yet; gap named, not closed. |
+| 1.21.0 | 2026-12-13 | Benchmark-evaluation call per `RESTAURANT_PICKER_INTEGRATION_DESIGN.md`'s own §9: direct operator decision confirmed the design's optional §6 LLM-research fallback (for restaurants Overpass can't tag cleanly) is wanted, making it a genuinely new capability. Added gap 11 (§4) — unlike gaps 9-10, this gap has no live role or deployment to anchor to yet, since the capability itself isn't built. Corrected §4's own opening count from "Ten" to "Eleven." Not added to §6.7/§6.8's candidate tables — not `coder`/`coder2` work. No suite built yet; gap named, not closed, consistent with "evaluated does not mean built." |
