@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-14) — its backend-call except tuple now admits RuntimeError, so an answerless
+# reply from hermes_benchmark_common.extract_reply() (1.8.0, via this suite's common module) is
+# recorded as an error row instead of crashing the run. No other change; scoring is unchanged.
 #
 # 1.1.0 (2026-11-16) — split into this thin CLI wrapper plus tools/hermes_coder_build_common.py
 # (the task corpus, prompt construction, and scoring), so the GEPA skill-optimization harness
@@ -113,7 +117,7 @@ def main():
             raw = call_backend(args.endpoint, args.model,
                                 build_prompt(task["path"], task["requirement"], has_fixture))
             response_text = strip_code_fence(raw)
-        except (urllib.error.URLError, OSError, KeyError, IndexError) as exc:
+        except (urllib.error.URLError, OSError, KeyError, IndexError, RuntimeError) as exc:
             log(f"[{task['id']}] call failed: {exc}")
             rows.append({"task": task["id"], "status": "error", "detail": str(exc)})
             continue

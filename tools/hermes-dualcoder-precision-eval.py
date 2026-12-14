@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-14) — an answerless backend reply (empty content, typically finish_reason=length
+# when a reasoning model spends the whole max_tokens allowance on reasoning tokens) used to be
+# returned as "" and graded by this suite's own scorer as if it were a real model answer. The
+# call now goes through hermes_benchmark_common.extract_reply() (1.8.0), which raises instead --
+# hermes_rag_common.router_chat()'s own long-standing rule, which these copies never followed.
+# The caller's except tuple admits RuntimeError, so such a reply is recorded as an error row and
+# the run continues, the same way a connection failure already was. Found while checking this
+# harness against the one model the fleet now hosts (GLM-5.3-Flash, TensorFold TP2, spark:8020);
+# the defect itself is older and engine-independent. No scoring logic changed.
 #
 # Initial version (2026-10-23) — S39 Phase C (FLEET_BENCHMARK_DESIGN.md S6.5), after S39a's
 # sign-off. New tool. 6 cases (the project's own already-documented, already-operator-verified
@@ -188,7 +198,7 @@ def call_backend(endpoint, model, system_prompt, user_content, max_tokens=2000, 
                                   method="POST", headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode())
-    return data["choices"][0]["message"]["content"].strip()
+    return bc.extract_reply(data, model)
 
 
 def main():
@@ -220,7 +230,7 @@ def main():
         content = f"Function:\n{code}\n\nStatic analysis findings:\n{findings_text}"
         try:
             review = call_backend(args.endpoint, "coder", prompt, content)
-        except (urllib.error.URLError, OSError, KeyError, IndexError) as exc:
+        except (urllib.error.URLError, OSError, KeyError, IndexError, RuntimeError) as exc:
             log(f"[{case_id}] call failed: {exc}")
             rows.append({"case": case_id, "has_findings": has_findings, "verdict": "error",
                          "error": str(exc)})

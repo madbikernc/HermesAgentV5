@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-14) — an answerless backend reply (empty content, typically finish_reason=length
+# when a reasoning model spends the whole max_tokens allowance on reasoning tokens) used to be
+# returned as "" and graded by this suite's own scorer as if it were a real model answer. The
+# call now goes through hermes_benchmark_common.extract_reply() (1.8.0), which raises instead --
+# hermes_rag_common.router_chat()'s own long-standing rule, which these copies never followed.
+# The caller's except tuple admits RuntimeError, so such a reply is recorded as an error row and
+# the run continues, the same way a connection failure already was. Found while checking this
+# harness against the one model the fleet now hosts (GLM-5.3-Flash, TensorFold TP2, spark:8020);
+# the defect itself is older and engine-independent. No scoring logic changed.
 #
 # 1.1.0 (2026-11-17) -- DEFAULT_FIX_SYSTEM_PROMPT replaced with the winning candidate from
 # Phase 3's real GEPA fix campaign (HermesAgentV6 IMPLEMENTATION_PLAN.md GLM-5.3-Flash
@@ -32,10 +42,14 @@ import importlib.util
 import json
 import re
 import subprocess
+import sys
 import urllib.request
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import hermes_benchmark_common as bc  # noqa: E402  (sibling module; TOOLS on path above)
+
 REPO = TOOLS.parent
 
 
@@ -322,7 +336,7 @@ def call_backend(endpoint, model, messages, max_tokens=4000, timeout=180, extra_
                                   method="POST", headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode())
-    return data["choices"][0]["message"]["content"].strip()
+    return bc.extract_reply(data, model)
 
 
 DEFAULT_FIX_SYSTEM_PROMPT = """You are fixing a reported bug in a real file from this fleet's own tools/services. You will be given only a symptom -- a description of observed misbehavior, never a diagnosis and never the fix. Your job is to produce the corrected version of the code excerpt that exhibits the bug.
