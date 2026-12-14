@@ -1,0 +1,35 @@
+[Unit]
+Description=hermes-fitness-api - fleet-hosted JSON API for the fitness tracker's Android sync worker
+Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-fitness-api/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pmoney
+Group=pmoney
+# TLS is terminated by `tailscale serve`, the identical pattern hermes-fleetops-ui.service /
+# hermes-restaurants-api.service already use -- this process must stay loopback-only, or there
+# would be a plaintext way in beside the encrypted one. Same as hermes-restaurants-api.py, this
+# service has no Basic Auth at all (see hermes-fitness-api.py's own 1.0.0 header for why that's a
+# deliberate design decision, not an oversight) -- tailnet membership alone is this service's
+# access boundary, so the loopback-only bind matters even more here, not less.
+Environment=FITNESS_API_BIND=127.0.0.1
+Environment=FITNESS_API_PORT=8108
+Environment=FITNESS_DB=/mnt/hermes-data/fitness/fitness.db
+ExecStart=/usr/bin/python3 /home/pmoney/HermesAgentV5/tools/hermes-fitness-api.py
+Restart=on-failure
+RestartSec=10s
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true
+# The one write grant this service needs: fitness.db itself. Scoped to the one directory that
+# needs it, same "as narrow as systemd allows" rule every sibling fleet service's own DB grant
+# already follows -- the rest of /mnt/hermes-data stays untouched by this unit.
+ReadWritePaths=/mnt/hermes-data/fitness
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

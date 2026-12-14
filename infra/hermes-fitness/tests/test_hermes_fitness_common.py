@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
+#
+# 1.3.0 (2026-12-13) -- coverage for hermes_fitness_common.py 1.3.0 (S50 Build order Phase 4):
+# insert_new_individual_from_phone/update_individual_profile_from_phone (a fresh phone-minted
+# individual's sync_version=0, a version-matched update applying and bumping it, a stale
+# base_sync_version being a silent no-op, an unknown individual_id refused); merge_bodyweight_entry
+# (both entries stored, the individuals.bodyweight_kg cache following the latest push, a
+# late-arriving historical backfill never regressing that cache, and a repeat push of the same
+# (individual_id, recorded_at) moment replacing rather than duplicating); log_activity_from_phone
+# (server-side calorie computation against the exercise's *current* met_value, a repeat
+# client_uuid push deduplicated rather than failing, and both an unknown individual and an unknown
+# exercise_type refused outright); set_goal_from_phone (a plain insert with sync_version=0, and a
+# second, later-updated_at row for the same individual/period/metric landing as a second row with
+# no merge logic, per this function's own documented simplification); pull_changes (a since=None
+# first sync returning every individual, exercise_types/schedules always returned in full
+# regardless of since, a since in the far future returning no incremental rows, and a since set to
+# an earlier point in the same test run still picking up rows pushed after it).
 #
 # 1.2.0 (2026-12-13) -- coverage for hermes_fitness_common.py 1.2.0 (S50 Build order Phase 3):
 # unresearched_requests (a fresh request is the only unresearched row, already-decided ones
@@ -307,6 +323,126 @@ def main():
           "210.0 actual against a 500 target",
           with_goal == [{"period": "daily", "metric": "calories", "target": 500,
                           "actual": summary["today"]["calories"]}], with_goal)
+
+    print("\n[hermes-fitness-api.py's push side: insert_new_individual_from_phone/"
+          "update_individual_profile_from_phone]")
+    phone_id = mod2.insert_new_individual_from_phone(con, "Phone Person", 72.0, "imperial")
+    phone_row = con.execute(
+        "SELECT display_name, bodyweight_kg, unit_prefs, sync_version FROM individuals "
+        "WHERE id = ?", (phone_id,)).fetchone()
+    check("a phone-originated individual lands with sync_version=0 and its given fields",
+          phone_row == ("Phone Person", 72.0, "imperial", 0), phone_row)
+    update_applied = mod2.update_individual_profile_from_phone(
+        con, phone_id, "Phone Person (renamed)", "metric", 0)
+    after_update = con.execute(
+        "SELECT display_name, unit_prefs, sync_version FROM individuals WHERE id = ?",
+        (phone_id,)).fetchone()
+    check("a version-matched profile update applies and bumps sync_version",
+          update_applied is True and after_update == ("Phone Person (renamed)", "metric", 1),
+          after_update)
+    check("a second update against the now-stale base_sync_version=0 is a silent no-op",
+          mod2.update_individual_profile_from_phone(con, phone_id, "Stale Write", "metric", 0)
+          is False)
+    check("...and the row is unchanged by the refused stale write",
+          con.execute("SELECT display_name FROM individuals WHERE id = ?",
+                       (phone_id,)).fetchone()[0] == "Phone Person (renamed)")
+    check("updating a nonexistent individual_id is also refused",
+          mod2.update_individual_profile_from_phone(con, "no-such-id", "x", "metric", 0)
+          is False)
+
+    print("\n[merge_bodyweight_entry: the individual's own entries win outright]")
+    mod2.merge_bodyweight_entry(con, phone_id, "2026-12-01T00:00:00+00:00", 73.0)
+    mod2.merge_bodyweight_entry(con, phone_id, "2026-12-10T00:00:00+00:00", 71.0)
+    history = con.execute(
+        "SELECT recorded_at, bodyweight_kg FROM bodyweight_history WHERE individual_id = ? "
+        "ORDER BY recorded_at", (phone_id,)).fetchall()
+    check("both bodyweight entries are stored, newest and oldest alike",
+          history == [("2026-12-01T00:00:00+00:00", 73.0), ("2026-12-10T00:00:00+00:00", 71.0)],
+          history)
+    check("individuals.bodyweight_kg cache follows the most recent entry pushed (73.0 -> 71.0)",
+          con.execute("SELECT bodyweight_kg FROM individuals WHERE id = ?",
+                       (phone_id,)).fetchone()[0] == 71.0)
+    mod2.merge_bodyweight_entry(con, phone_id, "2026-11-01T00:00:00+00:00", 999.0)
+    check("a late-arriving historical backfill is stored but never regresses the cached current "
+          "weight backwards",
+          con.execute("SELECT bodyweight_kg FROM individuals WHERE id = ?",
+                       (phone_id,)).fetchone()[0] == 71.0)
+    replayed = mod2.merge_bodyweight_entry(con, phone_id, "2026-12-10T00:00:00+00:00", 70.5)
+    check("re-pushing the same (individual_id, recorded_at) moment replaces rather than "
+          "duplicating it",
+          replayed is True
+          and con.execute("SELECT COUNT(*) FROM bodyweight_history WHERE individual_id = ?",
+                           (phone_id,)).fetchone()[0] == 3
+          and con.execute("SELECT bodyweight_kg FROM individuals WHERE id = ?",
+                           (phone_id,)).fetchone()[0] == 70.5)
+
+    print("\n[log_activity_from_phone: append-only activity_log, dedup on client_uuid]")
+    phone_client_uuid = uuid.uuid4().hex
+    logged_ok = mod2.log_activity_from_phone(
+        con, phone_id, exercise_id, now, 20, None, None, None, "android", phone_client_uuid)
+    phone_logged = con.execute(
+        "SELECT duration_minutes, computed_calories, logged_via, client_uuid FROM activity_log "
+        "WHERE client_uuid = ?", (phone_client_uuid,)).fetchone()
+    current_met = con.execute("SELECT met_value FROM exercise_types WHERE id = ?",
+                               (exercise_id,)).fetchone()[0]
+    expected_calories = mod2.calories_for_activity(current_met, 70.5, 20)
+    check("a phone-logged activity computes calories server-side from the cached bodyweight",
+          logged_ok is True and phone_logged[:3] == (20, expected_calories, "android")
+          and abs(phone_logged[1] - expected_calories) < 1e-9, phone_logged)
+    replay_ok = mod2.log_activity_from_phone(
+        con, phone_id, exercise_id, now, 20, None, None, None, "android", phone_client_uuid)
+    count_after_replay = con.execute(
+        "SELECT COUNT(*) FROM activity_log WHERE client_uuid = ?",
+        (phone_client_uuid,)).fetchone()[0]
+    check("re-pushing the same client_uuid is treated as success without duplicating the row",
+          replay_ok is True and count_after_replay == 1, count_after_replay)
+    check("an unknown individual_id is refused outright, writing nothing",
+          mod2.log_activity_from_phone(
+              con, "no-such-id", exercise_id, now, 20, None, None, None, "android",
+              uuid.uuid4().hex) is False)
+    check("an unknown exercise_type_id is refused outright, writing nothing",
+          mod2.log_activity_from_phone(
+              con, phone_id, "no-such-exercise", now, 20, None, None, None, "android",
+              uuid.uuid4().hex) is False)
+
+    print("\n[set_goal_from_phone: a plain insert, letting active_goal_progress's own "
+          "ORDER BY updated_at DESC decide recency]")
+    phone_goal_id = mod2.set_goal_from_phone(con, phone_id, "daily", "calories", 600, None)
+    phone_goal_row = con.execute(
+        "SELECT individual_id, period, metric, target_value, sync_version FROM goals "
+        "WHERE id = ?", (phone_goal_id,)).fetchone()
+    check("a phone-set goal lands with the given fields and sync_version=0",
+          phone_goal_row == (phone_id, "daily", "calories", 600.0, 0), phone_goal_row)
+    later_goal_id = mod2.set_goal_from_phone(
+        con, phone_id, "daily", "calories", 700, None,
+        updated_at="2099-01-01T00:00:00+00:00")
+    check("a later-updated_at goal row for the same individual/period/metric is simply another "
+          "row -- no merge logic, the existing read path decides recency",
+          con.execute("SELECT COUNT(*) FROM goals WHERE individual_id = ?",
+                      (phone_id,)).fetchone()[0] == 2
+          and later_goal_id != phone_goal_id)
+
+    print("\n[pull_changes: hermes-fitness-api.py's GET /sync/pull]")
+    full_pull = mod2.pull_changes(con, since=None)
+    check("a first sync (since=None) returns every individual created so far",
+          {i["id"] for i in full_pull["individuals"]} == {individual_id, second_id, phone_id},
+          [i["id"] for i in full_pull["individuals"]])
+    check("exercise_types/schedules come back in full regardless of since, per this module's own "
+          "documented schema-gap workaround",
+          len(full_pull["exercise_types"]) == len(mod2.COMPENDIUM_SEED) + 1, full_pull.keys())
+    check("server_time is present on every pull response",
+          "server_time" in full_pull and full_pull["server_time"], full_pull.get("server_time"))
+    far_future_pull = mod2.pull_changes(con, since="2099-01-01T00:00:00+00:00")
+    check("a since far in the future returns no individuals/goals/activity_log/bodyweight rows "
+          "(exercise_types/schedules are the sole, documented exception)",
+          far_future_pull["individuals"] == [] and far_future_pull["goals"] == []
+          and far_future_pull["activity_log"] == [] and far_future_pull["bodyweight_history"] == [],
+          far_future_pull)
+    incremental_pull = mod2.pull_changes(con, since=now)
+    check("a since of this test's own early 'now' timestamp still picks up the later "
+          "phone-originated individual/goals pushed after it",
+          any(i["id"] == phone_id for i in incremental_pull["individuals"])
+          and len(incremental_pull["goals"]) == 2, incremental_pull["goals"])
 
     con.close()
 

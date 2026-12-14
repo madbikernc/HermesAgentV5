@@ -1,5 +1,35 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
+#
+# 1.3.0 (2026-12-13) -- S50 Build order Phase 4: the read/write surface hermes-fitness-api.py
+# needs. pull_changes() mirrors hermes_restaurants_common.py's own function of the same name --
+# individuals/goals/bodyweight_history/activity_log filtered by their own timestamp column
+# against `since`; exercise_types/schedules returned in FULL every time instead, since neither
+# table's Phase 1 schema has an updated_at column to filter on, and both are small/bounded
+# (62 seeded rows, a handful of schedules per household) so sending the whole table every pull
+# is cheap -- sidesteps a real latent gap rather than adding a migration neither table otherwise
+# needs: filtering exercise_types by created_at would silently hide an existing row's own edit
+# (FleetopsUI's exercises_bulk never touches that column) from every client's next incremental
+# pull. exercise_research_requests is deliberately not pulled at all, phone-authored/write-only
+# in v1, the identical asymmetry restaurant_research_requests already has. Five push-side writes:
+# insert_new_individual_from_phone()/update_individual_profile_from_phone() mirror
+# hermes_restaurants_common.py's insert_new_person_from_phone()/update_person_from_phone()
+# (the same version-gated edit shape, Sec.6a's recency-first/phone-fallback rule for
+# display_name/unit_prefs) -- bodyweight_kg is deliberately excluded from the profile-edit path,
+# since that field has its own, different conflict rule. merge_bodyweight_entry() is that
+# different rule's own writer: Sec.6a's "the individual's own entries win outright, no recency
+# check" bucket -- INSERT OR REPLACE on the table's existing (individual_id, recorded_at)
+# primary key, no version comparison at all, since there's only one legitimate writer.
+# log_activity_from_phone() computes calories server-side via calories_for_activity() (Sec.2's
+# own one-calculation-path rule), refusing rather than guessing when the individual's cached
+# bodyweight or the exercise_type is unknown; dedups on activity_log's own client_uuid UNIQUE
+# constraint, same shape merge_pick_log_entry() uses for pick_log. set_goal_from_phone() is
+# simpler than Sec.6a's own "recency decides, fleet wins only a literal tie" rule sounds: goals
+# has no single mutable row to version-gate at all (active_goal_progress() already reads
+# `ORDER BY updated_at DESC LIMIT 1`), so a plain new row lets that existing read path decide
+# recency with no merge code needed here -- the literal-tie fallback is named as a real, open
+# simplification rather than silently resolved, since FleetopsUI has no goal-write path to race
+# against yet (Sec.5 point 1's own note).
 #
 # 1.2.0 (2026-12-13) -- S50 Build order Phase 3: the four functions hermes-fitness-research.py
 # needs. unresearched_requests() is that tool's own input queue (status='pending', distinct from
@@ -566,3 +596,167 @@ def active_goal_progress(con, individual_id, summary=None, now=None):
         results.append({"period": period, "metric": metric, "target": target_value,
                          "actual": actual})
     return results
+
+
+# ---------------------------------------------------------------------------
+# hermes-fitness-api.py's own read/write surface -- Sec.4/Sec.6/Sec.6a, S50 Build order Phase 4.
+# ---------------------------------------------------------------------------
+
+def pull_changes(con, since):
+    """hermes-fitness-api.py's GET /sync/pull -- every row whose own timestamp column is
+    strictly greater than `since` (an ISO-8601 UTC string, the same lexical ordering _now_iso()
+    already relies on), or everything when `since` is empty/None -- a first sync. See this
+    module's own 1.3.0 header note for why exercise_types/schedules are returned whole instead of
+    filtered, and why exercise_research_requests is never pulled at all."""
+    since = since or ""
+
+    def rows_since(table, ts_column, columns):
+        rows = con.execute(
+            f"SELECT {','.join(columns)} FROM {table} WHERE {ts_column} > ? ORDER BY {ts_column}",
+            (since,)).fetchall()
+        return [dict(zip(columns, row)) for row in rows]
+
+    exercise_type_columns = [d[0] for d in con.execute("SELECT * FROM exercise_types LIMIT 0").description]
+    schedule_columns = [d[0] for d in con.execute("SELECT * FROM schedules LIMIT 0").description]
+    return {
+        "server_time": _now_iso(),
+        "individuals": rows_since(
+            "individuals", "updated_at",
+            ["id", "display_name", "bodyweight_kg", "unit_prefs", "created_at", "sync_version",
+             "updated_at"]),
+        "exercise_types": [dict(zip(exercise_type_columns, row))
+                            for row in con.execute("SELECT * FROM exercise_types").fetchall()],
+        "schedules": [dict(zip(schedule_columns, row))
+                      for row in con.execute("SELECT * FROM schedules").fetchall()],
+        "goals": rows_since(
+            "goals", "updated_at",
+            ["id", "individual_id", "period", "metric", "target_value", "for_date", "created_at",
+             "sync_version", "updated_at"]),
+        "bodyweight_history": rows_since(
+            "bodyweight_history", "recorded_at", ["individual_id", "recorded_at", "bodyweight_kg"]),
+        "activity_log": rows_since(
+            "activity_log", "created_at",
+            ["id", "individual_id", "exercise_type_id", "started_at", "duration_minutes",
+             "distance", "reps", "watts", "computed_calories", "calc_method", "logged_via",
+             "client_uuid", "created_at"]),
+    }
+
+
+def insert_new_individual_from_phone(con, display_name, bodyweight_kg, unit_prefs):
+    """Push-side create for the app-level "pick-a-name... on first launch" identification
+    mechanism Sec.6 proposes -- the Android client (Build order Phase 5, not yet built) may need
+    to mint a brand-new individual entirely from its own first-run flow, the same gap
+    hermes_restaurants_common.py's insert_new_person_from_phone() closes for
+    PeopleRepository.add(). Always mints a fresh server-side id. Returns the new individual's id."""
+    individual_id = uuid.uuid4().hex
+    now = _now_iso()
+    con.execute(
+        "INSERT INTO individuals (id, display_name, bodyweight_kg, unit_prefs, created_at, "
+        "sync_version, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+        (individual_id, display_name.strip(), bodyweight_kg, unit_prefs or "metric", now, now))
+    con.commit()
+    return individual_id
+
+
+def update_individual_profile_from_phone(con, individual_id, display_name, unit_prefs,
+                                          base_sync_version):
+    """Push-side counterpart to the fleet-authored individual row -- Sec.6a's own
+    recency-first/phone-fallback conflict rule for display_name/unit_prefs. Same version-gated
+    shape as hermes_restaurants_common.py's update_person_from_phone(): only applies when the
+    row's current sync_version still equals base_sync_version (what the phone had when it
+    started editing); otherwise a silent no-op, and the phone's next pull overwrites its own
+    now-stale local edit. Returns False if the row doesn't exist or the version has already
+    moved, True if applied. bodyweight_kg is deliberately untouched here -- that field has a
+    completely different conflict rule, handled only by merge_bodyweight_entry() below."""
+    row = con.execute(
+        "SELECT 1 FROM individuals WHERE id = ? AND sync_version = ?",
+        (individual_id, base_sync_version)).fetchone()
+    if row is None:
+        return False
+    con.execute(
+        "UPDATE individuals SET display_name = ?, unit_prefs = ?, sync_version = sync_version + 1, "
+        "updated_at = ? WHERE id = ?",
+        (display_name.strip(), unit_prefs, _now_iso(), individual_id))
+    con.commit()
+    return True
+
+
+def merge_bodyweight_entry(con, individual_id, recorded_at, bodyweight_kg):
+    """Push-side write for bodyweight_history -- Sec.6a's "the individual's own entries about
+    themselves win outright, no recency check" bucket: only one legitimate writer (the person
+    themself), so unlike every version-gated function above, this never compares against an
+    existing value at all. INSERT OR REPLACE on the table's own (individual_id, recorded_at)
+    primary key makes a repeat push of the exact same moment idempotent (a correction to that
+    timestamp's value, not a duplicate row). Also refreshes individuals.bodyweight_kg -- the
+    "current weight" cache calories_for_activity() calls read via log_activity_from_phone() --
+    but only when this entry is at least as recent as whatever's already on record, so a
+    late-arriving historical backfill can never regress that cache backwards. Always returns
+    True; there's no reject case for this bucket."""
+    con.execute(
+        "INSERT OR REPLACE INTO bodyweight_history (individual_id, recorded_at, bodyweight_kg) "
+        "VALUES (?, ?, ?)", (individual_id, recorded_at, bodyweight_kg))
+    latest = con.execute(
+        "SELECT recorded_at FROM bodyweight_history WHERE individual_id = ? "
+        "ORDER BY recorded_at DESC LIMIT 1", (individual_id,)).fetchone()
+    if latest and latest[0] == recorded_at:
+        con.execute("UPDATE individuals SET bodyweight_kg = ? WHERE id = ?",
+                     (bodyweight_kg, individual_id))
+    con.commit()
+    return True
+
+
+def log_activity_from_phone(con, individual_id, exercise_type_id, started_at, duration_minutes,
+                             distance, reps, watts, logged_via, client_uuid):
+    """Push-side write for activity_log -- Sec.6a's "append-only logs merge by union" bucket,
+    deduplicated on the table's own client_uuid UNIQUE constraint rather than a value
+    comparison, the identical shape hermes_restaurants_common.py's merge_pick_log_entry() uses
+    for pick_log. Computes calories server-side via calories_for_activity() (Sec.2's own
+    one-calculation-path [DECIDED] call) using the individual's currently-cached bodyweight_kg
+    and the exercise_type's met_value. Refuses (returns False, writes nothing) when either the
+    individual's bodyweight or the exercise_type is unknown, rather than guessing a default that
+    would silently mis-compute a real calorie count. A re-push of an already-applied client_uuid
+    is caught as an IntegrityError and treated as success (True) -- idempotent, not a failure,
+    since the row it would have inserted already exists."""
+    row = con.execute("SELECT bodyweight_kg FROM individuals WHERE id = ?",
+                       (individual_id,)).fetchone()
+    if row is None or row[0] is None:
+        return False
+    bodyweight_kg = row[0]
+    met_row = con.execute("SELECT met_value FROM exercise_types WHERE id = ?",
+                           (exercise_type_id,)).fetchone()
+    if met_row is None:
+        return False
+    calories = calories_for_activity(met_row[0], bodyweight_kg, duration_minutes)
+    try:
+        con.execute(
+            "INSERT INTO activity_log (id, individual_id, exercise_type_id, started_at, "
+            "duration_minutes, distance, reps, watts, computed_calories, calc_method, "
+            "logged_via, client_uuid, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'met', ?, ?, ?)",
+            (uuid.uuid4().hex, individual_id, exercise_type_id, started_at, duration_minutes,
+             distance, reps, watts, calories, logged_via, client_uuid, _now_iso()))
+    except sqlite3.IntegrityError:
+        return True  # already applied by an earlier push of the same client_uuid
+    con.commit()
+    return True
+
+
+def set_goal_from_phone(con, individual_id, period, metric, target_value, for_date,
+                         updated_at=None):
+    """Push-side write for goals -- Sec.6a's "recency decides first... fleet wins only a literal
+    tie" bucket, simpler in practice than that rule sounds: this table has no single mutable row
+    to version-gate at all (active_goal_progress() already reads `ORDER BY updated_at DESC LIMIT
+    1`), so a plain new row lets that existing read path decide recency with no merge logic
+    needed here -- every push is just another row, fleet-authored or phone-authored alike, and
+    whichever has the latest updated_at wins the next read. The literal-tie fallback is named as
+    a real, open simplification rather than silently resolved: FleetopsUI has no goal-write path
+    at all today (Sec.5 point 1's own note -- goal *setting* is deliberately the Android app's
+    job, never this page's), so there is no actual second writer to arbitrate against yet.
+    Returns the new row's id."""
+    goal_id = uuid.uuid4().hex
+    now = updated_at or _now_iso()
+    con.execute(
+        "INSERT INTO goals (id, individual_id, period, metric, target_value, for_date, "
+        "created_at, sync_version, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+        (goal_id, individual_id, period, metric, target_value, for_date, now, now))
+    con.commit()
+    return goal_id
