@@ -1,0 +1,13 @@
+[Unit]
+Description=Periodic sweep of exercise_research_requests for hermes-fitness-research.py
+
+[Timer]
+# Every 4 hours, same cadence and same reasoning as hermes-restaurants-research.timer: these
+# requests are rare (an individual manually registering one new exercise type), so there's no
+# reason to run it every few minutes, but a flagged exercise should not sit un-researched for
+# most of a day either. A free, revisable default, not a measured requirement.
+OnCalendar=*-*-* 00,04,08,12,16,20:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

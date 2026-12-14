@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-13) -- coverage for hermes_fitness_common.py 1.2.0 (S50 Build order Phase 3):
+# unresearched_requests (a fresh request is the only unresearched row, already-decided ones
+# aren't); resolve_existing_met_by_exact_name (an exact normalized match's met_value/citation/
+# name, case/punctuation/whitespace-insensitivity, a genuinely-new name's None, and two rows
+# sharing one normalized name also resolving to None rather than guessing); mark_research_result/
+# mark_research_no_match (both applying against a still-pending row, both refusing an
+# already-'researched' row, and a 'no_match' row staying out of pending_research_requests()'s own
+# queue).
 #
 # 1.1.0 (2026-12-13) -- coverage for hermes_fitness_common.py 1.1.0 (S50 Build order Phase 2):
 # list_individuals/add_individual; list_exercise_types/update_exercise_type (including the
@@ -195,6 +204,65 @@ def main():
           mod2.reject_research_request(con, req2_id, "tester") is True)
     check("...and a second rejection of the same, now-'rejected' request is refused",
           mod2.reject_research_request(con, req2_id, "tester") is False)
+
+    print("\n[hermes-fitness-research.py's own input queue: unresearched_requests]")
+    check("req_id/req2_id are already decided ('approved'/'rejected'), so neither is unresearched",
+          mod2.unresearched_requests(con) == [], mod2.unresearched_requests(con))
+    unresearched_id = mod2.create_research_request(con, "Rope climbing", individual_id)
+    unresearched = mod2.unresearched_requests(con)
+    check("a freshly created request is the one and only unresearched row",
+          [r["id"] for r in unresearched] == [unresearched_id], unresearched)
+    check("its own requested_name/requested_by_individual_id/created_at come through",
+          unresearched[0]["requested_name"] == "Rope climbing"
+          and unresearched[0]["requested_by_individual_id"] == individual_id, unresearched[0])
+
+    print("\n[resolve_existing_met_by_exact_name: the Compendium-first shortcut]")
+    exact_match = mod2.resolve_existing_met_by_exact_name(con, "Squats (edited)")
+    check("an exact (normalized) name match against exercise_types returns its met_value/"
+          "citation/name", exact_match == (5.5, mod2.CITATION, "Squats (edited)"), exact_match)
+    fuzzy_case = mod2.resolve_existing_met_by_exact_name(con, "  squats (EDITED)!! ")
+    check("the match is case/punctuation/whitespace-insensitive, same as the real normalizer",
+          fuzzy_case == exact_match, fuzzy_case)
+    check("a genuinely new name has no match at all -- None, not a guess",
+          mod2.resolve_existing_met_by_exact_name(con, "Rope climbing") is None)
+    con.execute(
+        "INSERT INTO exercise_types (id, name, category, met_value, input_mode, "
+        "default_duration_minutes, status, source, created_at) VALUES "
+        "('dup-id', 'Squats (edited)', 'Other', 9.9, 'duration_only', 30, 'approved', "
+        "'compendium', '2026-12-13T00:00:00+00:00')")
+    con.commit()
+    check("two rows sharing the same normalized name is ambiguous -- also None, not a guess",
+          mod2.resolve_existing_met_by_exact_name(con, "Squats (edited)") is None)
+    con.execute("DELETE FROM exercise_types WHERE id = 'dup-id'")
+    con.commit()
+
+    print("\n[mark_research_result/mark_research_no_match: hermes-fitness-research.py's two "
+          "write paths]")
+    check("mark_research_result applies against a still-pending request",
+          mod2.mark_research_result(con, unresearched_id, 7.2, "a web citation") is True)
+    researched_row = con.execute(
+        "SELECT status, proposed_met_value, proposed_source_citation FROM "
+        "exercise_research_requests WHERE id = ?", (unresearched_id,)).fetchone()
+    check("...and flips status to 'researched' with the proposed value/citation recorded",
+          researched_row == ("researched", 7.2, "a web citation"), researched_row)
+    check("mark_research_result refuses a request that's no longer 'pending'",
+          mod2.mark_research_result(con, unresearched_id, 8.8, "ignored") is False)
+    check("mark_research_no_match refuses that same already-'researched' request too",
+          mod2.mark_research_no_match(con, unresearched_id, "ignored") is False)
+    check("the row the research tool already resolved no longer shows up as unresearched",
+          mod2.unresearched_requests(con) == [], mod2.unresearched_requests(con))
+
+    no_match_id = mod2.create_research_request(con, "Untraceable Activity", None)
+    check("mark_research_no_match applies against a still-pending request",
+          mod2.mark_research_no_match(con, no_match_id, "No web search results found.") is True)
+    no_match_row = con.execute(
+        "SELECT status, proposed_met_value, proposed_source_citation FROM "
+        "exercise_research_requests WHERE id = ?", (no_match_id,)).fetchone()
+    check("...and flips status to 'no_match' with proposed_met_value left NULL, the reason kept",
+          no_match_row == ("no_match", None, "No web search results found."), no_match_row)
+    check("a 'no_match' row never shows up in the operator's own pending_research_requests queue",
+          all(r["id"] != no_match_id for r in mod2.pending_research_requests(con)),
+          mod2.pending_research_requests(con))
 
     print("\n[schedules: list_schedules/add_schedule/delete_schedule]")
     sched_id = mod2.add_schedule(con, individual_id, exercise_id, "Mon,Wed,Fri", 30)

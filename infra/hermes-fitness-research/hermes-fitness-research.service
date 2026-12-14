@@ -1,0 +1,26 @@
+[Unit]
+Description=hermes-fitness-research - S50 Build order Phase 3: LLM-research fallback for exercise_research_requests
+Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-fitness-research/README.md
+RequiresMountsFor=/mnt/hermes-data
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pmoney
+Group=pmoney
+Environment=ROUTER_URL=http://10.129.1.16:8080
+Environment=FITNESS_DB=/mnt/hermes-data/fitness/fitness.db
+# TAVILY_API_KEY is fetched from Vaultwarden by the wrapper script below, never inlined here --
+# same reasoning hermes-restaurants-research.service's own comment already states for the
+# identical vault item.
+ExecStart=/home/pmoney/HermesAgentV5/tools/hermes-fitness-research-wrapper.sh
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true
+# The one write grant this tool needs: fitness.db itself, same scope
+# hermes-restaurants-research.service's own grant already uses for its own store.
+ReadWritePaths=/mnt/hermes-data/fitness
+StandardOutput=journal
+StandardError=journal

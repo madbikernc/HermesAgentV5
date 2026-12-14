@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-13) -- S50 Build order Phase 3: the four functions hermes-fitness-research.py
+# needs. unresearched_requests() is that tool's own input queue (status='pending', distinct from
+# pending_research_requests() above, which also includes status='researched' for the *operator's*
+# approve/reject queue) -- same split hermes_restaurants_common.py's own unresearched_requests()/
+# pending_research_requests() already draw. resolve_existing_met_by_exact_name() mirrors
+# hermes_restaurants_common.py's resolve_restaurant_id_by_exact_name(): a deliberately
+# conservative, exact-normalized-name-only match against exercise_types, letting the research
+# tool skip a web search/LLM call entirely when the answer's already known (Sec.4's own
+# "Compendium table first" step) -- 0 or 2+ matches return None rather than guessing, same
+# discipline. mark_research_result()/mark_research_no_match() are that tool's two write paths,
+# guarded to WHERE status='pending' so an already-processed or already-decided row can't be
+# silently reprocessed -- the same guard shape restaurants' own two functions use. Deliberately
+# unchanged: approve_research_request() still always inserts a brand-new exercise_types row and
+# still always takes an operator-supplied met_value/source_citation rather than committing a
+# proposal verbatim -- Phase 2's own manual-entry path stays exactly as capable as before, with
+# the research tool's proposed_met_value/proposed_source_citation now additionally pre-filling
+# those same inputs for the operator to accept, edit, or ignore (hermes-fleetops-ui.py 4.11.0).
 #
 # 1.1.0 (2026-12-13) -- S50 Build order Phase 2: the read/write surface the new FleetopsUI
 # /fitness page needs. list_individuals/add_individual back the individual selector -- nothing
@@ -41,6 +59,7 @@
 
 import datetime
 import os
+import re
 import sqlite3
 import urllib.parse
 import uuid
@@ -390,6 +409,79 @@ def reject_research_request(con, request_id, reviewed_by):
         "reviewed_at = ? WHERE id = ?", (reviewed_by, _now_iso(), request_id))
     con.commit()
     return True
+
+
+_APOSTROPHE_RE = re.compile(r"['’`]")
+
+
+def _normalize_name(name):
+    """Lowercase, apostrophes dropped (not fuzzy-matched), everything else non-alphanumeric
+    collapsed to single spaces -- deliberately simpler than
+    hermes_restaurants_common.py's normalize_name(), which also strips generic business-name
+    suffixes ("grill", "bistro") that have no exercise-name equivalent."""
+    base = name.lower()
+    base = _APOSTROPHE_RE.sub("", base)
+    base = "".join(ch if ch.isalnum() else " " for ch in base)
+    return re.sub(r"\s+", " ", base).strip()
+
+
+def resolve_existing_met_by_exact_name(con, requested_name):
+    """hermes-fitness-research.py's own Compendium-first step (Sec.4): an exact
+    _normalize_name()-match against exercise_types, so the research tool can skip a web
+    search/LLM call entirely when the value is already known. 0 matches (a genuinely new
+    exercise) and 2+ matches (an ambiguous name reused across categories) are treated the same
+    way on purpose -- neither guesses which one value to propose. Returns
+    (met_value, source_citation, matched_name) on exactly one match, else None."""
+    target = _normalize_name(requested_name)
+    matches = [
+        (row[0], row[1], row[2]) for row in
+        con.execute("SELECT met_value, source_citation, name FROM exercise_types").fetchall()
+        if _normalize_name(row[2]) == target
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def mark_research_result(con, request_id, met_value, source_citation):
+    """hermes-fitness-research.py's own success path -- records what it found (or what the
+    Compendium-first shortcut already knew) and flips status to 'researched' for the operator's
+    existing pending_research_requests()/approve_research_request() queue to pick up. Never
+    writes exercise_types directly -- Sec.4's own gate. Guarded to only apply from
+    status='pending', so an already-processed request can't be silently reprocessed. Returns True
+    if applied."""
+    cur = con.execute(
+        "UPDATE exercise_research_requests SET proposed_met_value = ?, "
+        "proposed_source_citation = ?, status = 'researched' WHERE id = ? AND status = 'pending'",
+        (met_value, source_citation, request_id))
+    con.commit()
+    return cur.rowcount > 0
+
+
+def mark_research_no_match(con, request_id, reason):
+    """hermes-fitness-research.py's own give-up path -- a search/LLM failure, an unparseable or
+    non-positive MET value, or an explicit "the model couldn't tell" verdict. Deliberately NOT
+    status='researched' with a null proposed_met_value: approve_research_request()'s own existing
+    guard already refuses a null/non-positive met_value, but pending_research_requests() would
+    still surface a 'researched'-with-nothing-to-propose row as if there were something to
+    review. A distinct terminal status, not read by pending_research_requests(), keeps that
+    structurally unreachable instead -- same reasoning
+    hermes_restaurants_common.py's mark_research_no_match() already states. Returns True if
+    applied."""
+    cur = con.execute(
+        "UPDATE exercise_research_requests SET proposed_source_citation = ?, status = 'no_match' "
+        "WHERE id = ? AND status = 'pending'", (reason, request_id))
+    con.commit()
+    return cur.rowcount > 0
+
+
+def unresearched_requests(con):
+    """hermes-fitness-research.py's own input queue -- every row still sitting at
+    create_research_request()'s own starting status, distinct from pending_research_requests()
+    above, which reads status IN ('pending', 'researched') for the *operator's* queue instead."""
+    rows = con.execute(
+        "SELECT id, requested_name, requested_by_individual_id, created_at FROM "
+        "exercise_research_requests WHERE status = 'pending' ORDER BY created_at").fetchall()
+    return [{"id": r[0], "requested_name": r[1], "requested_by_individual_id": r[2],
+             "created_at": r[3]} for r in rows]
 
 
 # ---------------------------------------------------------------------------

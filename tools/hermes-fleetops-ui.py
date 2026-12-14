@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-# Version: 4.10.0
+# Version: 4.11.0
+#
+# 4.11.0 (2026-12-13) — S50 Build order Phase 3: wires up hermes-fitness-research.py's own
+# proposed_met_value/proposed_source_citation onto the research-request table this file already
+# renders (4.9.0) -- those two inputs were always blank before, so a researched row's own
+# proposal was invisible until this fix; now both pre-fill with the tool's proposal (still
+# editable, still submitted through the same approve_research_request() call, which still always
+# takes whatever the operator's form actually holds, typed fresh or left as the proposal).
+# Register-new-exercise-type's own note text updated to match -- the automated research tool
+# named there as "doesn't exist yet" now does.
 #
 # 4.10.0 (2026-12-13) — direct operator request: "in any UI showing the address, show the
 # approximate distance according to the phone's GPS" -- the FleetopsUI half (the Android app's
@@ -3738,9 +3747,12 @@ def render_fitness_exercises(query):
         hidden = f'<input type="hidden" name="request_id_{i}" value="{esc(r["id"])}">'
         requester = next((ind["display_name"] for ind in individuals
                           if ind["id"] == r["requested_by_individual_id"]), "")
-        met_cell = f'<input type="number" step="0.1" name="met_value_{i}" size="5">'
+        met_value_attr = (f' value="{r["proposed_met_value"]}"'
+                          if r["proposed_met_value"] is not None else "")
+        met_cell = (f'<input type="number" step="0.1" name="met_value_{i}" size="5"'
+                   f'{met_value_attr}>')
         citation_cell = (f'<input type="text" name="source_citation_{i}" size="30" '
-                         f'placeholder="source">')
+                         f'placeholder="source" value="{esc(r["proposed_source_citation"] or "")}">')
         research_rows.append([select_cell + hidden, esc(r["requested_name"]), esc(requester),
                               met_cell, citation_cell, esc(r["created_at"])])
     research_bulk_bar = (
@@ -3768,9 +3780,9 @@ def render_fitness_exercises(query):
     return (banner
             + '<h3 class="mkt-sec">Exercise types</h3>' + manage_form
             + '<h3 class="mkt-sec">Register new exercise type</h3>'
-            '<p class="note">Creates a pending research request below -- approving it requires '
-            'typing a MET value directly, since the automated research tool (build order Phase '
-            "3) doesn't exist yet.</p>" + register_form
+            '<p class="note">Creates a pending research request below -- '
+            'hermes-fitness-research.py fills in a proposed MET value/citation automatically '
+            'when it runs; edit before approving, or submit as-is.</p>' + register_form
             + '<h3 class="mkt-sec">Pending research requests</h3>' + research_form)
 
 
@@ -4002,8 +4014,9 @@ class Handler(BaseHTTPRequestHandler):
         research_submit (S50 Phase 2) are single-row creates, same shape as /restaurants/pick.
         /fitness/exercises_bulk follows manage_bulk's own diff-against-orig shape.
         /fitness/research_bulk follows research_bulk's select_N/action shape, except
-        approve_selected also reads a per-row met_value_N/source_citation_N the operator types
-        inline -- the automated research tool (build order Phase 3) doesn't exist yet.
+        approve_selected also reads a per-row met_value_N/source_citation_N the operator can
+        type inline or accept as-is from hermes-fitness-research.py's own pre-filled proposal
+        (S50 Phase 3).
         /fitness/schedule_add and /fitness/schedule_delete are single-row creates/deletes, not
         bulk forms -- a schedule page lists few enough rows per person that one at a time is
         fine."""

@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 3.10.0
+# Version: 3.11.0
+#
+# 3.11.0 (2026-12-13) — coverage for hermes-fleetops-ui.py 4.11.0 (S50 Build order Phase 3's UI
+# wiring): a second fitness research request, pre-researched via mark_research_result() before
+# rendering, proving its proposed met_value/source_citation actually pre-fill the met_value_N/
+# source_citation_N inputs (a real gap -- those inputs were always blank before this fix, even
+# once a row had a real proposal); the still-unresearched Pickleball row (index 0, created first)
+# keeps no stray value attribute at all; and the register-new-exercise-type note names the real
+# tool instead of the superseded "doesn't exist yet" text.
 #
 # 3.10.0 (2026-12-13) — coverage for hermes-fleetops-ui.py 4.10.0's GPS-distance feature: direct
 # unit checks on the new address_cell() helper (both coordinates present wraps with data-lat/
@@ -2203,6 +2211,10 @@ def check_fitness(ui, tmp):
             "sync_version, updated_at) VALUES ('goal1', ?, 'daily', 'calories', 500, ?, 0, ?)",
             (individual_id, now, now))
         ui.fitness_common.create_research_request(conn, "Pickleball, competitive", individual_id)
+        researched_req_id = ui.fitness_common.create_research_request(conn, "Bicycling, moderate",
+                                                                        None)
+        ui.fitness_common.mark_research_result(conn, researched_req_id, 6.8,
+                                                 "hermes-fitness-research.py proposal")
         ui.fitness_common.add_schedule(conn, individual_id, exercise_type_id, "3x/week", 30)
         conn.commit()
         conn.close()
@@ -2232,6 +2244,18 @@ def check_fitness(ui, tmp):
         check("research review and exercise management are two INDEPENDENT bulk forms on the "
               "same page, same shape Restaurants' Discovery tab already established",
               exercises_html.count('action="/fitness/research_bulk"') == 1, exercises_html)
+        check("a researched row's proposed MET value/citation pre-fill the met_value/"
+              "source_citation inputs (S50 Phase 3) rather than sitting blank",
+              'value="6.8"' in exercises_html
+              and 'value="hermes-fitness-research.py proposal"' in exercises_html, exercises_html)
+        check("Pickleball's still-unresearched row (created first, so index 0) has no stray "
+              "value attribute on its met_value input at all",
+              '<input type="number" step="0.1" name="met_value_0" size="5">' in exercises_html,
+              exercises_html)
+        check("the register-new-exercise-type note names the real research tool, not 'doesn't "
+              "exist yet'",
+              "hermes-fitness-research.py" in exercises_html
+              and "doesn't exist yet" not in exercises_html, exercises_html)
 
         schedule_html = ui.render_fitness_schedule(individual_id, {})
         check("the seeded schedule entry renders with its real exercise name and recurrence",
