@@ -1,5 +1,32 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.1
+#
+# 1.8.1 (2026-12-14) — extract_reply() assumed every nested field it read was shaped as a dict:
+# `(data.get("error") or {}).get("message")` only falls back to `{}` when the value is missing or
+# falsy, not when it's a non-dict truthy value -- a backend/proxy returning `{"error": "rate
+# limited"}` (a string, a real shape for a non-strict OpenAI-compatible gateway) raised a bare
+# AttributeError instead of this function's own RuntimeError. The same gap existed for `choices[0]`
+# (a non-dict first choice, or `data` itself not a dict at all from a truly malformed body) and was
+# never actually fixed, only patched at the two spots a review happened to flag -- an uncaught
+# AttributeError still crashed the harness run, which is exactly the failure mode this function
+# exists to turn into a recorded error row instead. Closed once, at the boundary, rather than with
+# isinstance guards at each chained .get(): the whole body now runs inside one
+# try/except (AttributeError, TypeError, IndexError, KeyError), with this function's own
+# deliberate RuntimeErrors passed through unchanged above it. Covers every malformed shape this
+# function reads, including the ones no review has found yet, not just the two that were.
+#
+# 1.8.0 (2026-12-14) — extract_reply(), after a live check of the eval harnesses' shared
+# call_backend() against the one model this fleet actually hosts now (GLM-5.3-Flash, TensorFold
+# TP2, spark:8020 -- the V5 per-role llama.cpp backends are all stopped and hermes-router.service
+# has been disabled since 2026-12-07). The call path itself works unmodified; the defect found is
+# older and engine-independent: every call_backend()/call_chat() copy returned
+# choices[0].message.content.strip() unconditionally, so an empty reply was handed to the scorer
+# as a real model answer and graded (`unclear`) instead of being recorded as the backend failure
+# it is. hermes_rag_common.router_chat() has always raised on empty content instead -- this is
+# that same rule, in one place, for the five harness copies that disagreed with it. Truncation
+# with empty content is named as its own failure because a reasoning model can spend the whole
+# max_tokens allowance on reasoning tokens and emit no answer at all -- verified live, not
+# assumed (see the function's own docstring for the exact measurement).
 #
 # 1.7.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
 # "fleet_guard"/"fleet_guard_latency" are gone from ALL_SUITES (hermes-guard-eval.py, their only
@@ -769,3 +796,68 @@ def format_comparison(current: dict, previous: dict | None) -> str:
         lines.append(f"  {suite:14s} current={cur_v:.4f}  prior={prev_v:.4f}  "
                      f"delta={delta:+.4f} {arrow}")
     return "\n".join(lines)
+
+
+def extract_reply(data: dict, where: str = "backend") -> str:
+    """Pull the assistant text out of an OpenAI-compatible chat-completions response,
+    raising rather than returning a placeholder on any shape that isn't a real reply.
+
+    This is `hermes_rag_common.router_chat()`'s own long-standing principle ("Raises on any
+    failure or empty content rather than returning a placeholder, same principle as embed()")
+    lifted into one shared function, because the eval harnesses' own `call_backend()` copies
+    did NOT follow it -- they returned `data["choices"][0]["message"]["content"].strip()`
+    unconditionally, so an empty reply reached each harness's scorer as if it were a real
+    model answer. `judge_verdict()`/`parse_verdict()` then graded that empty string `unclear`
+    and wrote it into a results row: a backend failure recorded as a model judgment, which is
+    exactly what this project's "verify from raw output, never self-report" rule exists to
+    prevent.
+
+    The three failure shapes are named separately because they have different operator fixes:
+
+    - a 200 response carrying `error.message` -- the backend answered, semantically badly.
+    - truncation with nothing to show for it: `finish_reason == "length"` and empty content.
+      On a reasoning model the reasoning tokens can consume the entire `max_tokens` allowance
+      before any answer token is emitted. Measured live, not assumed: GLM-5.3-Flash under
+      TensorFold (spark, 2026-12-14) returns `content=''` with `finish_reason='length'` for
+      `max_tokens=8` at `reasoning_effort=max`. The fix is more `max_tokens` or less reasoning
+      effort, so the message says so.
+    - empty content for any other reason.
+
+    A `length` finish with NON-empty content is deliberately NOT an error here: a truncated
+    answer is still a real answer for a scorer to judge, and `hermes-latency-eval.py` truncates
+    on purpose to measure throughput. Callers that care read `finish_reason` themselves.
+
+    Every field access below assumes an OpenAI-compatible shape, which a live backend or proxy
+    is not guaranteed to deliver (a string-valued `error`, a non-dict `choices[0]`, a `data` that
+    isn't even a dict). Rather than isinstance-guard each one, the whole parse runs inside one
+    try/except below: any shape-mismatch exception becomes this function's own RuntimeError
+    instead of an uncaught AttributeError/TypeError/IndexError crashing the caller's run.
+    """
+    try:
+        err = (data.get("error") or {}).get("message")
+        if err:
+            raise RuntimeError(f"{where} returned an error: {err}")
+
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError(f"{where} returned no choices: {json.dumps(data)[:300]}")
+
+        content = ((choices[0].get("message") or {}).get("content") or "").strip()
+        if content:
+            return content
+
+        finish = choices[0].get("finish_reason")
+        if finish == "length":
+            reasoning_tokens = ((data.get("usage") or {}).get("completion_tokens_details")
+                                or {}).get("reasoning_tokens")
+            spent = f", {reasoning_tokens} of them reasoning tokens" if reasoning_tokens else ""
+            raise RuntimeError(
+                f"{where} hit max_tokens before emitting any answer (finish_reason=length{spent}) "
+                f"-- raise max_tokens, or lower the reasoning effort")
+        raise RuntimeError(f"{where} returned empty content (finish_reason={finish!r})")
+    except RuntimeError:
+        raise
+    except (AttributeError, TypeError, IndexError, KeyError) as exc:
+        raise RuntimeError(
+            f"{where} returned a malformed response ({exc.__class__.__name__}: {exc}): "
+            f"{json.dumps(data)[:300]}") from exc

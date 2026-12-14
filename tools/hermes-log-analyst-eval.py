@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 1.0.1
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-14) — an answerless backend reply (empty content, typically finish_reason=length
+# when a reasoning model spends the whole max_tokens allowance on reasoning tokens) used to be
+# returned as "" and graded by this suite's own scorer as if it were a real model answer. The
+# call now goes through hermes_benchmark_common.extract_reply() (1.8.0), which raises instead --
+# hermes_rag_common.router_chat()'s own long-standing rule, which these copies never followed.
+# The caller's except tuple admits RuntimeError, so such a reply is recorded as an error row and
+# the run continues, the same way a connection failure already was. Found while checking this
+# harness against the one model the fleet now hosts (GLM-5.3-Flash, TensorFold TP2, spark:8020);
+# the defect itself is older and engine-independent. No scoring logic changed.
 #
 # 1.0.1 (2026-11-04) — usage text only: the example endpoint was port 8088 (nano's, retired S13).
 # super is on 8095; log-analyst, the role this suite feeds, is on 8098.
@@ -276,7 +286,7 @@ def ask_super_direct(endpoint, prompt, source, text, max_tokens=800, timeout=180
                                   method="POST", headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode())
-    return data["choices"][0]["message"]["content"].strip()
+    return bc.extract_reply(data, "super")
 
 
 def main():
@@ -300,7 +310,7 @@ def main():
     for source, band, text, gold, facts in cases:
         try:
             reply = ask_super_direct(args.endpoint, prompt, source, text)
-        except (urllib.error.URLError, OSError, KeyError, IndexError) as exc:
+        except (urllib.error.URLError, OSError, KeyError, IndexError, RuntimeError) as exc:
             log(f"[{source}/{band}] call failed: {exc}")
             rows.append({"source": source, "band": band, "gold": gold, "verdict": "error",
                          "error": str(exc)})
