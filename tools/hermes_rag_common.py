@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 1.12.0
+# Version: 1.12.1
+#
+# 1.12.1 (2026-12-14) -- router_chat()'s response parsing shared the exact weakness just found
+# and fixed in tools/hermes_benchmark_common.py's extract_reply() (1.8.1), which was explicitly
+# modeled on this function's own "raises on any failure or empty content" line -- a string-shaped
+# `error` field, a non-dict `choices[0]`, or an empty `choices` list each raised a bare
+# AttributeError/IndexError instead of this function's own RuntimeError. Fixed the same way: the
+# parse (after the retry loop, which is unrelated and untouched) now runs inside one
+# try/except (AttributeError, TypeError, IndexError, KeyError), re-raising as RuntimeError with
+# the malformed body attached, while this function's own deliberate RuntimeErrors pass through
+# unchanged. No caller-visible change for a well-formed response.
 #
 # 1.12.0 (2026-12-08) -- direct operator request: embed/rerank backends moved off the Spark to
 # HomeD13 (CPU-only there) to relieve memory pressure blocking GLM-5.3-Flash. RERANK_TIMEOUT
@@ -451,13 +461,23 @@ def router_chat(messages, model: str = "super", timeout: int = 120, retries: int
                   f"({exc}), retrying in {delay:.0f}s", file=sys.stderr)
             time.sleep(delay)
             delay *= 2
-    err = result.get("error", {}).get("message")
-    if err:
-        raise RuntimeError(f"router error: {err}")
-    content = result.get("choices", [{}])[0].get("message", {}).get("content", "")
-    if not content:
-        raise RuntimeError(f"router returned no content: {result}")
-    return content
+    try:
+        err = (result.get("error") or {}).get("message")
+        if err:
+            raise RuntimeError(f"router error: {err}")
+        choices = result.get("choices") or []
+        if not choices:
+            raise RuntimeError(f"router returned no choices: {result}")
+        content = ((choices[0].get("message") or {}).get("content") or "")
+        if not content:
+            raise RuntimeError(f"router returned no content: {result}")
+        return content
+    except RuntimeError:
+        raise
+    except (AttributeError, TypeError, IndexError, KeyError) as exc:
+        raise RuntimeError(
+            f"router returned a malformed response ({exc.__class__.__name__}: {exc}): "
+            f"{result}") from exc
 
 
 def sanitize_llm_input(s: str, max_len: int = 4000) -> str:

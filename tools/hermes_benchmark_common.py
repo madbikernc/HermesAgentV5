@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-# Version: 1.8.0
+# Version: 1.8.1
+#
+# 1.8.1 (2026-12-14) — extract_reply() assumed every nested field it read was shaped as a dict:
+# `(data.get("error") or {}).get("message")` only falls back to `{}` when the value is missing or
+# falsy, not when it's a non-dict truthy value -- a backend/proxy returning `{"error": "rate
+# limited"}` (a string, a real shape for a non-strict OpenAI-compatible gateway) raised a bare
+# AttributeError instead of this function's own RuntimeError. The same gap existed for `choices[0]`
+# (a non-dict first choice, or `data` itself not a dict at all from a truly malformed body) and was
+# never actually fixed, only patched at the two spots a review happened to flag -- an uncaught
+# AttributeError still crashed the harness run, which is exactly the failure mode this function
+# exists to turn into a recorded error row instead. Closed once, at the boundary, rather than with
+# isinstance guards at each chained .get(): the whole body now runs inside one
+# try/except (AttributeError, TypeError, IndexError, KeyError), with this function's own
+# deliberate RuntimeErrors passed through unchanged above it. Covers every malformed shape this
+# function reads, including the ones no review has found yet, not just the two that were.
 #
 # 1.8.0 (2026-12-14) — extract_reply(), after a live check of the eval harnesses' shared
 # call_backend() against the one model this fleet actually hosts now (GLM-5.3-Flash, TensorFold
@@ -812,25 +826,38 @@ def extract_reply(data: dict, where: str = "backend") -> str:
     A `length` finish with NON-empty content is deliberately NOT an error here: a truncated
     answer is still a real answer for a scorer to judge, and `hermes-latency-eval.py` truncates
     on purpose to measure throughput. Callers that care read `finish_reason` themselves.
+
+    Every field access below assumes an OpenAI-compatible shape, which a live backend or proxy
+    is not guaranteed to deliver (a string-valued `error`, a non-dict `choices[0]`, a `data` that
+    isn't even a dict). Rather than isinstance-guard each one, the whole parse runs inside one
+    try/except below: any shape-mismatch exception becomes this function's own RuntimeError
+    instead of an uncaught AttributeError/TypeError/IndexError crashing the caller's run.
     """
-    err = (data.get("error") or {}).get("message")
-    if err:
-        raise RuntimeError(f"{where} returned an error: {err}")
+    try:
+        err = (data.get("error") or {}).get("message")
+        if err:
+            raise RuntimeError(f"{where} returned an error: {err}")
 
-    choices = data.get("choices") or []
-    if not choices:
-        raise RuntimeError(f"{where} returned no choices: {json.dumps(data)[:300]}")
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError(f"{where} returned no choices: {json.dumps(data)[:300]}")
 
-    content = ((choices[0].get("message") or {}).get("content") or "").strip()
-    if content:
-        return content
+        content = ((choices[0].get("message") or {}).get("content") or "").strip()
+        if content:
+            return content
 
-    finish = choices[0].get("finish_reason")
-    if finish == "length":
-        reasoning_tokens = ((data.get("usage") or {}).get("completion_tokens_details")
-                            or {}).get("reasoning_tokens")
-        spent = f", {reasoning_tokens} of them reasoning tokens" if reasoning_tokens else ""
+        finish = choices[0].get("finish_reason")
+        if finish == "length":
+            reasoning_tokens = ((data.get("usage") or {}).get("completion_tokens_details")
+                                or {}).get("reasoning_tokens")
+            spent = f", {reasoning_tokens} of them reasoning tokens" if reasoning_tokens else ""
+            raise RuntimeError(
+                f"{where} hit max_tokens before emitting any answer (finish_reason=length{spent}) "
+                f"-- raise max_tokens, or lower the reasoning effort")
+        raise RuntimeError(f"{where} returned empty content (finish_reason={finish!r})")
+    except RuntimeError:
+        raise
+    except (AttributeError, TypeError, IndexError, KeyError) as exc:
         raise RuntimeError(
-            f"{where} hit max_tokens before emitting any answer (finish_reason=length{spent}) "
-            f"-- raise max_tokens, or lower the reasoning effort")
-    raise RuntimeError(f"{where} returned empty content (finish_reason={finish!r})")
+            f"{where} returned a malformed response ({exc.__class__.__name__}: {exc}): "
+            f"{json.dumps(data)[:300]}") from exc

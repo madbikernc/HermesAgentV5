@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-14) -- added regression checks for extract_reply() (1.8.1) treating a malformed
+# response shape (string-valued error, non-dict choices[0], non-dict data) as a RuntimeError
+# rather than an uncaught AttributeError/TypeError -- the gap found in review of this file's own
+# 1.8.0 checks, which covered only the three documented failure shapes and never a malformed one.
 #
 # Offline checks for hermes_benchmark_common.extract_reply() (1.8.0, 2026-12-14) and for the
 # six eval-harness call sites now routed through it. No network, no live backend: the end-to-end
@@ -146,6 +151,26 @@ def main():
     check("an empty choices list raises", msg is not None, f"-- {msg!r}")
     msg = raises_runtime(bc.extract_reply, {}, "super")
     check("a response with no choices key at all raises", msg is not None, f"-- {msg!r}")
+
+    print("\n[extract_reply: a malformed shape raises RuntimeError, not a bare AttributeError]")
+    msg = raises_runtime(bc.extract_reply, {"error": "rate limited"}, "coder")
+    check("a string-valued error field raises RuntimeError, not AttributeError",
+          msg is not None and not msg.startswith("__WRONG_TYPE__"), f"-- got {msg!r}")
+    check("...the malformed body is visible in the message",
+          bool(msg) and "rate limited" in msg, f"-- {msg!r}")
+
+    msg = raises_runtime(bc.extract_reply, {"choices": ["not a dict"]}, "super")
+    check("a non-dict choices[0] raises RuntimeError, not AttributeError",
+          msg is not None and not msg.startswith("__WRONG_TYPE__"), f"-- got {msg!r}")
+
+    msg = raises_runtime(bc.extract_reply, None, "super")
+    check("data itself not being a dict raises RuntimeError, not AttributeError",
+          msg is not None and not msg.startswith("__WRONG_TYPE__"), f"-- got {msg!r}")
+
+    msg = raises_runtime(bc.extract_reply, {"choices": [{"message": "not a dict",
+                                                          "finish_reason": "stop"}]}, "super")
+    check("a non-dict message field raises RuntimeError, not AttributeError",
+          msg is not None and not msg.startswith("__WRONG_TYPE__"), f"-- got {msg!r}")
 
     print("\n[the harnesses' own call_backend() against a real local server]")
     srv, url = serve()
