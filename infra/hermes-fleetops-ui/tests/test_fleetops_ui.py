@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-# Version: 3.9.1
+# Version: 3.10.0
+#
+# 3.10.0 (2026-12-13) — coverage for hermes-fleetops-ui.py 4.10.0's GPS-distance feature: direct
+# unit checks on the new address_cell() helper (both coordinates present wraps with data-lat/
+# data-lon plus a trailing empty .dist-note span; either missing, or both, renders plain escaped
+# text unchanged from before this feature existed; the address text stays escaped either way), a
+# second seeded restaurant (r2, with real coordinates, named to sort after r1 so it doesn't shift
+# r1 off row index 0 and break existing manage_html checks) proving the wrapping shows up on a
+# real Manage-tab render alongside r1's still-plain address, the existing discovery_cache
+# candidate's own cached coordinates proving the same on Discovery, and source-level checks that
+# both tabs route their address column through address_cell() (not a second copy of the wrapping
+# logic), that PAGE_SCRIPT's new geolocation block gates on an .addr-dist element existing at all
+# and handles a denied/unavailable call, and that address_cell() has exactly one caller in each
+# tab. No write-route/startup-banner checks needed here -- this feature added neither.
 #
 # 3.9.1 (2026-12-13) — found live during the same deploy that prompted hermes-fleetops-ui.py's own
 # 4.9.1: the six new fitness routes landed in the whitelist tuple but not the startup log banner,
@@ -653,6 +666,31 @@ def check_escaping(ui):
     check("None renders empty rather than as the string None", ui.esc(None) == "")
     check("the page shell escapes its own title",
           b"<script>" not in ui.shell("<script>x</script>", "body"))
+
+    print(NL + "[address_cell: the GPS-distance feature's shared address-rendering helper]")
+    both = ui.address_cell("1 Main St", 40.1, -75.2)
+    check("real coordinates get wrapped with data-lat/data-lon for PAGE_SCRIPT's geolocation "
+          "script to find",
+          'class="addr-dist"' in both and 'data-lat="40.1"' in both
+          and 'data-lon="-75.2"' in both, both)
+    check("the address text itself is still escaped inside that wrapper, same as every other "
+          "rendered value",
+          "1 Main St" in both and "<img" not in ui.address_cell(
+              '<img src=x onerror=1>', 40.1, -75.2), both)
+    check("a trailing empty note span is appended for the script to fill in once a fix arrives",
+          'class="dist-note"' in both, both)
+    no_lat = ui.address_cell("2 Side St", None, -75.2)
+    no_lon = ui.address_cell("2 Side St", 40.1, None)
+    neither = ui.address_cell("2 Side St", None, None)
+    check("missing latitude renders plain escaped text, same as before this feature existed",
+          no_lat == "2 Side St" and 'addr-dist' not in no_lat, no_lat)
+    check("missing longitude renders plain escaped text too",
+          no_lon == "2 Side St" and 'addr-dist' not in no_lon, no_lon)
+    check("no coordinates at all renders plain escaped text",
+          neither == "2 Side St" and 'addr-dist' not in neither, neither)
+    check("a null/blank address with real coordinates still renders (empty text, not a crash)",
+          ui.address_cell(None, 40.1, -75.2) == '<span class="addr-dist" data-lat="40.1" '
+          'data-lon="-75.2"></span><span class="dist-note" style="color:var(--dim)"></span>')
 
 
 def check_degradation(ui):
@@ -1988,6 +2026,15 @@ def check_restaurants(ui, tmp):
                      "hours_source, address, created_at, updated_at) VALUES "
                      "('r1', 'Open Place', 'italian', 'osm', 'Mo-Su 00:00-23:59', 'osm', "
                      "'1 Main St', ?, ?)", (now, now))
+        # No latitude/longitude on r1 (a user-added place with no coordinates yet) -- r2 carries
+        # them, so the GPS-distance feature's two rendering paths (wrapped vs. plain) both show
+        # up on the same real page, not just in address_cell()'s own direct unit checks above.
+        # Named to sort after "Open Place" (list_restaurants() orders by name) so it doesn't
+        # shift r1 off row index 0 and break the existing manage_html row-index checks below.
+        conn.execute("INSERT INTO restaurants (id, name, genre, genre_source, hours_raw, "
+                     "hours_source, address, latitude, longitude, created_at, updated_at) "
+                     "VALUES ('r2', 'Sunset Place', 'thai', 'osm', 'Mo-Su 00:00-23:59', 'osm', "
+                     "'3rd Ave', 41.5, -74.5, ?, ?)", (now, now))
         conn.execute("INSERT INTO restaurant_scores (restaurant_id, person_id, score, "
                      "updated_at) VALUES ('r1', 'alice', 8, ?)", (now,))
         conn.execute("INSERT INTO discovery_cache (id, area_key, genre_filter, candidate_json, "
@@ -2033,10 +2080,21 @@ def check_restaurants(ui, tmp):
               and 'name="orig_hours_0" value="Mo-Su 00:00-23:59"' in manage_html, manage_html)
         check("the genre/hours source badges are shown, read-only informational columns",
               "osm" in manage_html, manage_html)
+        check("r1 has no coordinates yet, so its address renders plain, same as before this "
+              "feature existed",
+              "<td>1 Main St</td>" in manage_html, manage_html)
+        check("r2 carries real coordinates, so its address is wrapped for PAGE_SCRIPT's "
+              "geolocation distance script to find",
+              'data-lat="41.5"' in manage_html and 'data-lon="-74.5"' in manage_html
+              and "3rd Ave" in manage_html, manage_html)
 
         disc_html = ui.render_restaurants_discovery({})
         check("the cached, not-yet-known candidate shows up for review",
               "New Find" in disc_html, disc_html)
+        check("the discovery candidate's own cached coordinates wrap its address the same way "
+              "Manage's do, so a brand-new place gets an approximate distance too",
+              'data-lat="40.0"' in disc_html and 'data-lon="-75.0"' in disc_html
+              and "2 Side St" in disc_html, disc_html)
         check("discovery review and the research-request queue are two INDEPENDENT bulk forms "
               "on the same page -- the first page in this file where that's true",
               disc_html.count('action="/restaurants/discovery_bulk"') == 1
@@ -2090,6 +2148,35 @@ def check_restaurants(ui, tmp):
           src.count("restaurants_common.connect(readonly=False)") == 4
           and src[src.index('if path == "/restaurants/pick"'):
                   src.index('if path == "/fitness/individual_add"')].count("finally:") == 4)
+
+    print(NL + "[GPS-distance: both address-bearing tabs use address_cell(), and PAGE_SCRIPT "
+               "carries the browser-geolocation script -- no new write route, nothing added to "
+               "do_POST or the startup banner]")
+    manage_fn = src[src.index("def render_restaurants_manage"):
+                     src.index("def render_restaurants_discovery")]
+    discovery_fn = src[src.index("def render_restaurants_discovery"):
+                        src.index("def page_restaurants")]
+    check("Manage renders its address column through address_cell(), not raw esc(), so a row "
+          "with coordinates gets the data-lat/data-lon wrapper",
+          "address_cell(r[" in manage_fn and 'esc(r["address"]' not in manage_fn, manage_fn)
+    check("Discovery renders its candidate address column through address_cell() too, same "
+          "helper, not a second copy of the wrapping logic (the raw esc(c.get(\"address\")) "
+          "that remains is the row's own hidden resubmit field, unrelated to the visible column)",
+          'address_cell(c.get("address")' in discovery_fn, discovery_fn)
+    check("no other page calls address_cell() -- Restaurants' own Manage/Discovery tabs are the "
+          "only places this file ever shows a street address",
+          src.count('address_cell(r["address"]') == 1
+          and src.count('address_cell(c.get("address")') == 1
+          and src.count("def address_cell(") == 1)
+    page_script = src[src.index('PAGE_SCRIPT = """'):src.index('def shell(')]
+    check("PAGE_SCRIPT calls the real browser geolocation API, gated on there being at least "
+          "one .addr-dist element on the page at all",
+          "navigator.geolocation" in page_script
+          and "document.querySelector('.addr-dist')" in page_script, page_script)
+    check("a denied/unavailable geolocation call is handled (an error callback is passed), not "
+          "left to surface as an uncaught promise rejection",
+          "getCurrentPosition(function (pos)" in page_script
+          and "}, function () {" in page_script, page_script)
 
 
 def check_fitness(ui, tmp):

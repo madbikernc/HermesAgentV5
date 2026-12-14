@@ -1,5 +1,17 @@
 #!/usr/bin/env python3
-# Version: 4.9.1
+# Version: 4.10.0
+#
+# 4.10.0 (2026-12-13) — direct operator request: "in any UI showing the address, show the
+# approximate distance according to the phone's GPS" -- the FleetopsUI half (the Android app's
+# own half lives in RestaurantPickerApp, a separate repo). New address_cell() helper, shared by
+# Restaurants' Manage and Discovery tabs, emits data-lat/data-lon on the address cell whenever a
+# row's own latitude/longitude are both known; a new PAGE_SCRIPT block calls browser
+# navigator.geolocation.getCurrentPosition() once per page load and, on success, fills in an
+# "(X.X mi away)" note next to every such address via a plain JS haversine -- no server-side
+# distance computation, no new write route, nothing to add to do_POST's whitelist or the startup
+# banner. Silent and permission-gated the same way the Android app's own LocationRepository
+# already is: denied, unavailable, or no coordinates on a given row just leaves that address as
+# plain text, never an error. No other page shows a street address, so no other tab needed this.
 #
 # 4.9.1 (2026-12-13) — found live during deploy, same shape 4.4.1 already named once for
 # /budget/rescan: the startup log line listing this service's armed write routes still named
@@ -1136,6 +1148,33 @@ document.addEventListener('mousemove', function (e) {
   tip.style.display = 'block';
   tip.style.left = ((p[0] / vb.width) * rect.width) + 'px';
 });
+// Approximate distance on any address carrying real coordinates (Restaurants' Manage/Discovery
+// tabs, direct operator request: "in any UI showing the address, show the approximate distance
+// according to the phone's GPS"). Best-effort and silent on failure -- no permission prompt
+// beyond the one getCurrentPosition() call itself triggers, same opt-in shape the Android app
+// already uses elsewhere: denied/unavailable just leaves every address as plain text.
+function haversineMiles(lat1, lon1, lat2, lon2) {
+  var R = 3958.8;
+  var toRad = function (d) { return d * Math.PI / 180; };
+  var dLat = toRad(lat2 - lat1), dLon = toRad(lon2 - lon1);
+  var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+          Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+          Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+if (document.querySelector('.addr-dist') && navigator.geolocation) {
+  navigator.geolocation.getCurrentPosition(function (pos) {
+    document.querySelectorAll('.addr-dist').forEach(function (el) {
+      var lat = parseFloat(el.dataset.lat), lon = parseFloat(el.dataset.lon);
+      if (isNaN(lat) || isNaN(lon)) { return; }
+      var miles = haversineMiles(pos.coords.latitude, pos.coords.longitude, lat, lon);
+      var note = el.nextElementSibling;
+      if (note && note.classList.contains('dist-note')) {
+        note.textContent = ' (' + miles.toFixed(1) + ' mi away)';
+      }
+    });
+  }, function () { /* denied or unavailable -- addresses stay plain text */ });
+}
 refreshAll();
 """
 
@@ -1185,6 +1224,19 @@ def table(headers, rows, numeric=()):
             cells.append(f"<td{cls}>{cell}</td>")
         body.append("<tr>" + "".join(cells) + "</tr>")
     return f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(body)}</tbody></table>"
+
+
+def address_cell(address, lat, lon):
+    """Address cell shared by Restaurants' Manage and Discovery tabs. Carries data-lat/data-lon
+    for PAGE_SCRIPT's browser-geolocation distance script when both coordinates are known (direct
+    operator request: show the phone's/browser's approximate distance anywhere a UI already shows
+    an address); renders plain escaped text, unchanged from before this feature existed, when
+    either coordinate is missing."""
+    text = esc(address or "")
+    if lat is None or lon is None:
+        return text
+    return (f'<span class="addr-dist" data-lat="{esc(lat)}" data-lon="{esc(lon)}">{text}</span>'
+            '<span class="dist-note" style="color:var(--dim)"></span>')
 
 
 def ro_sqlite(path):
@@ -3405,7 +3457,7 @@ def render_restaurants_manage(query):
         rows.append([name_cell, genre_cell, hours_cell,
                      f'<span class="pill">{esc(r["genre_source"])}</span>',
                      esc(r["hours_source"] or ""), "yes" if r["user_added"] else "no",
-                     esc(r["address"] or "")])
+                     address_cell(r["address"], r["latitude"], r["longitude"])])
     table_html = table(["name", "genre", "hours", "genre source", "hours source", "user-added",
                         "address"], rows)
     note = ('<p class="note">Editing genre never changes its tracked source (osm/user) -- the '
@@ -3452,7 +3504,8 @@ def render_restaurants_discovery(query):
             f'style="width:3em" placeholder="{esc(p["name"])}" title="{esc(p["name"])}"> '
             for p in people)
         disc_rows.append([select_cell + hidden, esc(c.get("name") or ""),
-                          esc(c.get("genre") or ""), esc(c.get("address") or ""),
+                          esc(c.get("genre") or ""),
+                          address_cell(c.get("address"), c.get("latitude"), c.get("longitude")),
                           esc(c.get("genre_filter") or "any"), score_cells or "(no people yet)"])
     disc_bulk_bar = (
         '<p class="note">'
