@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-# Version: 1.0.1
+# Version: 1.0.2
+#
+# 1.0.2 (2026-12-15) -- Both branches of chat_completions() force `stream: False` on the
+# forwarded body (the backend is always called non-streaming; see 1.0.1's note below) but never
+# stripped `stream_options` from the caller's original request. vLLM/TensorFold reject that
+# combination outright with a 400 ("Stream options can only be defined when stream=True"), which
+# surfaced as a false "backend unreachable" to the caller via the same path as 1.0.1's bug - found
+# live via OpenCode (a new agent-harness client on PMWin11) hitting both the `dispatch` role and
+# every GLM-aliased role identically, since both branches share the construction. Fixed by popping
+# `stream_options` from `forward_body` right after it's built, for both branches.
 #
 # 1.0.1 (2026-12-14) -- _as_single_sse_chunk() forwarded only `content` from the backend's
 # complete response, silently dropping `tool_calls`. Any tool-calling turn therefore streamed
@@ -251,6 +260,10 @@ async def chat_completions(request: Request):
         target_url = GLM_CHAT_URL
         forward_body = {**body, "model": "GLM-5.3-Flash", "stream": False}
         fail_target = "rank0"
+
+    # stream is always forced False above, and vLLM/TensorFold both reject stream_options
+    # outright unless stream=True.
+    forward_body.pop("stream_options", None)
 
     attempts = 2 if fail_target else 1
     last_exc = None
