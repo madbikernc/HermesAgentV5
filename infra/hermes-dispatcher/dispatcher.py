@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.0.1
+#
+# 1.0.1 (2026-12-14) -- _as_single_sse_chunk() forwarded only `content` from the backend's
+# complete response, silently dropping `tool_calls`. Any tool-calling turn therefore streamed
+# back to a `stream:true` caller as an empty delta with finish_reason "tool_calls" and no tool
+# call data at all - the caller (found live via PiG on PMWin11, which uses stream:true) sees
+# "toolUse" but has nothing to execute, so the turn ends with no reply and no error. Fixed by
+# copying `tool_calls` into the delta (each entry tagged with its array `index`, as the OpenAI
+# streaming schema requires) whenever the backend's message carries them.
 #
 # 1.0.0 (2026-12-08) -- first check-in. This file has run live on homed13 since V6's dispatcher
 # stood up (Migration_Plan.md Wave 1/2) with no git-tracked source anywhere in V5 or V6 -- a real
@@ -194,15 +202,19 @@ def _as_single_sse_chunk(completion: dict):
     just not an incremental one.
     """
     choice = completion["choices"][0]
+    message = choice.get("message", {}) or {}
     base = {
         "id": completion.get("id", ""),
         "object": "chat.completion.chunk",
         "created": completion.get("created", int(time.time())),
         "model": completion.get("model", ""),
     }
+    delta = {"role": "assistant", "content": message.get("content", "")}
+    if message.get("tool_calls"):
+        delta["tool_calls"] = [{**tc, "index": i} for i, tc in enumerate(message["tool_calls"])]
     delta_chunk = {**base, "choices": [{
         "index": choice.get("index", 0),
-        "delta": {"role": "assistant", "content": choice.get("message", {}).get("content", "")},
+        "delta": delta,
         "finish_reason": None,
     }]}
     yield f"data: {json.dumps(delta_chunk)}\n\n"
