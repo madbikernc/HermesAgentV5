@@ -2020,12 +2020,19 @@ def check_rescan(ui, tmp):
 
 def check_restaurants(ui, tmp):
     print(NL + "[Restaurants: Pick/Manage/Discovery tabs, S49 Phase 3's first live page]")
+    import datetime as _dt
     db = tmp / "restaurants-fleetops.db"
     orig_db = ui.restaurants_common.RESTAURANTS_DB
     ui.restaurants_common.RESTAURANTS_DB = db
     try:
         conn = ui.restaurants_common.connect(readonly=False)
         now = "2026-12-13T00:00:00+00:00"
+        # discovery_cache's fetched_at must sit inside the module's own 36-hour TTL at run time,
+        # not a hardcoded date: the suite's original hardcoded 2026-12-13 seed aged past the TTL
+        # three days later and every Discovery-tab check started failing (a real cache miss, not
+        # a code bug). One hour ago is comfortably inside it, forever.
+        fresh_fetched_at = (_dt.datetime.now(_dt.timezone.utc)
+                            - _dt.timedelta(hours=1)).isoformat()
         conn.execute("INSERT INTO people (id, name, is_default_attendee, created_at, updated_at) "
                      "VALUES ('alice', 'Alice', 1, ?, ?)", (now, now))
         conn.execute("INSERT INTO people (id, name, is_default_attendee, created_at, updated_at) "
@@ -2049,7 +2056,7 @@ def check_restaurants(ui, tmp):
                      "fetched_at) VALUES ('dc1', '40.00,-75.00', 'any', "
                      "'[{\"name\": \"New Find\", \"genre\": \"thai\", \"osm_type\": \"node\", "
                      "\"osm_id\": 999, \"latitude\": 40.0, \"longitude\": -75.0, \"address\": "
-                     "\"2 Side St\", \"hours_raw\": null}]', ?)", (now,))
+                     "\"2 Side St\", \"hours_raw\": null}]', ?)", (fresh_fetched_at,))
         conn.execute("INSERT INTO restaurant_research_requests (id, restaurant_id, "
                      "requested_name, proposed_genre, proposed_source_citation, status, "
                      "created_at) VALUES ('req1', 'r1', 'Open Place', 'seafood', 'a citation', "

@@ -120,7 +120,7 @@ Auto & Transport:Parking | keyword | parking
 Home:Mortgage | keyword | redpoint wilmington
 Home:Mortgage | keyword | mr cooper
 Home:Mortgage | keyword | championmortgage
-Home:Rent | keyword | brookdale senior
+Home:Rent | keyword | brookdale
 Home:Home Services | keyword | vivint
 Home:Home Improvement | keyword | lowe's
 Home:Furnishings | keyword | cosyhouse
@@ -191,6 +191,5 @@ Fitness | keyword | yoga
 Taxes:State Tax | keyword | state tax
 Taxes:Federal Tax | keyword | internal revenue service
 
-Dad:Brookdale | keyword | brookdale
 Dad:Pharmacy | keyword | Southern
 Dad:Personal Income | keyword | Opm
