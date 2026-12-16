@@ -1,19 +1,20 @@
 # Firmament Finance Tracker — Target Design
 
-**Version:** 2.8.0
+**Version:** 2.9.0
 
 **Status:** Planned, not executed. Direct operator request, 2026-11-19. `IMPLEMENTATION_PLAN.md`'s **S47**
 is the stage that tracks building this and points back here for the full spec — the same split S23/S38/
 S39/S40 use for their own design docs.
 
-**Purpose:** daily download of the operator's own bank/brokerage transactions — via Intuit where a real
-QuickBooks company file exists, directly via a licensed data aggregator (Plaid, §2a) for Wells Fargo,
-Fidelity, Merrill Lynch, Truliant Federal Credit Union, Citibank, and Chase, and directly via Schwab's own
-Trader API (§2b) for Schwab investment accounts — daily download of transaction detail from Privacy.com's
-virtual-card API, correlation of the two where a Privacy.com card funds one of the tracked accounts,
-categorization of every transaction across every account, and recurring reports: spending by category,
-income vs. expenses, subscriptions/repeat charges, and (by design) further report types added later
-without a rebuild.
+**Purpose:** daily download of the operator's own bank/brokerage transactions — directly via a licensed
+data aggregator (Plaid, §2a) for Wells Fargo, Fidelity, Merrill Lynch, Truliant Federal Credit Union,
+Citibank, and Chase, and directly via Schwab's own Trader API (§2b) for Schwab investment accounts — daily
+download of transaction detail from Privacy.com's virtual-card API, correlation of the two where a
+Privacy.com card funds one of the tracked accounts, categorization of every transaction across every
+account, and recurring reports: spending by category, income vs. expenses, subscriptions/repeat charges,
+and (by design) further report types added later without a rebuild. (§2's original "via Intuit where a
+real QuickBooks company file exists" clause was resolved 2026-12-15: no QuickBooks exists; the Intuit
+path is closed.)
 
 **Status legend**, same convention as `firmament-fleet-target-architecture.md`:
 - `[DECIDED]` — operator made an explicit choice
@@ -25,10 +26,11 @@ without a rebuild.
 
 ## 1. The ask, restated precisely
 
-1. Download transactions for the operator's accounts — via Intuit where a real QuickBooks company file
-   exists (§2), directly from six named institutions regardless: Wells Fargo (bank), Fidelity, Merrill
-   Lynch, Truliant Federal Credit Union, Citibank (credit card), and Chase (credit card) (§2a); and
-   directly from Schwab investment accounts via Schwab's own API, not an aggregator (§2b).
+1. Download transactions for the operator's accounts — directly from six named institutions: Wells Fargo
+   (bank), Fidelity, Merrill Lynch, Truliant Federal Credit Union, Citibank (credit card), and Chase
+   (credit card) (§2a); and directly from Schwab investment accounts via Schwab's own API, not an
+   aggregator (§2b). (The original "via Intuit where a real QuickBooks company file exists" clause is
+   resolved — no QuickBooks, §2, 2026-12-15.)
 2. Download transaction detail from Privacy.com via its API.
 3. Correlate charges on the matching bank account with the Privacy.com detail for the same charge.
 4. Categorize expenses across all accounts.
@@ -38,7 +40,16 @@ without a rebuild.
 
 ---
 
-## 2. Vendor/access research — Intuit `[UNKNOWN]`, gates everything below it
+## 2. Vendor/access research — Intuit `[RESOLVED 2026-12-15]` — no QuickBooks; path closed
+
+**`[RESOLVED]` direct operator answer 2026-12-15: "No Quickbooks" — the operator has no QuickBooks
+company file, so there is no Intuit path to "download my transactions" at all.** This closes the section's
+blocking `[UNKNOWN]` as a negative: not "which product?" but "none." Everything below that was conditional
+on a real QuickBooks company file — the Reports API `TransactionList` pull, the bank-feed "For Review" API
+gap, the books-not-live-feed workflow dependency — is moot, kept only as the research record. The direct
+bank/brokerage access this stage actually ships on is §2a's Plaid path, which never depended on this
+answer (§1's "via Intuit where a real QuickBooks company file exists" clause resolves to: nowhere — that
+conditional is dead, and the six named institutions + Schwab + Privacy.com are the whole design).
 
 **Researched before being specified**, the same discipline `MARKET_WATCH_DESIGN.md` §2 applied to its own
 vendor choice and S25 applied to its X/Twitter premise — checked against real, current sources rather than
@@ -58,12 +69,11 @@ bookkeeping product, not a Mint-style personal-finance tracker — "my accounts"
 the operator (or someone on the operator's behalf) has actually connected those bank accounts inside a
 QuickBooks Online or Self-Employed company file.
 
-**`[UNKNOWN]`, blocking: which Intuit product, if any, the operator actually has.** Not guessable from
-here — must be confirmed before S47a can proceed. If it is QuickBooks Online or Self-Employed with the
-relevant accounts connected, this design proceeds as written below. If not, this whole stage needs a
-different premise (a different aggregator entirely, e.g. Plaid direct) and that is a materially different,
-unscoped build — named here rather than assumed away, the same way S25 named RSS-Bridge's OAuth
-requirement rather than building past it.
+**`[RESOLVED 2026-12-15]`, was blocking: which Intuit product, if any, the operator actually has.**
+Direct operator answer: **"No Quickbooks."** No company file exists, so the conditional above resolves to
+its negative branch — and the "materially different, unscoped build" it named is exactly what S47a
+actually became (Plaid direct, §2a), already built and live. Nothing here was waiting on this answer
+except the Intuit work itself, which is now formally closed as never-started-by-design.
 
 **`[RISK]`, real but third-party-reported, not Intuit-confirmed: the bank-feed "For Review" tab is not
 exposed by the public API.** Multiple independent developer sources agree that QuickBooks Online's own
@@ -80,12 +90,14 @@ QuickBooks' own auto-matching) has already accepted into the books inside QuickB
 workflow dependency worth stating plainly rather than discovering by surprise later — this stage downloads
 and reports on the operator's **books**, not a live, unmediated bank feed.
 
-**`[DECIDED]`, conditional on the product question above: use the Reports API's `TransactionList`
-report** (`GET /v3/company/<realmId>/reports/TransactionList`, date-range filtered) as the primary pull —
-one call returns a flattened list across every connected account (date, transaction type, account,
-payee/name, memo, amount) rather than iterating five separate entity endpoints. Fall back to the per-entity
-endpoints (`Purchase`/`Deposit`/`Transfer`/`CreditCardPayment`/`JournalEntry`) only if a live test shows the
-report's columns are too coarse for correlation or categorization once real data is in hand.
+**`[DECIDED]`, conditional on the product question above — now moot (no QuickBooks, §2 resolved
+2026-12-15): use the Reports API's `TransactionList` report** (`GET /v3/company/<realmId>/reports/TransactionList`,
+date-range filtered) as the primary pull — one call returns a flattened list across every connected account
+(date, transaction type, account, payee/name, memo, amount) rather than iterating five separate entity
+endpoints. Fall back to the per-entity endpoints (`Purchase`/`Deposit`/`Transfer`/`CreditCardPayment`/
+`JournalEntry`) only if a live test shows the report's columns are too coarse for correlation or
+categorization once real data is in hand. Kept as the research record only; nothing will ever be built
+against this.
 
 **Not to be confused with a separate, since-confirmed finding: Quicken Simplifi (§2c) is not an Intuit
 product at all.** If the operator's real CSV-export habit turns out to be Simplifi rather than a QuickBooks
@@ -1075,21 +1087,22 @@ model.
 
 ## 13. Explicitly out of scope, risks, and open questions
 
-1. **`[UNKNOWN]`, blocking (§2) — which Intuit product the operator actually has, if any.** Nothing past
-   S47a can be built against real data until this is confirmed; Mint's shutdown and Credit Karma's lack of
-   an API are the reason this is a real open question and not a formality.
-2. **`[UNKNOWN]` (§2) — whether QuickBooks' bank-feed "For Review" items are truly API-invisible.**
-   Third-party-reported, not Intuit-confirmed; must be checked against the operator's real company file.
+1. **`[RESOLVED 2026-12-15]` (§2) — which Intuit product the operator actually has, if any.** Direct
+   operator answer: **"No Quickbooks"** — no company file exists, so the Intuit path is closed as answered,
+   not left `[UNKNOWN]`. Nothing was gated behind it: S47a went the Plaid route (§2a) and is live. The
+   QuickBooks-specific rows (items 2 and 5 below, §2's Reports API decision) are moot research records now.
+2. **`[MOOT 2026-12-15]` (§2) — whether QuickBooks' bank-feed "For Review" items are truly API-invisible.**
+   Third-party-reported, never Intuit-confirmed; with no QuickBooks company file in the picture (item 1),
+   there is nothing to check it against. Kept only as a research record.
 3. **`[RISK]` (§3) — Privacy.com API access needs a paid plan** (Plus/$5 or higher); confirm before
    building against it.
 4. **`[UNKNOWN]` (§5) — the real posting shape of a Privacy.com charge on its funding account**
    (per-purchase vs. batched settlement); the join logic's exact shape depends on this.
-5. **`[RISK]` (§12) — OAuth refresh-token staleness.** QuickBooks' refresh token expires after an extended
-   period of total inactivity (on the order of 100 days); a long fleet outage (the same class of incident
-   S32's LUKS-mount finding describes) could silently invalidate this pipeline's only credential and require
-   redoing the one-time consent step. The daily timer itself prevents this in normal operation; worth a
-   monitored alert if a sync goes unexpectedly quiet for several days, the same "degrade loudly, not
-   silently" convention Market Watch's §2 holds Yahoo's endpoint to.
+5. **`[MOOT 2026-12-15]` (§2) — QuickBooks refresh-token staleness.** QuickBooks' refresh token expires
+   after an extended period of total inactivity (on the order of 100 days); a long fleet outage could
+   silently invalidate this pipeline's only credential. Moot with no QuickBooks in the picture (item 1);
+   the "degrade loudly, not silently" monitoring convention it named still stands for the syncs that do
+   exist (§2a/§2b).
 6. **`[RISK]` (§6) — a wrong auto-applied category pollutes every downstream report silently.** Mitigated
    by auto-applying only rule-matched or high-confidence verdicts and queueing everything else for a human
    reply, the same resolution S38h already proved for `tags.yaml`.
@@ -1128,13 +1141,18 @@ model.
     item 1's Intuit `[UNKNOWN]`, but if Simplifi — not QuickBooks — turns out to be the operator's actual
     daily-use tool, this source needs a watched-folder/manual-export ingestion shape instead of §2's
     OAuth-pull design, before `S47b` can build against it.
-17. **A real bug found in `categories.yaml` while building §6a, not fixed here — the operator's own
-    direct edit, not this design's call to make.** The operator added `Dad:Brookdale | keyword |
-    brookdale` after this file's own `Home:Rent | keyword | brookdale senior` (first-match-wins, file
-    order), so every real "Brookdale Senior..." transaction still resolves to `Home:Rent` —
-    `Dad:Brookdale` can never fire for the one payee it was evidently added for. `Dad:Pharmacy`/
-    `Dad:Personal Income` (added the same edit) both work correctly. Flagged for the operator to resolve
-    (reorder, or remove the older rule) rather than silently reordered on their behalf.
+17. **`[RESOLVED 2026-12-15]` A real bug found in `categories.yaml` while building §6a — resolved by
+    direct operator decision.** The operator had added `Dad:Brookdale | keyword | brookdale` after this
+    file's own `Home:Rent | keyword | brookdale senior` (first-match-wins, file order), so every real
+    "Brookdale Senior..." transaction still resolved to `Home:Rent` — `Dad:Brookdale` could never fire
+    for the one payee it was evidently added for. Operator's resolution (2026-12-15): Brookdale — dad's
+    senior-living rent — belongs in `Home:Rent` after all, with the freeform label "Dads expenses" and
+    keyword `brookdale`. The shadowed `Dad:Brookdale` rule is deleted; the `Home:Rent` rule's pattern
+    widened from `brookdale senior` to `brookdale`; the now-dead `Dad:Brookdale` row removed from
+    `budget_buckets.yaml` (its worksheet bucket consequently moves from Child & Dependent Care /
+    Support for Parent(s) to Housing / Rent/Condo Fees). Live `finance.db` rows for the brookdale payee
+    still need the relabel + category sweep (a correction-cache teach + `/budget/rescan` on dgx-spark)
+    — repo-side fix only, DB not yet touched.
 
 ---
 
@@ -1219,6 +1237,7 @@ gap is named, not closed, consistent with "evaluated does not mean built."
 
 | Version | Date | Change |
 |---|---|---|
+| 2.9.0 | 2026-12-15 | **Two direct operator decisions recorded: the Intuit question answered and §13 item 17's shadowing bug resolved.** (1) Intuit/QuickBooks (§2): operator answered **"No Quickbooks"** — no company file exists, so §2's blocking `[UNKNOWN]` closes as answered-negative, the Intuit path is formally closed as never-started-by-design, and the QuickBooks-conditional rows (§13 items 2/5, §2's Reports API `[DECIDED]`) become moot research records; Purpose/§1/§2/§13 wording updated, §2a's Plaid path confirmed as the whole ingest story. (2) §13 item 17 (`categories.yaml`'s first-match shadowing — the operator's `Dad:Brookdale | keyword | brookdale` rule permanently shadowed by an older `Home:Rent | keyword | brookdale senior`): operator resolved it — **Brookdale (dad's senior-living rent) belongs in `Home:Rent` after all, with freeform label "Dads expenses" and keyword `brookdale`.** `categories.yaml` edited accordingly (shadowed `Dad:Brookdale` rule deleted, `Home:Rent` pattern widened to `brookdale`); the now-dead `Dad:Brookdale` row removed from `budget_buckets.yaml` (worksheet bucket consequently moves Child & Dependent Care/Support for Parent(s) → Housing/Rent/Condo Fees). Live `finance.db` rows still need the matching correction-cache teach + `/budget/rescan` sweep on `dgx-spark` — repo-side only as of this entry. Minor bump — operator decisions recorded and data-file rules reconciled, nothing prior reversed. |
 | 1.0.0 | 2026-11-19 | Initial design. Direct operator request: download Intuit transactions, download Privacy.com transaction detail, correlate the two, categorize expenses across all accounts, and produce spending/income-vs-expense/subscription reports. Vendor research done before writing the spec down, same discipline `MARKET_WATCH_DESIGN.md` §2 applied: Mint is confirmed shut down (2024) with no API successor; QuickBooks Online/Self-Employed is the only live Intuit path, gated on confirming which product the operator actually has and on the real-but-third-party-reported "For Review" bank-feed API limitation; Privacy.com's API is live and documented but needs a paid plan tier. `IMPLEMENTATION_PLAN.md`'s new **S47** points back here. |
 | 1.1.0 | 2026-11-19 | **Direct operator request: added §2a, direct bank/brokerage access** for Wells Fargo, Fidelity, Merrill Lynch, Truliant Federal Credit Union, Citibank (credit card), and Chase (credit card) — since none of the six publishes a retail developer API, and the CFPB's Section 1033 open-banking rule that would have forced one is enjoined and under rewrite as of this writing. Plaid is the chosen aggregator: confirmed live/current for Chase (JPMorganChase's own renewed September 2025 data-access agreement, referenced in Plaid's October 2026 changelog) and listed for Wells Fargo on Plaid's own institutions page; Citibank, Truliant FCU, Fidelity, and Merrill Lynch coverage not independently confirmed in this research pass — flagged to verify in the Plaid Dashboard before `S47a` is called done. Plaid's new Trial plan (free, real production data, up to 10 Items, new developer teams from 2026-04-15) fits this scope if the fleet's own Plaid team qualifies; flagged as unconfirmed too, same as whether Investments is included in that tier for Fidelity/Merrill Lynch. §1, §4 (scope), §5 (correlation generalized from Intuit-side to ledger-side), §6 (uniform-across-sources note), §7 (`plaid_items` table, `accounts.plaid_item_id`), §9 (investment-account scope note), §10 (`finance accounts` command), §12 (`plaid-api` + per-institution Vaultwarden items), §13 (four new risk items), and §14/Build status (S47a/S47b scope) all updated to match. Minor bump — a new access path added alongside the existing Intuit path, nothing prior reversed. |
 | 1.2.0 | 2026-11-20 | **Direct operator request: added §2b, direct Schwab investment-account access** — Schwab is the one institution researched so far that actually runs its own retail-individual developer API (Trader API - Individual, successor to the discontinued TD Ameritrade API), so it is read directly rather than through Plaid, even though some Plaid integrations also list Schwab. Two manual approval gates found (developer-account review, then product-access review), no published SLA for either; API pricing not confirmed, expected free like its TD Ameritrade predecessor but unverified. Biggest finding: Schwab's refresh token appears to live only ~7 days with no programmatic renewal (community-reported, not Schwab-confirmed) — far more demanding than Intuit's ~100-day staleness or Plaid's occasional per-Item lapse, and possibly the single most frequent re-consent requirement in this design; whether routine daily use extends it is itself unconfirmed. No sandbox found for this product either, so live verification (`S47g`) may be the only way to test it. §1, §4 (scope), §7 (`schwab_auth` table, `accounts.source`), §9 (investment-account scope note), §12 (`schwab-api` Vaultwarden item), §13 (three new risk items), and §14/Build status (S47a/S47b scope) updated to match. Minor bump — a new vendor section added alongside the existing paths, nothing prior reversed. |
