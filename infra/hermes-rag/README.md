@@ -1,6 +1,6 @@
 # hermes-rag — recreate checklist
 
-**Version:** 1.7.0
+**Version:** 1.8.0
 
 Ordered steps to stand up Phase 30's RAG infrastructure (`IMPLEMENTATION_PLAN.md` §7) from scratch: the
 shared vector store, both embedding backends, all four corpus ingesters, the query tool, hourly source
@@ -22,9 +22,10 @@ LUKS container.
 |---|---|---|
 | `hermes-embed.service` | Spark | **Disabled 2026-12-08** (not deleted — see §3b). Was the resident llama.cpp server, Qwen3-Embedding-8B-Q8_0, `127.0.0.1:8092` |
 | `hermes-rerank.service` | Spark | **Disabled 2026-12-08** (not deleted — see §3b). Was the resident llama.cpp server, Qwen3-Reranker-0.6B-Q8_0, `127.0.0.1:8093` |
-| `hermes-embed-homed13.service` | HomeD13 | The **only** embedding backend as of 2026-12-08 — `0.0.0.0:8092`, CPU-only. Serves both the original bulk-ingestion worker below and, since 2026-12-08, every live query-time reader that used to hit the Spark's own instance (see §3b for why and the real latency cost) |
+| `hermes-embed-homed13.service` | HomeD13 | The embedding backend for `memory.service` ONLY as of 2026-12-16 (was *every* embed consumer 2026-12-08–2026-12-16; see §3c for why that split) — `0.0.0.0:8092`, CPU-only, Qwen3-Embedding-8B-Q8_0. Still also serves the original bulk-ingestion worker below |
 | `hermes-embed-worker.service` | HomeD13 | Pulls `embed`-typed jobs from the broker, calls the HomeD13 backend above, reports back — originally the only consumer of `hermes-embed-homed13.service`, no longer true as of 2026-12-08 |
 | `hermes-rerank-homed13.service` | HomeD13 | New 2026-12-08 — `0.0.0.0:8093`, CPU-only, Qwen3-Reranker-0.6B-Q8_0. No prior HomeD13 counterpart existed (reranking is query-time only, nothing to repurpose); see §3b |
+| `hermes-embed-rag-homed13.service` | HomeD13 | New 2026-12-16 — `0.0.0.0:8094`, **GPU**, Qwen3-Embedding-0.6B-Q8_0. Every RAG-side embed consumer (`hermes-retrieve`, `hermes-feed-reader`, the RAG MCP server, every `rag-*` ingest script); `memory.service` never points here. See §3c |
 | `hermes-rag-ingest-podcasts.{service,timer}` | Spark | 30c — podcast-archive corpus, broker-routed bulk embedding to HomeD13 |
 | `hermes-rag-ingest-ops.{service,timer}` | Spark | 30e — ops corpus (`hermes-node-health.py`'s own latest snapshot per identity) |
 | `hermes-rag-ingest-kb.{service,timer}` | Spark | 30f — personal-KB corpus, `RAGDocs` NAS share |
@@ -193,6 +194,71 @@ open — direct operator sign-off after being shown the measured number: "move b
 is fine." If this ever needs to come back down, the cheapest lever is `RERANK_WIDEN` (candidate pool
 size fed to the reranker, currently 4x `top_k`) — reranking fewer candidates costs some retrieval
 quality for a roughly proportional latency cut, untried so far.
+
+## 3c. 2026-12-15 — RAG split onto its own GPU-backed embed endpoint
+
+**§3b's "both embed backends live only on HomeD13" is now only true of the embed/rerank *pair itself*
+sharing a host — the single embed port it describes is no longer single.** §3b's own ~18.6s-per-query
+figure was for `rerank()` alone; `embed()` on that same 8B/CPU backend costs **~44s** per query-time
+call, which made `rag_search` time out end-to-end in real use (not just slow — unusable). Direct
+operator instruction, from the MCP-evaluation follow-up session: give RAG its own backend.
+
+- **New:** `hermes-embed-rag-homed13.service` — `10.129.1.16:8094`, Qwen3-Embedding-0.6B-Q8_0,
+  **GPU** (`--n-gpu-layers 99`), alongside `hermes-dispatch-vllm.service`'s Qwen3-8B-AWQ on the same
+  12GB RTX 3060 (`infra/hermes-dispatcher/README.md`). Every RAG-side consumer — `hermes-retrieve`,
+  `hermes-feed-reader`, the RAG MCP server (`hermes-rag-mcp.py` 1.4.2), every `rag-*` ingest script —
+  moves here via `HERMES_RAG_EMBED_URL`.
+- **Unchanged:** `hermes-embed-homed13.service` (`:8092`, 8B, CPU) stays memory.service's backend
+  exclusively. Swapping it too would force `hermes-memory.py`'s own `_migrate_vec_turns_dims()` to
+  re-embed all 2.16M rows of `vec_turns` inline at next connect — measured elsewhere on this project
+  at ~9-15h blocking `memory.service` outright for a table this size. Not attempted.
+- `hermes_rag_common.py`'s `EMBED_DIMS` moves 4096 → 1024 (the 0.6B's native output size — it was
+  1024 before the 2026-09-04 8B swap, see that entry above). `_migrate_vec_chunks_dims()` handles the
+  live consequence automatically: 90,275 existing chunks re-embedded against the new backend on next
+  connect, a few minutes, one-time, self-contained.
+- **The RAG and memory vector spaces are now dimensionally incompatible by design.** The "both
+  instances must track one model choice" rule from §3/§3a still applies, just scoped *within* each
+  space now instead of globally: every RAG consumer on 8094/0.6B, every memory consumer on 8092/8B,
+  never crossed.
+- `hermes-rag-mcp.py` (SSH stdio, no systemd unit, no environment of its own) needed its own fix
+  first and separately (1.4.1): its process-level URL defaults still pointed at the pre-2026-12-08
+  Spark addresses, dead since that move — `os.environ.setdefault()` ahead of the `hermes_rag_common`
+  import now sets the correct post-split HomeD13 URLs, with an explicit env var from the invoking
+  client still taking precedence.
+
+**Real bug found and fixed same day, before this was ever committed:** the new service's first
+rollout used `--ctx-size 2048` with the implicit default of one request slot (`--parallel` unset).
+Real concurrent load (the retrieve/feed-reader/MCP-server/migration callers named above landing on
+this port close together) produced exactly the failure that shape predicts — confirmed live in this
+service's own log, `failed to find a memory slot` / `failed to find free space in the KV cache`, and
+a real `hermes-feed-reader.service` crash hitting this port mid-migration
+(`RuntimeError: embedding backend ... unreachable: urlopen timed out`). Every chunk this backend
+embeds is already bounded by an ingest-side `MAX_CHUNK_CHARS` of 1800-2000
+(`hermes-feed-reader.py`/`hermes-rag-ingest-*.py`/`hermes-rag-discovery-acquire.py`) — nowhere near
+token-expensive even in the worst case, so the fix is about slot count, not per-sequence length:
+`start-embed-rag-homed13.sh` 1.1.0 sets `--parallel 4` (one slot per named caller category) with
+`--ctx-size 4096` (1024 tokens/slot) — a 2x total-context increase, not an arbitrary jump to the
+unrelated vLLM dispatcher's 8192/16384 scale. Verified live: 6 real concurrent embedding requests
+against the restarted service all returned `200` with zero slot/context errors in the journal
+afterward (every prior instance of that error in the log predates the restart).
+
+**GPU-headroom math, checked before and after, because this card is shared with a live production
+chat-completions path:** `hermes-dispatch-vllm.service` caps itself at `--gpu-memory-utilization
+0.85`, i.e. a hard ≤10,444MiB target on this 12,288MiB card — leaving a **structural ≥1,844MiB
+ceiling for everything else**, regardless of what else is running, as long as that everything-else
+stays under it. Measured live: this service's footprint grew from 1,258MiB (the original
+`--ctx-size 2048`/1-slot rollout) to 1,476MiB (`--ctx-size 4096`/4-slot fix) — comfortably inside
+that 1,844MiB ceiling with ~368MiB to spare, confirmed via `nvidia-smi --query-compute-apps` before
+and after, without restarting `hermes-dispatch-vllm.service` itself. **Flagged, not fixed, as a
+separate and already-pre-existing risk:** this GPU's vLLM instance (`--max-model-len 16384`,
+`infra/hermes-dispatcher/hermes-dispatch-vllm.service`) failed its own first boot attempt the same
+day on a KV-cache OOM (`2.25 GiB needed, 2.03 GiB available`) and only succeeded on systemd's
+automatic retry, with barely more margin the second time (304 KV blocks, 1.19x concurrency
+headroom) — *before this new service existed to compete for anything*. That fragility sits in
+vLLM's own startup profiling on this specific card at this `max-model-len`, independent of
+`hermes-embed-rag-homed13.service`; this entry does not touch or resolve it, since doing so would
+mean restarting a live, healthy production path to test a change, which this session deliberately
+avoided per its own stated caution.
 
 ## 4. Ingesters (four corpora, one pattern each)
 
@@ -402,6 +468,7 @@ ssh <host-alias> /opt/hermes/venvs/rag/bin/python3 /home/pmoney/HermesAgentV5/to
 
 | Version | Date | Change |
 |---|---|---|
+| 1.8.0 | 2026-12-15 | Direct operator instruction, from the MCP-evaluation follow-up session: new §3c documents `hermes-embed-rag-homed13.service` (`:8094`, Qwen3-Embedding-0.6B-Q8_0, GPU) — RAG's own embed backend, split off because the 8B/CPU backend's ~44s/query made `rag_search` time out end-to-end, while `memory.service` keeps the 8B/CPU backend exclusively to avoid a ~9-15h inline re-embed of `vec_turns`. `hermes_rag_common.py` (1.13.0) and `hermes-rag-mcp.py` (1.4.2) updated to match; `EMBED_DIMS` moves 4096→1024. Same-day fix, found under real concurrent load before this was ever committed: the new service's original `--ctx-size 2048` with no `--parallel` set gave it exactly one request slot, producing real "failed to find a memory slot" errors and one `hermes-feed-reader.service` crash; fixed to `--parallel 4`/`--ctx-size 4096` (`start-embed-rag-homed13.sh` 1.1.0), verified live via a clean 6-way concurrent request test. GPU-headroom math checked against `hermes-dispatch-vllm.service`'s own 0.85-utilization structural ceiling (≥1,844MiB) without restarting that live service; its own pre-existing, same-day KV-cache-OOM-on-first-boot fragility is flagged, not fixed, here. Components table updated. |
 | 1.7.0 | 2026-12-08 | Direct operator request: embed + rerank backends moved off the Spark entirely to HomeD13 (CPU-only there), relieving the memory pressure that was blocking GLM-5.3-Flash restarts (MIN_AVAIL_GIB=100). New section 3b documents the move, two real bugs found doing it (--n-gpu-layers 0 not actually CPU-only on this CUDA-linked build; libcublas.so.12 missing even for CPU-only startup), and the measured ~0.7s -> ~18.6s per-query latency cost, accepted by direct operator sign-off after seeing the real number. Components table updated; hermes-embed.service/hermes-rerank.service disabled (not deleted) on the Spark. |
 | 1.6.0 | 2026-12-04 | Direct operator request: §5a's resolution-budget description updated for the real Tavily monthly credit cap (1,000/month, tracked persistently) plus Brave as a second resolver once it's exhausted — matches `hermes-rag-discovery-acquire.py` 1.1.0. |
 | 1.5.0 | 2026-12-03 | New §5a: `hermes-rag-discovery-acquire.{service,timer}` (S48) — the first real acquisition tool against `discovery_candidates`, closing the gap §5's own text has always named ("never acquires or indexes a resource itself"). Components table and the shared-venv list updated to include it. Also corrects this file's own header, which had drifted to 1.3.0 while the table below already recorded 1.4.0. |

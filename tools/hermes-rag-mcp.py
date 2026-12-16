@@ -1,5 +1,28 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.4.2
+#
+# 1.4.2 (2026-12-15) — same-day follow-up to 1.4.1, Task 3 of the MCP-evaluation follow-ups
+# (~44s/query-time embed made rag_search unusable end-to-end even with the right URL). The
+# fleet now runs TWO embed endpoints on HomeD13 by design: 8092 keeps the 8B-on-CPU for
+# memory.service only (swapping it would force a ~9-15h inline re-embed of 2.16M turns), and
+# the new hermes-embed-rag-homed13.service serves the 0.6B-on-GPU at 8094 for RAG exclusively
+# (measured: single embed 0.006s, batch-32 0.22s, ~1.26GB VRAM). This server is a RAG
+# consumer, so its default moves to 8094. hermes_rag_common's EMBED_DIMS migrates 4096->1024
+# in the same change; _migrate_vec_chunks_dims() re-embeds the live chunks against the new
+# backend. The RAG-side and memory-side vector spaces are now dimensionally incompatible BY
+# DESIGN -- never point a RAG consumer at 8092 or a memory consumer at 8094. The daily
+# rag-ingest timers remain disabled since the 2026-12-07 blanket stop (CLAUDE.md 1.20.0);
+# not re-enabled here, out of scope.
+#
+# 1.4.1 (2026-12-15) — rag_search's live testing from a Matrix-side MCP client session failed
+# with the embed backend unreachable: this server is invoked over plain SSH stdio with no
+# environment, so hermes_rag_common.py's EMBED_URL/RERANK_URL defaults (127.0.0.1, per its
+# "resident llama.cpp server on this host" contract) pointed at ports that have been dead on
+# the Spark since embed/rerank moved to HomeD13 (2026-12-08). hermes-retrieve.service and every
+# other rag-* consumer already carries the post-move URLs in its systemd unit; this server has
+# no unit, so set the same two URLs as process defaults here — os.environ.setdefault() before
+# the hermes_rag_common import, which is the only point where those module constants are bound.
+# An explicit env var from the invoking client still wins, matching setdefault's contract.
 #
 # 1.4.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide. Both
 # screening layers described below (Layer 1 pattern scan, Layer 2 Prompt Guard 2 classifier) are
@@ -100,6 +123,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+# Embed/rerank moved to HomeD13 (2026-12-08); this server runs unit-less over SSH stdio with
+# no environment, so set the post-move URLs before hermes_rag_common binds them at import
+# (1.4.1). setdefault: an explicit HERMES_RAG_EMBED_URL/RERANK_URL from the invoking client
+# still takes precedence.
+os.environ.setdefault("HERMES_RAG_EMBED_URL", "http://10.129.1.16:8094/v1/embeddings")
+os.environ.setdefault("HERMES_RAG_RERANK_URL", "http://10.129.1.16:8093/rerank")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hermes_rag_common as rag  # noqa: E402
 
