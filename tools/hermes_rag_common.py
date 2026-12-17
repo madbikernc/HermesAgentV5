@@ -1,5 +1,29 @@
 #!/usr/bin/env python3
-# Version: 1.12.1
+# Version: 1.13.0
+#
+# 1.13.0 (2026-12-16) — EMBED_DIMS 4096 -> 1024 and the embed endpoint story restructured,
+# Task 3 of the MCP-evaluation follow-ups (direct operator instruction: "go, do it all", on the
+# two-endpoint decision). The ~44s/query-time embed on the 8B CPU backend at 10.129.1.16:8092
+# made every rag_search time out end-to-end. HomeD13 now runs TWO embed services BY DESIGN:
+#
+#   8092 = Qwen3-Embedding-8B-Q8_0 on CPU (start-embed-homed13.sh) -> memory.service ONLY.
+#          Swapping it would trigger _migrate_vec_turns_dims() inline at memory's first
+#          connect: 2.16M turns re-embedded serially, ~9-15h blocking memory.service. Untouched.
+#   8094 = Qwen3-Embedding-0.6B-Q8_0 on GPU (new hermes-embed-rag-homed13.service) -> every
+#          RAG consumer. Measured live 2026-12-16 alongside dispatch's vLLM (9.8GB resident):
+#          single embed 0.006-0.009s, batch-32 0.22s, ~1.26GB VRAM, 811MB still free.
+#
+# Consequences owned by this change: (1) EMBED_DIMS 1024 because that is the 0.6B's output
+# size (it was this constant's value until the 2026-09-04 8B swap); (2) the first connect()
+# after this change triggers _migrate_vec_chunks_dims() to rebuild vec_chunks and re-embed
+# all 90,275 chunks serially against the GPU backend (~12-20 min, one-time, self-contained
+# exactly as that function's own docstring promises); (3) the RAG and memory vector spaces
+# are now dimensionally incompatible BY DESIGN -- the 2026-09-04 "both instances must track
+# one model choice exactly" rule applies WITHIN each space from now on, never across them.
+# The per-caller env override (HERMES_RAG_EMBED_URL) is unchanged; retrieve/feed-reader
+# units and the MCP server's own setdefault now point at 8094. The 127.0.0.1 default below
+# stays: it was never correct post-move anyway, and the Spark's own 8B gguf remains on disk
+# if a local emergency backend is ever needed.
 #
 # 1.12.1 (2026-12-14) -- router_chat()'s response parsing shared the exact weakness just found
 # and fixed in tools/hermes_benchmark_common.py's extract_reply() (1.8.1), which was explicitly
@@ -166,10 +190,11 @@ from pathlib import Path
 
 DB_PATH = Path(os.environ.get("HERMES_RAG_DB", "/mnt/hermes-data/rag/vectors.db"))
 EMBED_URL = os.environ.get("HERMES_RAG_EMBED_URL", "http://127.0.0.1:8092/v1/embeddings")
-# 4096 as of 2026-09-04 (Qwen3-Embedding-8B, up from the 0.6B model's 1024) -- see
-# infra/hermes-rag/start-embed.sh's own changelog for why. _migrate_vec_chunks_dims() below
-# handles the live-table consequence of this changing.
-EMBED_DIMS = 4096
+# 1024 as of 2026-12-16 (0.6B-on-GPU RAG endpoint at 10.129.1.16:8094; was 1024 until the
+# 2026-09-04 8B swap made it 4096, now back -- see this file's 1.13.0 entry for the full
+# two-endpoint story). _migrate_vec_chunks_dims() below handles the live-table consequence
+# of this changing.
+EMBED_DIMS = 1024
 EMBED_TIMEOUT = 30
 RERANK_URL = os.environ.get("HERMES_RAG_RERANK_URL", "http://127.0.0.1:8093/rerank")
 RERANK_TIMEOUT = 30
