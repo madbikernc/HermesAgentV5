@@ -1,5 +1,20 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-17) — Corrected a stale assumption in section_observability()'s gateway-journal
+# check, found while evaluating this file's health-check logic against the fleet's actual current
+# state (direct operator request): the comment justifying `na` for "hermes-gateway unit not
+# found" claimed hermes-gateway "was retired fleet-wide at S8" and that absence is "the expected,
+# permanent state on every current node." False as of today, confirmed live on dgx-spark:
+# hermes-gateway.service is a real, active --user unit again — the single process serving both
+# personas' Matrix chat (not a per-identity router the way the pre-S8 one was) — and it is in
+# fact the source of a real, correctly-surfaced Critical in today's fleet report (37 gateway
+# errors/1h, a genuine dispatcher connection-error spike). The unit only lives in pmoney's own
+# --user session, though, so most identities still correctly see "unit not found" -- that part of
+# the `na` classification was never wrong, only the stated reason for it. Comment corrected below;
+# no behavior change, since the existing rc==0 branch already reports real errors as `critical`
+# and already worked correctly when this was found. Also no longer true of every node, so the
+# "every current node" phrasing is dropped rather than just renamed.
 #
 # 1.4.0 (2026-12-09) — Direct operator instruction ("if the service is not currently targeted for
 # use, it should not be considered in the node health"), found live via hermes-fleetops-ui's
@@ -806,9 +821,16 @@ def section_observability(cfg, previous_state):
             checks.append(check("Gateway errors (1h)", "critical" if n_err else "ok", str(n_err)))
             checks.append(check("Gateway warnings (1h)", "warn" if n_warn else "ok", str(n_warn)))
         else:
-            # S32 item (e): `na`, not `unknown` -- hermes-gateway was retired fleet-wide at S8
-            # (see 1.2.0's header note), so "unit not found" is the expected, permanent state
-            # on every current node, not a real gap to alert on.
+            # S32 item (e) originally justified `na` here on "hermes-gateway was retired
+            # fleet-wide at S8." That's false as of 2026-12-17 (found live, 1.5.0):
+            # hermes-gateway.service is a real --user unit again, the single process serving
+            # both personas' Matrix chat. It only lives in pmoney's own --user session, so
+            # this identity's own check only ever sees it when the script is itself running as
+            # pmoney (today, that's the "Spark" identity in hermes-fleet-health.py's TARGETS) --
+            # for every other identity, "unit not found" genuinely is still the correct,
+            # permanent `na`. When it IS visible and its journal is empty or erroring, that
+            # stays `na` only because there's nothing to count, not because the service is
+            # assumed gone.
             checks.append(check("Gateway log activity", "na", "journalctl unit not found or inaccessible"))
     else:
         checks.append(check("Gateway log activity", "na", "journalctl not available on this platform"))
