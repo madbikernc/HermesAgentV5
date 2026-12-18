@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-18) -- new list_reports(), for the fleetops-ui /security trend charts (pfSense's
+# blocked-connections and botnet-detection time series, one point per day across history): one
+# connection and one query, instead of the UI looping list_report_dates()+get_report() once per
+# date.
 """
 hermes_security_reports_common.py — Shared sqlite-backed history store for
 the fleet's daily security report scripts (hermes-pfsense-report.py,
@@ -116,6 +121,22 @@ def get_report(source, report_date):
             "SELECT * FROM reports WHERE source=? AND report_date=?", (source, report_date),
         ).fetchone()
         return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def list_reports(source):
+    """Every stored row for this source, oldest first (already capped to RETENTION_DAYS by
+    record_report()'s own pruning) -- for a trend chart across history in one query, rather than
+    one get_report() call per date."""
+    if not db_exists():
+        return []
+    conn = _ro_connect()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM reports WHERE source=? ORDER BY report_date ASC", (source,),
+        ).fetchall()
+        return [dict(r) for r in rows]
     finally:
         conn.close()
 

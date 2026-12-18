@@ -1,5 +1,30 @@
 #!/usr/bin/env python3
-# Version: 4.12.0
+# Version: 4.13.0
+#
+# 4.13.0 (2026-12-18) — direct operator request, same session as 4.12.0's Security tab: charts
+# for two of its three subtabs. NextDNS gets a pie chart of block reasons and a bar chart of
+# when blocks occurred (hourly buckets, best-effort -- "if data is available" per the request,
+# since a too-new profile or a dead NextDNS endpoint just shows its own "not enough data" message
+# rather than an error); pfSense gets two 2-series day-over-day trend charts spanning this
+# source's whole retained history (blocked inbound vs. outbound, and botnet/C2 detections inbound
+# vs. outbound), independent of whichever single date the page's own picker has selected. New
+# render_pie_chart()/render_bar_series_chart()/render_multiseries_chart(), following the dataviz
+# skill throughout: the documented dark-surface categorical palette (new --series-1..6/--other
+# CSS vars) for the pie and the two multi-series charts, a legend at >=2 series, native per-mark
+# <title> hover on the pie/bar charts, and a generalized crosshair+tooltip (PAGE_SCRIPT's new
+# data-multichart handler, "one tooltip, every series") on the multi-series line charts, built as
+# a second handler alongside the existing single-series one rather than changing it. Data comes
+# from the two upstream report scripts, extended to capture what these charts need:
+# hermes-nextdns-report.py (1.2.0) now stores every block reason (previously only the security-
+# flagged ones) plus NextDNS's own /analytics/status;series hourly buckets, fetched best-effort
+# and verified live against the real API first (a settled window more than a few hours old came
+# back genuinely empty, not lagged -- this profile is only a day old, so the chart will look
+# sparse until it accumulates real history, which is expected, not a bug); hermes-pfsense-report.py
+# (1.8.0) now also surfaces lan_out_blocked_total and botnet_inbound_count/botnet_outbound_count
+# at the top level of its own json_payload (the pfSense trend chart reads 30 days of these back
+# out of hermes_security_reports_common's store, one point per day -- no new live fetch needed in
+# the UI itself). hermes_security_reports_common.py (1.1.0) gains list_reports(), a single-query
+# bulk read for that trend chart instead of looping get_report() once per date.
 #
 # 4.12.0 (2026-12-18) — direct operator request: a new major "Security" tab (/security),
 # surfacing the fleet's daily security report scripts (hermes-pfsense-report.py,
@@ -810,6 +835,7 @@ import datetime
 import hmac
 import html
 import json
+import math
 import os
 import re
 import secrets
@@ -945,7 +971,13 @@ HISTORY_DAYS_OPTIONS = [(30, "1M"), (90, "3M"), (180, "6M"), (365, "1Y"), (1825,
 
 STYLE = """
 :root { --bg:#12141a; --fg:#e7e9ee; --dim:#9aa3b2; --line:#2a2f3a; --accent:#7fb2ff;
-        --bad:#ff8a80; --ok:#86e39b; --warn:#ffd479; }
+        --bad:#ff8a80; --ok:#86e39b; --warn:#ffd479;
+        /* dataviz skill's documented dark-surface categorical order (palette.md), adjacent pairs
+           validated: CVD Delta E >= 10.1, normal-vision >= 21.1. Used only by multi-series/pie
+           charts (render_pie_chart/render_multiseries_chart) -- the single-series market-history
+           line chart keeps using --accent, unchanged. */
+        --series-1:#338ced; --series-2:#e76624; --series-3:#00a888; --series-4:#d28e05;
+        --series-5:#e24d8b; --series-6:#0aac23; --series-other:#5b6474; }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 system-ui,-apple-system,
        "Segoe UI",Roboto,sans-serif; }
@@ -1027,6 +1059,16 @@ footer { color:var(--dim); padding:18px 20px; border-top:1px solid var(--line); 
              padding:4px 8px; font-size:12px; white-space:nowrap; pointer-events:none; }
 .chart-stats { display:flex; gap:22px; margin:4px 0 14px; font-size:13px; flex-wrap:wrap; }
 .chart-stats b { font-variant-numeric:tabular-nums; }
+.chart-legend { display:flex; gap:16px; flex-wrap:wrap; margin:8px 0 2px; font-size:12px; }
+.chart-legend span { display:inline-flex; align-items:center; gap:6px; }
+.chart-legend .swatch { width:10px; height:10px; border-radius:2px; display:inline-block; }
+.chart-legend .swatch.line { height:2px; border-radius:1px; }
+.pie-row { display:flex; gap:24px; flex-wrap:wrap; align-items:flex-start; margin:8px 0; }
+.bar-wrap, .multi-wrap { position:relative; max-width:780px; }
+.bar-wrap svg, .multi-wrap svg { width:100%; height:auto; display:block; }
+.bar-wrap rect[data-bar]:hover, .pie-row path[data-wedge]:hover { opacity:.82; cursor:default; }
+.multi-tip { text-align:left; }
+.multi-tip div, .multi-tip span { display:block; margin:1px 0; }
 """
 
 NAV = [("/", "Home"), ("/models", "Models &amp; usage"),
@@ -1171,6 +1213,60 @@ document.addEventListener('mousemove', function (e) {
   tip.textContent = p[2] + ': ' + p[3];
   tip.style.display = 'block';
   tip.style.left = ((p[0] / vb.width) * rect.width) + 'px';
+});
+// Security tab's 2-series day-indexed charts (dataviz skill: "one tooltip, every series" --
+// the pointer never has to land on a specific line to get a value). Same pre-computed-coordinates
+// approach as the single-series handler above, generalized: data-multichart-points carries one
+// x per day plus, per series, a y per day and the already-formatted value string; every series'
+// dot and tooltip row update together off the single nearest-x lookup.
+function hideMultiTip(wrap) {
+  var cross = wrap.querySelector('[data-mcross]'); if (cross) { cross.style.display = 'none'; }
+  wrap.querySelectorAll('[data-mdot]').forEach(function (d) { d.style.display = 'none'; });
+  var tip = wrap.querySelector('[data-mtip]'); if (tip) { tip.style.display = 'none'; }
+}
+document.addEventListener('mousemove', function (e) {
+  var wrap = e.target.closest('[data-multichart]');
+  document.querySelectorAll('[data-multichart]').forEach(function (w) {
+    if (w !== wrap) { hideMultiTip(w); }
+  });
+  if (!wrap) { return; }
+  var svg = wrap.querySelector('svg');
+  var data = JSON.parse(wrap.querySelector('[data-multichart-points]').textContent);
+  var xs = data.xs;
+  if (!xs.length) { return; }
+  var rect = svg.getBoundingClientRect();
+  var vb = svg.viewBox.baseVal;
+  var px = (e.clientX - rect.left) * (vb.width / rect.width);
+  var lo = 0, hi = xs.length - 1;
+  while (lo < hi) {
+    var mid = (lo + hi) >> 1;
+    if (xs[mid] < px) { lo = mid + 1; } else { hi = mid; }
+  }
+  if (lo > 0 && Math.abs(xs[lo - 1] - px) < Math.abs(xs[lo] - px)) { lo -= 1; }
+  var cross = wrap.querySelector('[data-mcross]');
+  cross.setAttribute('x1', xs[lo]); cross.setAttribute('x2', xs[lo]);
+  cross.style.display = 'block';
+  var dots = wrap.querySelectorAll('[data-mdot]');
+  var tip = wrap.querySelector('[data-mtip]');
+  tip.textContent = '';
+  var head = document.createElement('div');
+  head.textContent = data.labels[lo];  // dataviz skill: labels are untrusted -- textContent, never innerHTML
+  tip.appendChild(head);
+  data.series.forEach(function (s, i) {
+    dots[i].setAttribute('cx', xs[lo]); dots[i].setAttribute('cy', s.ys[lo]);
+    dots[i].style.display = 'block';
+    var row = document.createElement('span');
+    var sw = document.createElement('span');
+    sw.className = 'swatch line'; sw.style.background = s.color;
+    var b = document.createElement('b');
+    b.textContent = s.vals[lo];
+    row.appendChild(sw);
+    row.appendChild(document.createTextNode(s.label + ': '));
+    row.appendChild(b);
+    tip.appendChild(row);
+  });
+  tip.style.display = 'block';
+  tip.style.left = ((xs[lo] / vb.width) * rect.width) + 'px';
 });
 // Approximate distance on any address carrying real coordinates (Restaurants' Manage/Discovery
 // tabs, direct operator request: "in any UI showing the address, show the approximate distance
@@ -2286,6 +2382,192 @@ def render_history_chart(points):
            + '</svg>')
     return (f'<div class="chart-wrap" data-chart>{svg}<div class="chart-tip" data-tip></div></div>'
             f'<script type="application/json" data-chart-points>{points_json}</script>')
+
+
+PIE_COLORS = ["var(--series-1)", "var(--series-2)", "var(--series-3)",
+              "var(--series-4)", "var(--series-5)", "var(--series-6)"]
+PIE_MAX_SLICES = 6  # past this, fold into "Other" -- dataviz skill: a pie's slices are all mutually
+                     # adjacent on screen, not just neighbor-to-neighbor like a sorted stacked bar,
+                     # so it stays inside the categorical palette's own documented slot budget.
+
+
+def render_pie_chart(slices, unit_label="queries"):
+    """slices: [(label, value), ...], already sorted descending by value. Past PIE_MAX_SLICES,
+    the remainder folds into one "Other" wedge (dataviz skill's categorical-palette cap) rather
+    than cycling colors or growing the legend without bound. Plain pie, not donut -- that's what
+    was asked for. Native per-wedge <title> is the hover layer here (dataviz skill: "the mark is
+    the hit target" on a bar/cell/wedge) -- no JS needed for a chart this simple, and every value
+    a hover would show is already in the legend beside it, so nothing is hover-only."""
+    total = sum(v for _l, v in slices)
+    if not slices or total <= 0:
+        return '<p class="empty">No block-reason data for this run.</p>'
+
+    shown = list(slices[:PIE_MAX_SLICES])
+    rest = slices[PIE_MAX_SLICES:]
+    if rest:
+        shown.append(("Other", sum(v for _l, v in rest)))
+
+    size, r = 200, 92
+    cx = cy = size / 2
+    wedges, legend = [], []
+    angle = -90.0  # start at 12 o'clock
+    for i, (label, value) in enumerate(shown):
+        is_other = bool(rest) and i == len(shown) - 1
+        color = "var(--series-other)" if is_other else PIE_COLORS[i]
+        pct = value / total * 100
+        sweep = value / total * 360
+        if len(shown) == 1:
+            wedges.append(f'<circle data-wedge cx="{cx}" cy="{cy}" r="{r}" fill="{color}">'
+                           f'<title>{esc(label)}: {value:,} {esc(unit_label)} (100.0%)</title></circle>')
+        else:
+            a0, a1 = math.radians(angle), math.radians(angle + sweep)
+            x0, y0 = cx + r * math.cos(a0), cy + r * math.sin(a0)
+            x1, y1 = cx + r * math.cos(a1), cy + r * math.sin(a1)
+            large = 1 if sweep > 180 else 0
+            d = f"M{cx},{cy} L{x0:.2f},{y0:.2f} A{r},{r} 0 {large},1 {x1:.2f},{y1:.2f} Z"
+            wedges.append(f'<path data-wedge d="{d}" fill="{color}" stroke="var(--bg)" '
+                           f'stroke-width="1.5"><title>{esc(label)}: {value:,} {esc(unit_label)} '
+                           f'({pct:.1f}%)</title></path>')
+        angle += sweep
+        legend.append(f'<span><span class="swatch" style="background:{color}"></span>'
+                       f'{esc(label)}: <b>{value:,}</b> ({pct:.1f}%)</span>')
+
+    svg = f'<svg viewBox="0 0 {size} {size}" xmlns="http://www.w3.org/2000/svg">{"".join(wedges)}</svg>'
+    return (f'<div class="pie-row"><div style="width:{size}px;flex:0 0 auto">{svg}</div>'
+            f'<div class="chart-legend" style="flex-direction:column">{"".join(legend)}</div></div>')
+
+
+def render_bar_series_chart(points, unit_label="blocked"):
+    """points: [(iso_time_str, value), ...] ascending, already bucketed server-side (e.g. hourly).
+    Bars baseline at zero (a count, not a price) -- no autoscaled minimum. Native per-bar <title>
+    plus a CSS :hover opacity change is the hover layer (dataviz skill: "the mark is the hit
+    target" on bars; no crosshair needed, each bar is its own target)."""
+    if not points:
+        return ('<p class="empty">Not enough time-bucketed history yet for this chart -- this '
+                'profile may be too new, or NextDNS has not finished bucketing this window. Check '
+                'back after a few more scheduled runs.</p>')
+
+    width, height = 760, 220
+    x0, x1 = 44, width - 10
+    y0, y1 = 10, height - 28
+    values = [v for _t, v in points]
+    vmax = max(values) or 1
+    n = len(points)
+    gap = 2
+    bw = max((x1 - x0) / n - gap, 1)
+
+    bars = []
+    for i, (t, v) in enumerate(points):
+        bx = x0 + i * (x1 - x0) / n
+        bh = (v / vmax) * (y1 - y0)
+        by = y1 - bh
+        local = when(t)
+        bars.append(f'<rect data-bar x="{bx:.1f}" y="{by:.1f}" width="{bw:.1f}" '
+                     f'height="{max(bh, 0.5):.1f}" fill="var(--accent)" rx="1">'
+                     f'<title>{esc(local)}: {v:,} {esc(unit_label)}</title></rect>')
+
+    grid_html = []
+    for k in range(3):
+        gy = y0 + (y1 - y0) * k / 2
+        gv = vmax - vmax * k / 2
+        grid_html.append(f'<line x1="{x0}" x2="{x1}" y1="{gy:.1f}" y2="{gy:.1f}" '
+                          f'stroke="var(--line)" stroke-width="1"/>')
+        grid_html.append(f'<text x="{x0 - 6}" y="{gy:.1f}" text-anchor="end" '
+                          f'dominant-baseline="middle" fill="var(--dim)" font-size="10">'
+                          f'{gv:,.0f}</text>')
+
+    tick_count = min(6, n)
+    axis_html = []
+    for t_i in range(tick_count):
+        i = 0 if tick_count <= 1 else round(t_i * (n - 1) / (tick_count - 1))
+        bx = x0 + i * (x1 - x0) / n + bw / 2
+        label = when(points[i][0])[-5:]  # "HH:MM" off the end of when()'s "YYYY-MM-DD HH:MM"
+        axis_html.append(f'<text x="{bx:.1f}" y="{height - 8}" text-anchor="middle" '
+                          f'fill="var(--dim)" font-size="10">{esc(label)}</text>')
+
+    svg = (f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg">'
+           + "".join(grid_html) + "".join(bars) + "".join(axis_html) + '</svg>')
+    return f'<div class="bar-wrap">{svg}</div>'
+
+
+def render_multiseries_chart(dates, series):
+    """dates: [iso_date, ...] ascending. series: [{"label": str, "color_var": "--series-1",
+    "values": [...]}, ...] each aligned to `dates`, same unit, one shared y-axis -- the point of
+    plotting them together is comparing them, and splitting into separate axes would defeat that
+    (dataviz skill: two charts only when the measures are of genuinely different scale/units,
+    which "count vs. count" is not). Legend is mandatory at >=2 series; hover shows every series
+    at the nearest date in one tooltip (PAGE_SCRIPT's data-multichart handler)."""
+    if not dates or not series:
+        return '<p class="empty">No history recorded for this chart yet.</p>'
+    # An all-zero series is real data (e.g. "nothing was blocked that day"), not missing data --
+    # it renders as a flat line at the baseline, same as any other value. Caught live: the first
+    # version of this guard treated all-zero the same as no-data-at-all, which mislabeled a
+    # genuinely good-news day ("1 day on file, zero blocked") as "no history recorded for this
+    # chart yet" -- actively wrong, not just unhelpful.
+
+    width, height = 760, 260
+    x0, x1 = 50, width - 10
+    y0, y1 = 10, height - 26
+    n = len(dates)
+
+    all_vals = [v for s in series for v in s["values"]]
+    vmax = max(all_vals) if any(all_vals) else 1
+    vmax_p = vmax * 1.08 or 1
+
+    def xf(i):
+        return x0 if n <= 1 else x0 + (x1 - x0) * i / (n - 1)
+
+    def yf(v):
+        return y1 - (v / vmax_p) * (y1 - y0)
+
+    grid_html = []
+    for k in range(5):
+        gy = y0 + (y1 - y0) * k / 4
+        gv = vmax_p - vmax_p * k / 4
+        grid_html.append(f'<line x1="{x0}" x2="{x1}" y1="{gy:.1f}" y2="{gy:.1f}" '
+                          f'stroke="var(--line)" stroke-width="1"/>')
+        grid_html.append(f'<text x="{x0 - 8}" y="{gy:.1f}" text-anchor="end" '
+                          f'dominant-baseline="middle" fill="var(--dim)" font-size="10">'
+                          f'{gv:,.0f}</text>')
+
+    tick_count = min(6, n)
+    axis_html = []
+    for t in range(tick_count):
+        i = 0 if tick_count <= 1 else round(t * (n - 1) / (tick_count - 1))
+        label = datetime.date.fromisoformat(dates[i]).strftime("%b %d")
+        axis_html.append(f'<text x="{xf(i):.1f}" y="{height - 6}" text-anchor="middle" '
+                          f'fill="var(--dim)" font-size="10">{esc(label)}</text>')
+
+    paths, dots, legend = [], [], []
+    for s in series:
+        path_d = "M " + " L ".join(f"{xf(i):.1f},{yf(v):.1f}" for i, v in enumerate(s["values"]))
+        color = f'var({s["color_var"]})'
+        paths.append(f'<path d="{path_d}" fill="none" stroke="{color}" stroke-width="2" '
+                      f'stroke-linecap="round" stroke-linejoin="round"/>')
+        dots.append(f'<circle data-mdot r="3" fill="{color}" style="display:none"/>')
+        legend.append(f'<span><span class="swatch line" style="background:{color}"></span>'
+                       f'{esc(s["label"])}</span>')
+
+    mchart_json = json.dumps({
+        "xs": [round(xf(i), 1) for i in range(n)],
+        "labels": [datetime.date.fromisoformat(d).strftime("%Y-%m-%d") for d in dates],
+        "series": [
+            {"label": s["label"], "color": f'var({s["color_var"]})',
+             "ys": [round(yf(v), 1) for v in s["values"]],
+             "vals": [f"{v:,}" for v in s["values"]]}
+            for s in series
+        ],
+    }).replace("</", "<\\/")
+
+    svg = (f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg">'
+           + "".join(grid_html) + "".join(paths) + "".join(axis_html)
+           + f'<line data-mcross x1="0" x2="0" y1="{y0}" y2="{y1}" stroke="var(--dim)" '
+             f'stroke-width="1" stroke-dasharray="2,2" style="display:none"/>'
+           + "".join(dots) + '</svg>')
+    return (f'<div class="chart-legend">{"".join(legend)}</div>'
+            f'<div class="multi-wrap" data-multichart>{svg}'
+            f'<div class="chart-tip multi-tip" data-mtip></div></div>'
+            f'<script type="application/json" data-multichart-points>{mchart_json}</script>')
 
 
 def render_market_history(ticker, days):
@@ -3969,6 +4251,63 @@ def render_security_report(source, report_date, today_iso):
         out.append(f'<div class="report-text">{esc(row["summary_text"])}</div>')
     else:
         out.append('<p class="empty">Nothing else was recorded for this run.</p>')
+
+    if source == "nextdns":
+        out.append(render_nextdns_charts(row))
+
+    return "".join(out)
+
+
+def render_nextdns_charts(row):
+    """Direct operator request: "a piechart showing reasons blocked" and "a time-series graph,
+    if data is available, on when blocked sites occurred" -- both read from this one day's own
+    raw_json (hermes-nextdns-report.py 1.2.0), not a live API call, same read-only contract as
+    the rest of this page."""
+    try:
+        payload = json.loads(row["raw_json"]) if row["raw_json"] else {}
+    except (ValueError, TypeError):
+        payload = {}
+    reasons = [(r.get("name") or r.get("id") or "?", r.get("queries", 0))
+               for r in payload.get("reasons", [])]
+    series = [(p.get("time", ""), p.get("blocked", 0)) for p in payload.get("blocked_series", [])]
+
+    out = ['<h3 class="mkt-sec">Block reasons</h3>', render_pie_chart(reasons)]
+    out.append('<h3 class="mkt-sec">When blocks occurred</h3>')
+    out.append(render_bar_series_chart(series))
+    return "".join(out)
+
+
+def render_pfsense_trend_charts():
+    """Direct operator request: "time series graphs for blocked inbound and outbound, and for
+    detected botnet connections (inbound/outbound)." Spans this source's whole retained history
+    (hermes_security_reports_common's own RETENTION_DAYS), independent of whichever single date
+    the page's own date picker has selected -- a trend is the point, not one day's snapshot."""
+    rows = security_reports.list_reports("pfsense")
+    payloads = []
+    for r in rows:
+        try:
+            payloads.append((r["report_date"], json.loads(r["raw_json"]) if r["raw_json"] else {}))
+        except (ValueError, TypeError):
+            payloads.append((r["report_date"], {}))
+    if not payloads:
+        return '<p class="empty">No pfSense history recorded yet for a trend chart.</p>'
+
+    dates = [d for d, _p in payloads]
+    blocked_in = [p.get("wan_in_blocked_total") or 0 for _d, p in payloads]
+    blocked_out = [p.get("lan_out_blocked_total") or 0 for _d, p in payloads]
+    botnet_in = [p.get("botnet_inbound_count") or 0 for _d, p in payloads]
+    botnet_out = [p.get("botnet_outbound_count") or 0 for _d, p in payloads]
+
+    out = [f'<h3 class="mkt-sec">Blocked connections ({len(dates)} day(s) on file)</h3>']
+    out.append(render_multiseries_chart(dates, [
+        {"label": "WAN inbound blocked", "color_var": "--series-1", "values": blocked_in},
+        {"label": "LAN→external blocked", "color_var": "--series-2", "values": blocked_out},
+    ]))
+    out.append(f'<h3 class="mkt-sec">Botnet/C2 detections ({len(dates)} day(s) on file)</h3>')
+    out.append(render_multiseries_chart(dates, [
+        {"label": "Inbound matches", "color_var": "--series-1", "values": botnet_in},
+        {"label": "Outbound matches", "color_var": "--series-2", "values": botnet_out},
+    ]))
     return "".join(out)
 
 
@@ -4007,6 +4346,8 @@ def page_security(query=None):
     body = ("".join(tabs) + f'<p class="note">{picker}</p>'
             + section(f"{security_reports.SOURCE_LABELS[source]} — {esc(report_date)}", "",
                       lambda: render_security_report(source, report_date, today.isoformat())))
+    if source == "pfsense":
+        body += section("Trends", "", render_pfsense_trend_charts)
     return shell("Security", body)
 
 

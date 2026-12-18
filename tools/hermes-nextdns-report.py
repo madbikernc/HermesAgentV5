@@ -1,5 +1,22 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-18) -- direct operator request for the fleetops-ui /security NextDNS subtab: "a
+# piechart showing reasons blocked" and "a time-series graph, if data is available, on when
+# blocked sites occurred." json_payload now carries every block reason (security + routine,
+# merged and re-sorted by count -- previously only security_reasons was stored, which would have
+# starved the pie chart of the routine ads/tracker categories that make up most real volume) for
+# the pie chart, and a new best-effort `blocked_series` (hourly query-count buckets from NextDNS's
+# own /analytics/status;series endpoint) for the time-series chart. Verified live against the real
+# API before writing any chart code: a recent window lumps almost all of this profile's traffic
+# into its last couple of buckets (this profile is only a day old, so there is genuinely very
+# little history before a few hours ago -- confirmed by querying an older, fully-settled window
+# and getting back an empty series, not a lagged one), so the chart's own data will look sparse
+# until the profile has run long enough to accumulate real hour-over-hour variation -- expected,
+# not a bug. fetch_status_series() is deliberately best-effort (never raises): a failure here, or
+# an empty/too-new series, just means that chart shows its own "not enough data yet" message
+# instead of taking down the whole report, matching the operator's own "if data is available"
+# framing.
 #
 # 1.1.0 (2026-12-18) -- every real run now also records itself (status ok/error, the
 # deterministic summary, the AI brief, and the raw JSON block) into
@@ -125,6 +142,26 @@ def fetch_analytics(api_key, profile_id, since):
     }
 
 
+def fetch_status_series(api_key, profile_id, since):
+    """Best-effort hourly blocked-query-count buckets for the fleetops-ui "when did blocks
+    happen" chart. Never fatal -- a dead endpoint, an empty response, or a too-new profile with
+    no bucketed history yet (all three seen live) just means that chart falls back to its own
+    "not enough data yet" message instead of taking down the whole report over a nice-to-have."""
+    try:
+        data, err = api_get("/analytics/status;series", api_key, profile_id,
+                             {"from": since.isoformat(), "interval": "1h"}, timeout=20)
+        if err or not data:
+            return []
+        times = data.get("meta", {}).get("series", {}).get("times", [])
+        blocked = next((e.get("queries", []) for e in data.get("data", [])
+                         if e.get("status") == "blocked"), [])
+        if not times or not blocked or len(times) != len(blocked):
+            return []
+        return [{"time": t, "blocked": q} for t, q in zip(times, blocked)]
+    except Exception:
+        return []
+
+
 # ── sanitize (security-review pattern from hermes-canary-report.py) ───────
 
 def _sanitize(s, max_len=200):
@@ -152,6 +189,7 @@ def analyze(raw):
         (security_reasons if entry["id"].startswith(SECURITY_REASON_PREFIX) else routine_reasons).append(entry)
     security_reasons.sort(key=lambda x: -x["queries"])
     routine_reasons.sort(key=lambda x: -x["queries"])
+    all_reasons = sorted(security_reasons + routine_reasons, key=lambda x: -x["queries"])
 
     blocked_domains = [
         {"domain": _sanitize(d.get("domain", "")),
@@ -165,6 +203,7 @@ def analyze(raw):
     return {
         "total": total, "blocked": blocked, "status_counts": status_counts,
         "security_reasons": security_reasons, "routine_reasons": routine_reasons,
+        "all_reasons": all_reasons,
         "blocked_domains": blocked_domains, "protocols": protocols,
     }
 
@@ -330,6 +369,8 @@ def main():
                 summary_text=f"Could not fetch NextDNS analytics: {e}")
         sys.exit(1)
 
+    blocked_series = fetch_status_series(api_key, profile_id, since)
+
     a = analyze(raw)
     summary_text = build_summary_text(a, since, profile_id)
 
@@ -352,6 +393,8 @@ def main():
         "total": a["total"],
         "blocked": a["blocked"],
         "security_reasons": a["security_reasons"],
+        "reasons": a["all_reasons"][:20],
+        "blocked_series": blocked_series,
     }
 
     print()

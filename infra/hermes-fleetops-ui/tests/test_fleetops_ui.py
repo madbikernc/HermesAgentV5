@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 3.12.0
+# Version: 3.13.0
+#
+# 3.13.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.13.0's chart additions to /security:
+# render_pie_chart()/render_bar_series_chart()/render_multiseries_chart() checked directly
+# (normal data, the PIE_MAX_SLICES "Other" fold, hostile labels escaped, and every empty/all-zero
+# edge case falling back to a plain message instead of a broken chart), then wired end to end --
+# a real NextDNS "ok" row with reasons/blocked_series in its raw_json renders both the pie and
+# bar chart on that subtab, a row with neither falls back gracefully, and two pfSense rows render
+# both 2-series trend charts on that subtab only (not on canary's).
 #
 # 3.12.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.12.0's new /security tab:
 # check_security() monkeypatches hermes_security_reports_common.DB_PATH onto a temp file (same
@@ -2424,6 +2432,89 @@ def check_security(ui, tmp):
         write_end = src.index("):", write_start)
         check("/security is not among the (still fourteen) write routes -- this tab is read-only",
               '"/security"' not in src[write_start:write_end])
+
+        print(NL + "[chart helpers: pie, bar, and 2-series trend -- direct operator request]")
+        check("a normal pie renders wedges with a legend",
+              ui.render_pie_chart([("Ads & Trackers", 500), ("Malware", 12)]).count("data-wedge") == 2)
+        many = [(f"reason{i}", 100 - i) for i in range(10)]
+        other_pie = ui.render_pie_chart(many)
+        check("past PIE_MAX_SLICES, the remainder folds into one 'Other' wedge, not 10 slices",
+              other_pie.count("data-wedge") == ui.PIE_MAX_SLICES + 1
+              and ">Other:" in other_pie, other_pie)
+        check("a hostile reason name in the pie legend/title is escaped",
+              "<script>" not in ui.render_pie_chart([("<script>x</script>", 5)])
+              and "&lt;script&gt;" in ui.render_pie_chart([("<script>x</script>", 5)]))
+        check("an empty reasons list gets a plain message, not a crash",
+              "empty" in ui.render_pie_chart([]))
+
+        bar_html = ui.render_bar_series_chart([("2026-12-18T0%d:00:00Z" % h, h) for h in range(5)])
+        check("a normal bar chart renders one bar per bucket", bar_html.count("data-bar") == 5, bar_html)
+        check("an empty time series says so plainly rather than an empty chart",
+              "Not enough time-bucketed history" in ui.render_bar_series_chart([]))
+
+        multi_html = ui.render_multiseries_chart(
+            ["2026-12-16", "2026-12-17", "2026-12-18"],
+            [{"label": "<script>x</script>", "color_var": "--series-1", "values": [1, 2, 3]},
+             {"label": "series two", "color_var": "--series-2", "values": [4, 0, 1]}])
+        check("a 2-series trend chart draws one path per series", multi_html.count("<path d=") == 2,
+              multi_html)
+        check("it carries a legend for both series", multi_html.count('class="chart-legend"') >= 1
+              and "series two" in multi_html, multi_html)
+        check("a hostile series label in the legend is escaped", "<script>x</script>" not in multi_html
+              and "&lt;script&gt;x&lt;/script&gt;" in multi_html, multi_html)
+        check("no history at all gets a plain message",
+              "empty" in ui.render_multiseries_chart([], []))
+        check("an all-zero series is still real data (e.g. 'nothing was blocked that day') -- it "
+              "renders a flat line, not the no-history message. Caught live: pfSense's own first "
+              "real day on file was all zeros and this used to be mislabeled as 'no history'",
+              "<path d=" in ui.render_multiseries_chart(["2026-12-18"],
+                  [{"label": "a", "color_var": "--series-1", "values": [0]}]))
+
+        print(NL + "[the NextDNS subtab's own pie + bar charts, read from that day's raw_json]")
+        sr.record_report(
+            "nextdns", "2026-12-18", "ok", "2026-12-18T06:45:00+00:00",
+            summary_text="Total queries: 100", ai_analysis="Low risk.",
+            raw_json=json.dumps({
+                "reasons": [{"id": "blocklist:x", "name": "Ads & Trackers", "queries": 80},
+                            {"id": "security:malware", "name": "Malware", "queries": 5}],
+                "blocked_series": [{"time": "2026-12-18T01:00:00Z", "blocked": 3},
+                                    {"time": "2026-12-18T02:00:00Z", "blocked": 7}],
+            }))
+        nextdns_html = ui.render_security_report("nextdns", "2026-12-18", "2026-12-18")
+        check("the NextDNS subtab includes a block-reasons pie chart",
+              "Block reasons" in nextdns_html and "data-wedge" in nextdns_html, nextdns_html)
+        check("the NextDNS subtab includes a when-blocks-occurred bar chart",
+              "When blocks occurred" in nextdns_html and "data-bar" in nextdns_html, nextdns_html)
+
+        sr.record_report("nextdns", "2026-12-16", "ok", "2026-12-16T06:45:00+00:00",
+                          summary_text="no data captured", raw_json="")
+        bare_html = ui.render_security_report("nextdns", "2026-12-16", "2026-12-18")
+        check("a NextDNS row with no reasons/series data falls back to the empty-chart messages, "
+              "not a crash", "No block-reason data" in bare_html
+              and "Not enough time-bucketed history" in bare_html, bare_html)
+
+        print(NL + "[the pfSense subtab's own trend charts, spanning its whole retained history]")
+        sr.record_report("pfsense", "2026-12-17", "ok", "2026-12-17T06:15:00+00:00",
+                          raw_json=json.dumps({
+                              "wan_in_blocked_total": 40, "lan_out_blocked_total": 2,
+                              "botnet_inbound_count": 0, "botnet_outbound_count": 0,
+                          }))
+        sr.record_report("pfsense", "2026-12-18", "ok", "2026-12-18T06:15:00+00:00",
+                          summary_text="Total blocked: 3. <script>steal()</script>",
+                          ai_analysis="Nothing concerning. <script>steal()</script>",
+                          raw_json=json.dumps({
+                              "wan_in_blocked_total": 55, "lan_out_blocked_total": 1,
+                              "botnet_inbound_count": 1, "botnet_outbound_count": 0,
+                          }))
+        pfsense_page = ui.page_security({"report": ["pfsense"]}).decode()
+        check("the pfSense page includes both trend chart sections",
+              "Blocked connections" in pfsense_page and "Botnet" in pfsense_page, pfsense_page[:3000])
+        check("the trend section draws two multi-series charts (4 lines total)",
+              pfsense_page.count("<path d=") >= 4, pfsense_page)
+
+        canary_page_trend = ui.page_security({"report": ["canary"]}).decode()
+        check("the trend charts are pfSense-specific -- another subtab doesn't grow them",
+              "Blocked connections" not in canary_page_trend, canary_page_trend[:3000])
     finally:
         sr.DB_PATH = orig_db_path
 

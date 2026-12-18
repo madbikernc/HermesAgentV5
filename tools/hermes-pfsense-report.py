@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-18) -- direct operator request for the fleetops-ui /security pfSense subtab:
+# "time series graphs for blocked inbound and outbound, and for detected botnet connections
+# (inbound/outbound)." json_payload gains three fields the chart needs and didn't already carry:
+# `lan_out_blocked_total` (the same sum build_summary_text() already computes inline as
+# `total_lan_ext`, just not previously surfaced at the top level), `botnet_inbound_count`, and
+# `botnet_outbound_count` (the union of outbound_passed/outbound_blocked matched IPs -- the
+# operator asked for inbound/outbound granularity, not passed-vs-blocked granularity, which
+# botnet_matches already carries separately for anyone who needs that finer split). The chart
+# itself reads these back out of 30 days of this script's own history in
+# hermes_security_reports_common's store, one point per day -- no new live fetch needed here.
 #
 # 1.7.0 (2026-12-18) -- every real run now also records itself (status ok/error, the
 # deterministic summary, the AI brief, and the raw JSON block) into
@@ -627,10 +638,14 @@ def main():
         "since": since.isoformat(),
         "wan_in_blocked_total": sum(a["wan_in_blocked"].values()),
         "wan_in_passed_total": len(a["wan_in_passed"]),
+        "lan_out_blocked_total": sum(v["count"] for v in a["lan_to_external_blocked"].values()),
         "sensitive_hits_total": len(a["sensitive_hits"]),
         "scan_candidates": list(a["scan_candidates"].keys()),
         "fanout_candidates": {ip: hostnames.get(ip) for ip in a["fanout_candidates"]},
         "botnet_matches": botnet_matches,
+        "botnet_inbound_count": len(botnet_matches.get("inbound", {})),
+        "botnet_outbound_count": len(set(botnet_matches.get("outbound_passed", {}).keys())
+                                      | set(botnet_matches.get("outbound_blocked", {}).keys())),
     }
 
     print()
