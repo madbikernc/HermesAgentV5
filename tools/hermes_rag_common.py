@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 1.14.0
+# Version: 1.15.0
+#
+# 1.15.0 (2026-12-18) — found while verifying the reranker relocation (1.14.0) was actually
+# reachable via Matrix: router_chat()'s ROUTER_URL read os.environ.get("HERMES_ROUTER_URL", ...),
+# but ten of twelve fleet unit files (including hermes-retrieve.service, hermes-market-sync.service)
+# set plain ROUTER_URL instead, and hermes-rag-source-discovery.service sets neither — all three
+# callers have been silently falling through to the hardcoded "http://127.0.0.1:8080" default, the
+# dead, retired V5 hermes-router.py address, since each was built. Confirmed live: every real
+# hermes-retrieve.service task today (one real Matrix query, three injected test tasks) failed at
+# the synthesis step with "Connection refused" against 127.0.0.1:8080 — RAG search itself always
+# succeeded, only the answer-writing call was broken, deterministically, not intermittently. Traced
+# past a long detour through socket/firewall/venv theories (all ruled out live) to this exact line,
+# by tracing os.environ by hand at each stage until the module-level default won even with the
+# right value forced into the environment. Only hermes-news-digest-{daily,weekly}.service happened
+# to set HERMES_ROUTER_URL correctly and were never affected. Fixed to check both names (prefer
+# HERMES_ROUTER_URL, the two working services' own convention, then plain ROUTER_URL, the dominant
+# convention everywhere else in the fleet) rather than picking one and silently re-breaking the
+# other side — no unit file needed to change except adding the missing override to
+# hermes-rag-source-discovery.service, which had neither. Full account: CLAUDE.md.
 #
 # 1.14.0 (2026-12-18) — the reranker half of 1.13.1's relocation was left undone: embed-rag moved
 # to dgx-spark2:8111 2026-12-17, but hermes-rerank-homed13.service stayed on HomeD13's CPU path
@@ -463,7 +481,7 @@ def search(text: str, corpus: str = None, top_k: int = 5, min_chunk_id: int = No
     return candidates[:top_k]
 
 
-ROUTER_URL = os.environ.get("HERMES_ROUTER_URL", "http://127.0.0.1:8080")
+ROUTER_URL = os.environ.get("HERMES_ROUTER_URL") or os.environ.get("ROUTER_URL") or "http://127.0.0.1:8080"
 
 
 def router_chat(messages, model: str = "super", timeout: int = 120, retries: int = 3) -> str:
