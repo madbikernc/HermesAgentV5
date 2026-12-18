@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
+#
+# 1.3.0 (2026-12-18) -- --include-infra flag: includes Spark/HomeD13 fleet IPs as
+# actionable investigation targets instead of filtering them out. Off by default.
+# Intended for controlled end-to-end verification (confirm hermes-canary-verify.py
+# probes were logged AND that the node-probe/security-scan investigation path fires).
+# Never use on the scheduled daily timer -- routine fleet traffic is not an incident.
 #
 # 1.2.0 (2026-12-18) -- every run (quiet, error, or a full investigation) now records itself
 # into hermes_security_reports_common's shared history store, read by the new Security tab in
@@ -89,18 +95,20 @@ def vault_get(item, field):
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def run_canary_report() -> tuple[str, dict]:
+def run_canary_report(include_infra: bool = False, since_hours: float | None = None) -> tuple[str, dict]:
     """Run hermes-canary-report.py; return (human-readable text, {ip: [event dicts]})."""
     # timeout=240, not 60: the child's own worst case is ~210s (pull_logs()'s
     # timeout=30 SSH pull + ask_llm()'s timeout=180 reasoning-model call), so a
     # 60s parent timeout would kill a legitimately slow-but-healthy run mid-way
     # -- found in a security review alongside the matching uncaught-TimeoutExpired
     # bug this same fix also closes.
+    cmd = ["python3", str(SCRIPT_DIR / "hermes-canary-report.py")]
+    if include_infra:
+        cmd.append("--include-infra")
+    if since_hours is not None:
+        cmd.extend(["--since-hours", str(since_hours)])
     try:
-        result = subprocess.run(
-            ["python3", str(SCRIPT_DIR / "hermes-canary-report.py")],
-            capture_output=True, text=True, timeout=240,
-        )
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
     except subprocess.TimeoutExpired:
         return "[hermes-canary-report error]\ntimed out after 240s", {}
     stdout = result.stdout
@@ -182,6 +190,11 @@ def divider(title: str = "", width: int = 62) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--to", default=DEFAULT_TO, help="Report recipient email")
+    parser.add_argument("--include-infra", action="store_true",
+                        help="Include Spark/HomeD13 fleet IPs as investigation targets (controlled verification only; never on the daily timer)")
+    parser.add_argument("--since-hours", type=float, default=None,
+                        help="Override canary-report lookback window (hours); ad-hoc use only, does not advance canary-report state")
+    parser.add_argument("--no-email", action="store_true", help="Print/report locally; do not send email")
     args = parser.parse_args()
 
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -190,7 +203,7 @@ def main() -> None:
     print(f"[hermes-canary-probe-report] {now}")
 
     print("[1/3] Running canary-report...")
-    canary_output, by_src = run_canary_report()
+    canary_output, by_src = run_canary_report(include_infra=args.include_infra, since_hours=args.since_hours)
     is_error = canary_output.startswith("[hermes-canary-report error]")
 
     if not by_src:
@@ -202,11 +215,15 @@ def main() -> None:
         return
 
     infra_ips = get_known_infra_ips()
-    actionable = {ip: events for ip, events in by_src.items() if ip not in infra_ips}
-    print(f"      Found {len(by_src)} source IP(s); {len(actionable)} not from Spark/HomeD13.")
+    if args.include_infra:
+        actionable = dict(by_src)
+        print(f"      Found {len(by_src)} source IP(s); --include-infra set, treating all (including fleet IPs) as actionable.")
+    else:
+        actionable = {ip: events for ip, events in by_src.items() if ip not in infra_ips}
+        print(f"      Found {len(by_src)} source IP(s); {len(actionable)} not from Spark/HomeD13.")
 
     if not actionable:
-        print("[hermes-canary-probe-report] All source IPs belong to Spark/HomeD13 — exiting silently.")
+        print("[hermes-canary-probe-report] All source IPs belong to Spark/HomeD13 -- exiting silently.")
         security_reports.record_report(
             source="canary", report_date=report_date, status="quiet",
             generated_at=run_started.isoformat(),
@@ -253,8 +270,11 @@ def main() -> None:
     body    = "\n".join(lines)
     subject = f"Canary Alert — {len(actionable)} source IP(s) investigated — {now}"
 
-    send_email(args.to, subject, body)
-    print(f"[+] Report sent to {args.to}")
+    if args.no_email:
+        print("[hermes-canary-probe-report] --no-email set; skipping email send (report printed above).")
+    else:
+        send_email(args.to, subject, body)
+        print(f"[+] Report sent to {args.to}")
 
     security_reports.record_report(
         source="canary", report_date=report_date, status="ok",

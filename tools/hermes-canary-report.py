@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-18) -- --include-infra / --since-hours flags for end-to-end
+# verification of the daily canary probe (hermes-canary-verify.py). --include-infra
+# disables the Spark/HomeD13 fleet-IP filter so a deliberate probe from Spark is
+# visible in the report output; --since-hours overrides the state window for an
+# ad-hoc check and (critically) does NOT advance the saved state marker, so a
+# manual verification never causes the real scheduled report to skip events.
 #
 # 1.4.0 (2026-12-07) -- ROUTER_URL was a bare constant (always 127.0.0.1:8080), found during a
 # HermesAgentV6 Wave 4 survey of every router-calling tool in this repo -- every other one already
@@ -70,7 +77,10 @@ ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080/v1/chat/complet
 ROUTER_MODEL = "super"  # V4: general-reasoning escalation tier replaces weaver (coder is now coding-only)
 
 # Traffic from our own fleet (Spark + HomeD13) is expected and never reported.
+# --include-infra disables this filter (used when confirming verification probes
+# from the Spark were logged end-to-end).
 IGNORED_SRCS = get_known_infra_ips()
+INCLUDE_INFRA = False
 
 LOGTYPE_NAMES = {
     1000: "CANARY_START",    1001: "CANARY_STATUS",
@@ -114,7 +124,7 @@ def _save_since(ts: datetime):
     STATE_FILE.write_text(json.dumps({"last_run_utc": ts.isoformat()}))
 
 
-def pull_logs(since: datetime) -> list:
+def pull_logs(since: datetime, include_infra: bool = False) -> list:
     raw = subprocess.check_output(
         [
             "ssh", "-p", str(CANARY_PORT),
@@ -142,7 +152,7 @@ def pull_logs(since: datetime) -> list:
         # Drop service startup noise and our own fleet's traffic
         if ev.get("logtype", 0) in (1000, 1001):
             continue
-        if ev.get("src_host") in IGNORED_SRCS:
+        if not include_infra and ev.get("src_host") in IGNORED_SRCS:
             continue
         ts_str = ev.get("utc_time", "")
         try:
@@ -289,9 +299,20 @@ def ask_llm(summary_text: str, botnet_text: str) -> str:
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser(description="OpenCanary honeypot log summarizer")
+    parser.add_argument("--include-infra", action="store_true",
+                        help="Include Spark/HomeD13 fleet IPs (use to confirm verification probes were logged)")
+    parser.add_argument("--since-hours", type=float, default=None,
+                        help="Override lookback window (hours); does not advance saved state when set")
+    args = parser.parse_args()
+
     run_started = datetime.now(timezone.utc)
-    since = _load_since()
-    events = pull_logs(since)
+    if args.since_hours is not None:
+        since = datetime.now(timezone.utc) - timedelta(hours=args.since_hours)
+    else:
+        since = _load_since()
+    events = pull_logs(since, include_infra=args.include_infra)
 
     print("=== OpenCanary Honeypot Report ===")
     print()
@@ -320,10 +341,13 @@ def main():
     print(json.dumps({"since": since.isoformat(), "by_src": by_src, "botnet_matches": botnet_matches}))
     print(JSON_END)
 
-    # Only advance the "since" marker once the run has fully succeeded — if
+    # Only advance the "since" marker once the run has fully succeeded -- if
     # pull_logs() or anything above raised, this line never runs and the next
     # invocation re-covers the same window instead of silently skipping it.
-    _save_since(run_started)
+    # Never advance state for ad-hoc/overridden windows (e.g. --since-hours) so
+    # a manual verification check cannot skip the real scheduled report window.
+    if args.since_hours is None:
+        _save_since(run_started)
 
 
 if __name__ == "__main__":
