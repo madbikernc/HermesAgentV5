@@ -1,6 +1,6 @@
 # hermes-nextdns-report — recreate checklist
 
-**Version:** 1.0.0
+**Version:** 1.1.0
 
 Daily digest of the fleet's NextDNS profile activity (`tools/hermes-nextdns-report.py`), emailed to
 The Boss. Pulls real analytics from NextDNS's own API since the last successful run, splits block
@@ -75,13 +75,29 @@ cat ~pmoney/.hermes/state/nextdns-report-state.json
 - Vault items `Hermes NextDNS` (custom fields `profile_id`, `api_key`) and `email-sintra` (already
   provisioned — same mailbox `hermes-pfsense-report.py`/`hermes-fleet-health.py` use).
 
-## Known limitation
+## Per-category blocked-domain lists (1.3.0)
 
-NextDNS's `/analytics/domains` endpoint has no filter to scope a domain list to one specific block
-*reason* — so the "top blocked domains" section is domains blocked for any reason (almost always the
-routine ads/tracker blocklist in practice), not specifically the domains behind a SECURITY BLOCKS
-hit. The reasons breakdown itself is exact; only the domain-to-reason link for a given blocked query
-isn't exposed by this API surface.
+The "top blocked domains" section is still domains blocked for any reason (almost always the
+routine ads/tracker blocklist, since that's by far this profile's highest-volume category) — but a
+second, per-reason breakdown scopes a dedicated domain list to every block reason *except* Ads &
+Trackers and Parked Domains (too noisy to be worth a per-domain look, direct operator request),
+via NextDNS's own `/analytics/domains?reason=<id>&status=blocked` filter. This file used to claim
+that filter doesn't exist ("no filter to scope a domain list to one specific block reason") — that
+was wrong, checked against the current API docs (docs.nextdns.io) and verified live against this
+profile before building anything on it: an unknown reason id returns an empty list, not an error.
+`EXCLUDED_REASON_IDS` matches this profile's own real reason ids for the two excluded categories
+(`blocklist:nextdns-recommended`, `parked-domains`), not a name-substring guess — "Rotating Ad
+Domains" and "Disguised Third-Party Trackers" both share words with "ads"/"trackers" but are
+distinct reason ids, so they stay in the per-category breakdown. Surfaced on the fleetops-ui
+`/security` NextDNS subtab as one collapsed-by-default `<details>` per category
+(`hermes-fleetops-ui.py` 4.16.0).
+
+**Separately found and flagged, not fixed:** none of this profile's real reason ids are ever
+prefixed `security:` (`high-risk-tlds`, `parked-domains`, `rotating-ad-domains`,
+`disguised-trackers`, `blocklist:nextdns-recommended` — all unprefixed, confirmed live against the
+real API), so `hermes-nextdns-report.py`'s own `SECURITY_REASON_PREFIX`-based SECURITY BLOCKS
+section has likely never matched anything for this profile, despite real activity in categories
+like High-Risk TLDs. A different, pre-existing categorization bug, out of scope for this change.
 
 ## Real verification (2026-12-18)
 
@@ -98,3 +114,4 @@ zero SECURITY BLOCKS, correctly reported as Low risk).
 | Version | Date | Change |
 |---|---|---|
 | 1.0.0 | 2026-12-18 | Initial version. Built in direct response to "setup a service to query and report on NextDNS activity in the same vein" as the existing OpenCanary/pfSense report services. Verified live against the real NextDNS API and real dispatcher (see above) before being considered done. |
+| 1.1.0 | 2026-12-18 | Direct operator request: per-category blocked-domain lists, excluding Ads & Trackers / Parked Domains (`hermes-nextdns-report.py` 1.3.0, `hermes-fleetops-ui.py` 4.16.0). Replaced the "Known limitation" section (its claim that NextDNS's domains endpoint has no per-reason filter was wrong, verified live) with the real mechanism and its own excluded-category list. Also documents a separately-found, pre-existing, unfixed bug: this profile's reason ids are never `security:`-prefixed, so SECURITY BLOCKS has likely never fired. |

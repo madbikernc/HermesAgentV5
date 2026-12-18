@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 3.15.0
+# Version: 3.16.0
+#
+# 3.16.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.16.0's NextDNS per-category
+# blocked-domain lists: three categories render as three collapsed-by-default <details> blocks
+# (no "open" attribute), one with a real domain list (counts included), one with an empty domains
+# list falling back to its own plain message rather than silently showing nothing, hostile
+# category/domain names escaped, and that a row with no domains_by_reason field at all still gets
+# the section's own empty message instead of a crash.
 #
 # 3.15.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.15.0's canary-probes fix: a "probed"
 # row (fleet_probes present, no external activity) renders the green "r-ok" pill plus the new
@@ -2548,6 +2555,49 @@ def check_security(ui, tmp):
         check("a NextDNS row with no reasons/series data falls back to the empty-chart messages, "
               "not a crash", "No block-reason data" in bare_html
               and "Not enough time-bucketed history" in bare_html, bare_html)
+        check("a NextDNS row with no domains_by_reason at all still gets the category section's "
+              "own empty message, not a crash",
+              "No blocked domains outside Ads" in bare_html, bare_html)
+
+        print(NL + "[the NextDNS subtab's per-category blocked-domain lists, direct operator "
+              "request -- collapsed by default, one <details> per non-noise category]")
+        sr.record_report(
+            "nextdns", "2026-12-18", "ok", "2026-12-18T06:45:00+00:00",
+            summary_text="Total queries: 100", ai_analysis="Low risk.",
+            raw_json=json.dumps({
+                "reasons": [{"id": "blocklist:x", "name": "Ads & Trackers", "queries": 80},
+                            {"id": "security:malware", "name": "Malware", "queries": 5}],
+                "blocked_series": [{"time": "2026-12-18T01:00:00Z", "blocked": 3}],
+                "domains_by_reason": [
+                    {"id": "high-risk-tlds", "name": "High-Risk TLDs", "queries": 27,
+                     "domains": [{"domain": "tweetfeed.live", "queries": 24},
+                                 {"domain": "api.tweetfeed.live", "queries": 3}]},
+                    {"id": "rotating-ad-domains", "name": "<script>x</script>", "queries": 5,
+                     "domains": [{"domain": "<script>evil.example</script>", "queries": 5}]},
+                    {"id": "disguised-trackers", "name": "Disguised Third-Party Trackers",
+                     "queries": 2, "domains": []},
+                ],
+            }))
+        cat_html = ui.render_security_report("nextdns", "2026-12-18", "2026-12-18")
+        check("each category renders its own collapsed-by-default <details> block (no 'open' "
+              "attribute)", cat_html.count("<details><summary>") == 3
+              and "<details open>" not in cat_html, cat_html)
+        check("the category heading names what's excluded",
+              "excludes Ads &amp; Trackers, Parked Domains" in cat_html, cat_html)
+        check("a real category's domain list renders with per-domain counts",
+              "High-Risk TLDs" in cat_html and "tweetfeed.live" in cat_html
+              and "api.tweetfeed.live" in cat_html and "24x" in cat_html, cat_html)
+        check("a category with an empty domains list (a failed per-reason lookup) says so plainly "
+              "rather than showing nothing",
+              "(domain breakdown unavailable for this run)" in cat_html, cat_html)
+        check("a hostile category name and domain are both escaped, not rendered as markup",
+              "<script>x</script>" not in cat_html and "<script>evil.example</script>" not in cat_html
+              and "&lt;script&gt;x&lt;/script&gt;" in cat_html
+              and "&lt;script&gt;evil.example&lt;/script&gt;" in cat_html, cat_html)
+        check("Ads & Trackers / Parked Domains themselves never appear as their own <details> -- "
+              "the report script already excludes them, this just confirms the UI doesn't add "
+              "them back",
+              "<summary>Ads" not in cat_html and "<summary>Parked" not in cat_html, cat_html)
 
         print(NL + "[the pfSense subtab's own trend charts, spanning its whole retained history]")
         sr.record_report("pfsense", "2026-12-17", "ok", "2026-12-17T06:15:00+00:00",

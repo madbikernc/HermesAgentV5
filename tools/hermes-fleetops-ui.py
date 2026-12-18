@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-# Version: 4.15.0
+# Version: 4.16.0
+#
+# 4.16.0 (2026-12-18) — direct operator request: per-category blocked-domain lists on the NextDNS
+# subtab, excluding Ads & Trackers / Parked Domains (too noisy to be worth a per-domain look).
+# New render_nextdns_domains_by_reason() reads the new "domains_by_reason" field
+# hermes-nextdns-report.py (1.3.0) now writes into raw_json -- one collapsed-by-default <details>
+# per category, native HTML disclosure widgets (same element mc_history_section() already uses
+# for its own "Show/Hide history" toggle), so "collapsed by default, expand on click,
+# re-collapsible" comes for free with no new JS and no CSP exception. The underlying report script
+# had to be corrected first: its own docstring claimed NextDNS's /analytics/domains endpoint has
+# no per-reason filter, which turned out to be wrong (checked against the current API docs and
+# verified live) -- `?reason=<id>&status=blocked` is real and documented.
 #
 # 4.15.0 (2026-12-18) — direct operator correction: the daily canary report was silently
 # *ignoring* honeypot probes from this fleet's own recognized systems (Spark/HomeD13/PMWin11,
@@ -4351,6 +4362,38 @@ def render_nextdns_charts(row):
     out = ['<h3 class="mkt-sec">Block reasons</h3>', render_pie_chart(reasons)]
     out.append('<h3 class="mkt-sec">When blocks occurred</h3>')
     out.append(render_bar_series_chart(series))
+    out.append(render_nextdns_domains_by_reason(payload))
+    return "".join(out)
+
+
+def render_nextdns_domains_by_reason(payload):
+    """Direct operator request: a per-category blocked-domain list, excluding the two noisy
+    categories (Ads & Trackers, Parked Domains) that hermes-nextdns-report.py (1.3.0) already
+    drops from "domains_by_reason" before it ever reaches raw_json. One collapsed-by-default
+    <details> per category -- plain HTML disclosure widgets, same element this page's own
+    mc_history_section() already uses for "Show/Hide history" -- gives the "collapsed by default,
+    expand on click, re-collapsible" behavior natively, no JS and no CSP exception needed."""
+    entries = payload.get("domains_by_reason") or []
+    out = ['<h3 class="mkt-sec">Blocked domains by category '
+           '<span class="note">(excludes Ads &amp; Trackers, Parked Domains)</span></h3>']
+    if not entries:
+        out.append('<p class="empty">No blocked domains outside Ads & Trackers / Parked Domains '
+                    'this period.</p>')
+        return "".join(out)
+    for r in entries:
+        name = esc(r.get("name") or r.get("id") or "?")
+        queries = r.get("queries", 0)
+        domains = r.get("domains") or []
+        out.append(f'<details><summary>{name} ({queries}x, {len(domains)} domain(s))</summary>')
+        if not domains:
+            out.append('<p class="empty">(domain breakdown unavailable for this run)</p>')
+        else:
+            out.append("<ul>")
+            for d in sorted(domains, key=lambda x: -x.get("queries", 0)):
+                out.append(f'<li><span class="mono">{esc(d.get("domain", ""))}</span> — '
+                            f'{d.get("queries", 0)}x</li>')
+            out.append("</ul>")
+        out.append("</details>")
     return "".join(out)
 
 

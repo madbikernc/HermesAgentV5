@@ -1,5 +1,33 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
+#
+# 1.3.0 (2026-12-18) -- direct operator request: per-category blocked-domain lists on the
+# fleetops-ui NextDNS subtab, excluding the two noisy/uninteresting categories (Ads & Trackers,
+# Parked Domains). This file's own docstring used to claim NextDNS's /analytics/domains endpoint
+# "has no filter to scope a domain list to one specific block reason" -- checked against the real,
+# current API docs (docs.nextdns.io) and verified live against this profile before building
+# anything on top of the old assumption: that claim is wrong (or the API grew the capability since
+# it was written). `/analytics/domains?reason=<id>&status=blocked` is real and documented; an
+# unknown reason id returns an empty list, not an error (confirmed live with a bogus id). New
+# fetch_domains_for_reasons() calls it once per non-excluded reason from this period's own
+# `all_reasons` (already fetched, no extra /analytics/reasons call needed) -- best-effort per
+# reason, same "one failure doesn't take down the whole report" pattern fetch_status_series()
+# already established, since a transient per-reason lookup failure should empty that one
+# category's list, not crash the run. EXCLUDED_REASON_IDS matches this profile's own real reason
+# ids for those two categories (`blocklist:nextdns-recommended` / `parked-domains`, confirmed live
+# -- NOT a name-substring guess), deliberately narrow: "Rotating Ad Domains" and "Disguised
+# Third-Party Trackers" both share words with "ads"/"trackers" in their names but are distinct
+# NextDNS reason ids the operator didn't name as noise, so they stay in the "interesting" set.
+# New `domains_by_reason` JSON key (list of {id, name, queries, domains}), plus a matching
+# "Blocked domains by category" section in the human-readable report/email. Also corrects a
+# second, unrelated stale assumption found while re-verifying this profile's real reasons live:
+# none of its actual reason ids are prefixed `security:` (`high-risk-tlds`, `parked-domains`,
+# `rotating-ad-domains`, `disguised-trackers`, `blocklist:nextdns-recommended` -- all unprefixed),
+# so `security_reasons`/SECURITY BLOCKS has likely never matched anything for this profile despite
+# real, non-zero activity in categories like High-Risk TLDs. Not fixed here -- that's a
+# SECURITY_REASON_PREFIX/categorization bug in the *existing* security-vs-routine split, a
+# different feature than the one asked for this session -- flagged in this changelog and in
+# CLAUDE.md for a deliberate follow-up rather than folded silently into this change.
 #
 # 1.2.0 (2026-12-18) -- direct operator request for the fleetops-ui /security NextDNS subtab: "a
 # piechart showing reasons blocked" and "a time-series graph, if data is available, on when
@@ -46,13 +74,12 @@ must never get buried under ordinary ad-blocking noise. Same reasoning
 hermes-pfsense-report.py applies to its own PROBE-LIKE/sensitive-port
 sections vs. routine WAN background-scanning noise.
 
-Known limitation: NextDNS's /analytics/domains endpoint has no filter to
-scope a domain list to one specific block *reason* — so "top blocked
-domains" below is domains blocked for any reason (almost always the
-routine ads/tracker blocklist in practice), not specifically the domains
-behind a SECURITY BLOCKS hit. The reasons breakdown is still exact; only
-the domain-to-reason link for a given blocked query isn't exposed by this
-API surface.
+"Top blocked domains" below is still domains blocked for any reason
+(almost always the routine ads/tracker blocklist in practice, since that's
+by far this profile's highest-volume category) -- but a second, per-reason
+breakdown (1.3.0) scopes a dedicated domain list to every block reason
+*except* Ads & Trackers and Parked Domains, via NextDNS's own
+`/analytics/domains?reason=<id>&status=blocked` filter.
 
 Usage:
   hermes-nextdns-report.py             # real run: fetch, analyze, email, advance state
@@ -88,6 +115,13 @@ SECURITY_REASON_PREFIX = "security:"
 
 DOMAINS_LIMIT = 20
 REASONS_LIMIT = 50
+
+# Direct operator request: the two categories that are too noisy to be worth a human's attention
+# on a per-domain basis. Matched by this profile's own real reason ids (confirmed live, not
+# guessed from the name) -- deliberately narrow: "Rotating Ad Domains" and "Disguised Third-Party
+# Trackers" both share words with "ads"/"trackers" but are distinct reason ids the operator didn't
+# name as noise, so they stay in the "interesting" per-category breakdown below.
+EXCLUDED_REASON_IDS = {"blocklist:nextdns-recommended", "parked-domains"}
 
 EMAIL_TO = "notifications@canislupisnc.net"
 EMAIL_TO_NAME = "Fleet Notifications"
@@ -162,6 +196,29 @@ def fetch_status_series(api_key, profile_id, since):
         return []
 
 
+def fetch_domains_for_reasons(api_key, profile_id, since, reasons, limit=DOMAINS_LIMIT):
+    """For every reason in `reasons` that isn't in EXCLUDED_REASON_IDS, fetch its own blocked-
+    domain list via NextDNS's documented reason-scoped filter. Best-effort per reason -- a single
+    failed lookup only empties that one category's domain list, never takes down the whole report
+    (same pattern fetch_status_series() already established for its own best-effort endpoint)."""
+    out = []
+    for r in reasons:
+        if r["id"] in EXCLUDED_REASON_IDS:
+            continue
+        domains = []
+        try:
+            data, err = api_get("/analytics/domains", api_key, profile_id,
+                                 {"from": since.isoformat(), "status": "blocked",
+                                  "reason": r["id"], "limit": limit})
+            if not err and data:
+                domains = [{"domain": _sanitize(d.get("domain", "")), "queries": d.get("queries", 0)}
+                           for d in data.get("data", [])]
+        except Exception:
+            pass
+        out.append({"id": r["id"], "name": r["name"], "queries": r["queries"], "domains": domains})
+    return out
+
+
 # ── sanitize (security-review pattern from hermes-canary-report.py) ───────
 
 def _sanitize(s, max_len=200):
@@ -210,7 +267,7 @@ def analyze(raw):
 
 # ── report text ──────────────────────────────────────────────────────────
 
-def build_summary_text(a, since, profile_id):
+def build_summary_text(a, since, profile_id, domains_by_reason=()):
     lines = [f"NextDNS activity digest (profile {profile_id}) — since "
              f"{since.strftime('%Y-%m-%d %H:%M')} UTC\n"]
     block_pct = (a["blocked"] / a["total"] * 100) if a["total"] else 0.0
@@ -243,6 +300,18 @@ def build_summary_text(a, since, profile_id):
     for d in a["blocked_domains"]:
         tag = f" [{d['tracker']}]" if d["tracker"] else ""
         lines.append(f"  {d['domain']}{tag}: {d['queries']}x")
+    lines.append("")
+
+    lines.append("Blocked domains by category (excludes Ads & Trackers, Parked Domains -- "
+                  "direct operator request, too noisy to be worth a per-domain look):")
+    if not domains_by_reason:
+        lines.append("  none this period")
+    for r in domains_by_reason:
+        lines.append(f"  {r['name'] or r['id']} ({r['queries']}x):")
+        if not r["domains"]:
+            lines.append("    (domain breakdown unavailable this run)")
+        for d in r["domains"]:
+            lines.append(f"    {d['domain']}: {d['queries']}x")
     lines.append("")
 
     if a["protocols"]:
@@ -372,7 +441,8 @@ def main():
     blocked_series = fetch_status_series(api_key, profile_id, since)
 
     a = analyze(raw)
-    summary_text = build_summary_text(a, since, profile_id)
+    domains_by_reason = fetch_domains_for_reasons(api_key, profile_id, since, a["all_reasons"])
+    summary_text = build_summary_text(a, since, profile_id, domains_by_reason)
 
     print(f"=== NextDNS Activity Report (profile {profile_id}) ===\n")
     print(summary_text)
@@ -395,6 +465,7 @@ def main():
         "security_reasons": a["security_reasons"],
         "reasons": a["all_reasons"][:20],
         "blocked_series": blocked_series,
+        "domains_by_reason": domains_by_reason,
     }
 
     print()
