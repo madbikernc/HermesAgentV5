@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 3.13.0
+# Version: 3.14.0
+#
+# 3.14.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.14.0's Call Volume fix: new
+# check_usage(), the first test this table has ever had. Monkeypatches the new
+# fetch_usage_rows() (not urllib.request directly, same "mock the function, not the transport"
+# convention check_models() already uses for read_router_models()) with four synthetic rows
+# spanning both trailing windows, confirming read_usage_windows() groups/sums/averages them in
+# Python the same way the old SQL GROUP BY did, that render_usage() shows a non-ok call in the
+# bad-call color, and -- the actual point of this fix -- that an unreachable dispatcher fails
+# this section loudly via section()'s own existing degradation path rather than silently
+# rendering a stale or all-zero table that looks current.
 #
 # 3.13.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.13.0's chart additions to /security:
 # render_pie_chart()/render_bar_series_chart()/render_multiseries_chart() checked directly
@@ -681,6 +691,45 @@ def check_models(ui):
     check("there is no V5-shaped column left to go stale",
           "checkpoint" not in html.lower() and "abliterated" not in html.lower()
           and "backend_url" not in html.lower())
+
+def check_usage(ui):
+    print(NL + "[usage: read_usage_windows()/render_usage() fetch live from the dispatcher, not "
+          "a local db -- 4.14.0, the Call Volume table that turned out not to reflect OpenCode]")
+    import datetime as _dt
+    now = _dt.datetime.now(_dt.timezone.utc)
+
+    def ago(days):
+        return (now - _dt.timedelta(days=days)).isoformat()
+
+    rows = [
+        {"ts": ago(1), "role": "coder", "status": "ok", "latency_ms": 100, "total_tokens": 50},
+        {"ts": ago(2), "role": "coder", "status": "error", "latency_ms": 200, "total_tokens": None},
+        {"ts": ago(3), "role": "super", "status": "ok", "latency_ms": 300, "total_tokens": 10},
+        {"ts": ago(10), "role": "coder", "status": "ok", "latency_ms": 400, "total_tokens": 5},
+    ]
+    ui.fetch_usage_rows = lambda start, end: rows
+    recent, prior = ui.read_usage_windows()
+    check("the recent window (last 7d) groups coder's two recent rows, not the 10-day-old third",
+          recent["coder"]["n"] == 2 and recent["coder"]["bad"] == 1, recent)
+    check("recent tokens/latency are summed/averaged across just that window's own rows",
+          recent["coder"]["tok"] == 50 and recent["coder"]["lat"] == 150, recent)
+    check("super's single recent row groups separately from coder's",
+          recent["super"]["n"] == 1 and recent["super"]["bad"] == 0, recent)
+    check("the prior window (7-14d ago) picks up only the 10-day-old row",
+          prior["coder"]["n"] == 1 and prior["coder"]["tok"] == 5
+          and "super" not in prior, prior)
+    html = ui.render_usage()
+    check("the rendered table shows both roles", "coder" in html and "super" in html, html)
+    check("a non-ok call is shown in the bad-call color", 'style="color:var(--bad)">1<' in html, html)
+
+    def boom(start, end):
+        raise ConnectionError("dispatcher unreachable")
+    ui.fetch_usage_rows = boom
+    out = ui.section("Call volume", "", ui.render_usage)
+    check("a dispatcher that can't be reached fails this section loudly -- never a stale or "
+          "silently-zero table mistaken for a live one",
+          "This section is unavailable" in out and "ConnectionError" in out, out)
+
 
 def check_escaping(ui):
     print("\n[everything rendered is escaped]")
@@ -2528,6 +2577,7 @@ def main():
         check_benchmark_ranking(ui, tmp)
         check_highlights(ui, tmp)
         check_models(ui)
+        check_usage(ui)
         check_escaping(ui)
         check_degradation(ui)
         check_write_surface(ui)

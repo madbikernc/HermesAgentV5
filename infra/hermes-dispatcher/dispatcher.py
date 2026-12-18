@@ -1,5 +1,30 @@
 #!/usr/bin/env python3
-# Version: 1.0.2
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-18) -- This file never logged a single request anywhere, discovered while
+# answering a direct operator question ("does the Call Volume table reflect calls from systems
+# like OpenCode?") about hermes-fleetops-ui.py's own Models & Usage page. That table reads
+# usage_log in ~/.hermes/state/usage.db on dgx-spark, written only by the now fully-retired V5
+# hermes-router.py -- confirmed live, its newest row was frozen at 2026-12-15T21:06:38Z, three
+# days stale, across every role. Every real caller (OpenCode, PiG, hermes-presenter,
+# hermes-status) has gone through this file instead since the V6 cutover, and it had never grown
+# the same logging hermes-router.py always carried. Fixed at the source rather than faked in the
+# UI: chat_completions() now calls hermes_usage_log.log_request() (the same shared, best-effort,
+# never-raises module hermes-router.py and hermes-usage-report.py already use, already present on
+# this host's own tools/ checkout -- see this version's CLAUDE.md entry) after every attempt,
+# success or exhausted-retry failure alike, writing a fresh local usage_log under this host's own
+# ~/.hermes/state/usage.db -- a new, separate file from dgx-spark's now-dead one, never migrated
+# or merged with it. Since the table that reads this lives on dgx-spark and this log lives on
+# homed13, a shared local file was never an option -- added a new GET /usage/rows?start=&end=
+# endpoint (the exact fetch_range() shape that module already exposes) for any caller on another
+# host to pull raw rows over HTTP, the same "small HTTP read, not a shared file" pattern this
+# fleet's hermes-memory.py /health already uses for its own cross-host embed_backlog count.
+# hermes-fleetops-ui.py's read_usage_windows() and hermes-usage-report.py's own weekly digest
+# (found, while fixing this, to have the identical bug -- disabled, so not currently user-visible,
+# but silently broken all the same) both switched to this endpoint; see their own changelogs.
+# Benchmark-evaluation call: not needed -- this is request-metadata instrumentation (latency,
+# token counts, status) bolted onto the existing proxy path, not a change to what any role serves
+# or how it's routed; no FLEET_BENCHMARK_DESIGN.md gap applies.
 #
 # 1.0.2 (2026-12-15) -- Both branches of chat_completions() force `stream: False` on the
 # forwarded body (the backend is always called non-streaming; see 1.0.1's note below) but never
@@ -71,6 +96,7 @@ import uvicorn
 
 sys.path.insert(0, "/home/pmoney/HermesAgentV5/tools")
 from hermes_alert_common import matrix_notice, send_email  # noqa: E402
+from hermes_usage_log import fetch_range, init_db, log_request  # noqa: E402
 
 GLM_HEALTH_URL = "http://10.129.1.15:8020/health"
 GLM_CHAT_URL = "http://10.129.1.15:8020/v1/chat/completions"
@@ -91,6 +117,7 @@ from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    init_db()
     asyncio.create_task(_monitor_loop())
     yield
 
@@ -188,6 +215,16 @@ async def health():
     return {"status": "ok" if local_ok else "degraded", "local_dispatch_backend": local_ok}
 
 
+@app.get("/usage/rows")
+async def usage_rows(start: str, end: str):
+    """Raw rows for [start, end) -- the exact shape hermes_usage_log.fetch_range() already
+    returns, read off this host's own local usage_log (written by chat_completions() below).
+    The one caller-facing surface for this log: unlike every other piece of V6 state, it has no
+    shared store or sibling HTTP read anywhere else, since it did not exist before 1.1.0. See
+    that version's changelog for why a cross-host HTTP read rather than a shared file."""
+    return fetch_range(start, end)
+
+
 @app.get("/v1/models")
 async def list_models():
     data = []
@@ -265,6 +302,7 @@ async def chat_completions(request: Request):
     # outright unless stream=True.
     forward_body.pop("stream_options", None)
 
+    call_start = time.monotonic()
     attempts = 2 if fail_target else 1
     last_exc = None
     for attempt in range(attempts):
@@ -275,6 +313,12 @@ async def chat_completions(request: Request):
             if fail_target:
                 await _record_success(fail_target)
             data = r.json()
+            usage = data.get("usage") or {}
+            log_request(role=role, status="ok",
+                        latency_ms=int((time.monotonic() - call_start) * 1000),
+                        prompt_tokens=usage.get("prompt_tokens"),
+                        completion_tokens=usage.get("completion_tokens"),
+                        total_tokens=usage.get("total_tokens"))
             if want_stream:
                 return StreamingResponse(_as_single_sse_chunk(data), media_type="text/event-stream")
             return JSONResponse(status_code=r.status_code, content=data)
@@ -291,6 +335,9 @@ async def chat_completions(request: Request):
             if fail_target:
                 await _record_failure(fail_target, f"proxied request failed: {e!r}")
 
+    log_request(role=role, status="error",
+                latency_ms=int((time.monotonic() - call_start) * 1000),
+                error_message=str(last_exc)[:500])
     return JSONResponse(status_code=502, content={
         "error": f"backend for role {role!r} unreachable: {last_exc!r}"
     })

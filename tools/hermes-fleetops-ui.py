@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 4.13.0
+# Version: 4.14.0
+#
+# 4.14.0 (2026-12-18) — direct operator question: "does the Call Volume table in the Models &
+# Usage page reflect calls from systems like OpenCode?" It did not. read_usage_windows() read
+# usage_log in local USAGE_DB (~/.hermes/state/usage.db on this host), written only by the now
+# fully-retired V5 hermes-router.py -- confirmed live, frozen at 2026-12-15T21:06:38Z across
+# every role. The real V6 traffic path (OpenCode, PiG, hermes-presenter, hermes-status, all via
+# the dispatcher on homed13) had never written to it. Fixed at the source, not here: the
+# dispatcher itself now logs every call (infra/hermes-dispatcher/dispatcher.py 1.1.0) to its own
+# local usage_log on homed13, and exposes it over a new GET /usage/rows endpoint -- the only
+# option once the writer and this reader are two different hosts with no shared file between
+# them. read_usage_windows() now fetches raw rows from that endpoint instead of opening USAGE_DB
+# (now dead code, removed, along with its HERMES_USAGE_DB env var) and groups them in Python the
+# same way the old SQL GROUP BY did. No more silent staleness is possible: a reachable dispatcher
+# means current numbers, an unreachable one means section()'s own existing "This section is
+# unavailable" failure -- never old numbers mistaken for live ones. hermes-usage-report.py's
+# weekly digest turned out to have the identical bug (also reading the same dead local log, same
+# root cause) -- fixed the same way, see that file's own changelog; its timer is already disabled
+# fleet-wide and was left that way, not re-enabled as part of this fix.
 #
 # 4.13.0 (2026-12-18) — direct operator request, same session as 4.12.0's Security tab: charts
 # for two of its three subtabs. NextDNS gets a pie chart of block reasons and a bar chart of
@@ -821,7 +839,6 @@
 #   ROUTER_URL           default http://127.0.0.1:8080
 #   MEMORY_DB            default /mnt/hermes-data/memory/memory.db
 #   HERMES_RAG_DB        default /mnt/hermes-data/rag/vectors.db
-#   HERMES_USAGE_DB      default ~/.hermes/state/usage.db
 #   RAG_PORTAL_URL       default http://100.96.59.79:8093/
 #   MARKET_DB            default /mnt/hermes-data/market/market.db (same env var/default as
 #                        hermes-market-sync.py/-report.py/-gate.py — one store, read-only here)
@@ -862,7 +879,6 @@ ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080").rstrip("/")
 MEMORY_URL = os.environ.get("MEMORY_URL", "http://127.0.0.1:8102").rstrip("/")
 MEMORY_DB = os.environ.get("MEMORY_DB", "/mnt/hermes-data/memory/memory.db")
 RAG_DB = os.environ.get("HERMES_RAG_DB", "/mnt/hermes-data/rag/vectors.db")
-USAGE_DB = os.environ.get("HERMES_USAGE_DB", str(Path.home() / ".hermes" / "state" / "usage.db"))
 RAG_PORTAL_URL = os.environ.get("RAG_PORTAL_URL", "http://100.96.59.79:8093/")
 # Prometheus/Grafana/Alertmanager (FIRMAMENT_OBSERVABILITY_PLAN.md), HomeD13, its own auth realm --
 # linked plainly like RAG_PORTAL_URL above, never iframed or proxied, for the same reason: embedding
@@ -1465,28 +1481,47 @@ def render_models():
     return table(["role", "owned by", "description", ""], rows)
 
 
+def fetch_usage_rows(start_iso, end_iso):
+    """Raw rows for [start_iso, end_iso), fetched live from the V6 dispatcher's own
+    GET /usage/rows -- the exact shape hermes_usage_log.fetch_range() already returns. There is
+    no local copy and no fallback: the dispatcher (homed13) is the only process that ever sees a
+    real chat-completions call from any caller (OpenCode, PiG, hermes-presenter, hermes-status,
+    ...), so as of 4.14.0 it is also the only place a usage log can be written, and this file and
+    that log live on two different hosts with no file between them to share. A failure here
+    raises, same as read_router_models() -- section() renders "This section is unavailable"
+    rather than a second, silently stale table."""
+    req = urllib.request.Request(
+        f"{ROUTER_URL}/usage/rows?{urllib.parse.urlencode({'start': start_iso, 'end': end_iso})}")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode())
+
+
 def read_usage_windows(days=USAGE_WINDOW_DAYS):
-    """Two trailing windows, counted in SQL. Deliberately no LLM call anywhere near this page:
-    `hermes-usage-report.py`'s own header gives the reason — a router call made to narrate usage
-    would itself be logged, skewing the exact number being reported. Plain counts need no
-    narration a human cannot read directly."""
+    """Two trailing windows, grouped in Python from raw rows fetched over fetch_usage_rows() --
+    the dispatcher has no SQL GROUP BY surface of its own, just fetch_range()'s raw rows, so the
+    grouping this used to do in SQL happens here instead. Deliberately no LLM call anywhere near
+    this page: `hermes-usage-report.py`'s own header gives the reason — a router call made to
+    narrate usage would itself be logged, skewing the exact number being reported. Plain counts
+    need no narration a human cannot read directly."""
     now = datetime.datetime.now(datetime.timezone.utc)
     cuts = [(now - datetime.timedelta(days=days)).isoformat(),
             (now - datetime.timedelta(days=2 * days)).isoformat()]
-    conn = ro_sqlite(USAGE_DB)
-    try:
-        def window(lo, hi):
-            sql = ("SELECT role, count(*) n, sum(status!='ok') bad, "
-                   "       avg(latency_ms) lat, sum(COALESCE(total_tokens,0)) tok "
-                   "FROM usage_log WHERE ts >= ?")
-            params = [lo]
-            if hi:
-                sql += " AND ts < ?"
-                params.append(hi)
-            return {r["role"]: dict(r) for r in conn.execute(sql + " GROUP BY role", params)}
-        return window(cuts[0], None), window(cuts[1], cuts[0])
-    finally:
-        conn.close()
+    rows = fetch_usage_rows(cuts[1], now.isoformat())
+
+    def window(lo, hi):
+        grouped = {}
+        for r in rows:
+            if not (lo <= r["ts"] < hi):
+                continue
+            g = grouped.setdefault(r["role"], {"n": 0, "bad": 0, "lat_sum": 0, "tok": 0})
+            g["n"] += 1
+            g["bad"] += r["status"] != "ok"
+            g["lat_sum"] += r["latency_ms"] or 0
+            g["tok"] += r["total_tokens"] or 0
+        return {role: {"n": g["n"], "bad": g["bad"],
+                        "lat": (g["lat_sum"] / g["n"]) if g["n"] else 0, "tok": g["tok"]}
+                for role, g in grouped.items()}
+    return window(cuts[0], now.isoformat()), window(cuts[1], cuts[0])
 
 
 def render_usage():
@@ -1518,9 +1553,12 @@ def page_models():
                    "every role fleet-wide. No cache and no copy of this data is kept here.",
                    render_models)
     body += section("Call volume",
-                    "Two trailing windows from the usage log, counted in SQL. No commentary, "
-                    "deliberately: a router call made to narrate usage would itself be logged "
-                    "and skew the number being reported.",
+                    "Two trailing windows, read live from the V6 dispatcher's own usage log "
+                    f'(<span class="mono">{esc(ROUTER_URL)}/usage/rows</span>) and grouped here. '
+                    "No commentary, deliberately: a router call made to narrate usage would "
+                    "itself be logged and skew the number being reported. If the dispatcher is "
+                    "unreachable this section says so plainly rather than showing a number that "
+                    "looks current but isn't.",
                     render_usage)
     return shell("Models and usage", body)
 
