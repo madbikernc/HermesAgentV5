@@ -1,13 +1,34 @@
 ﻿#!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-18) — Direct operator clarification of this script's actual goal ("trigger at
+# least one incident per sensor, preferably per interface, not to generate a report"): fixed three
+# real bugs found evaluating the branch against that goal. (1) udp_probe()'s "sent-no-reply" status
+# (a bare, unacknowledged sendto()) no longer counts toward a gating interface's reachability on
+# its own — it proved nothing; only a real response or a "closed" ICMP rejection does. The UDP
+# packet itself is still always sent (that's what triggers the sensor), this only changes what
+# render_report() trusts as confirmation. (2) An invalid --iface override (bad IP syntax) no longer
+# silently disables SSH-discovery/static fallback for that interface for the whole run — it now
+# warns and falls through, same as having given no override at all. (3) record()'s dead
+# hermes_security_reports_common import/hook (never actually called record_report()) removed,
+# along with the now-unused REPO_DIR/REPORTS_DB_HELPER constants it was the only reader of —
+# replaced with a plain comment explaining this is deliberate: this probe's job is to cause
+# incidents, not to report on itself, and sharing hermes-canary-probe-report.py's "canary" source
+# row would risk an ad-hoc verify run overwriting that day's real investigation.
+#
+# 1.1.0 (2026-12-18) — Direct operator report of the live canary interface IPs: STATIC_INTERFACE_IPS
+# populated with the real known per-interface addresses (previously empty for all but Home LAN).
+#
+# 1.0.0 (2026-12-18) — Initial version.
 """
 hermes-canary-verify.py — Daily verification probe of the OpenCanary honeypot.
 
 Intentionally connects to every published honeypot TCP/UDP service on every
-known canary interface, once per run. The goal is to generate at least one real
-canary log event per day so we can confirm the honeypot is logging, the daily
-report pipeline has fresh signal to process, and the canary/probe-report stack
-is exercised end to end.
+known canary interface, once per run. The goal is to trigger at least one real
+canary log event per sensor, per interface (to whatever this machine can
+actually reach) — not to produce a report of its own. hermes-canary-probe-report.py's
+own independent daily run is what picks up and reports on whatever incidents
+this generates.
 
 Some interfaces/ports are expected to be unreachable by design (e.g. VPN-only
 or intentionally-disabled segments, management port blocked off-LAN); those are
@@ -35,7 +56,6 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-REPO_DIR = os.environ.get("HERMES_REPO_DIR", str(Path.home() / "HermesAgentV5"))
 CANARY_HOST = os.environ.get("CANARY_MGMT_HOST", "10.129.1.75")  # LAN mgmt IP for SSH discovery
 CANARY_PORT = int(os.environ.get("CANARY_MGMT_PORT", "2222"))
 CANARY_USER = os.environ.get("CANARY_MGMT_USER", "root")
@@ -92,8 +112,6 @@ SSH_BASE = [
     f"{CANARY_USER}@{CANARY_HOST}",
 ]
 
-REPORTS_DB_HELPER = Path(__file__).resolve().parent / "hermes_security_reports_common.py"
-
 
 def now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -146,8 +164,8 @@ def discover_interfaces(overrides: dict[str, str] | None = None) -> tuple[list[d
                          "prefix": network.prefixlen if ip_obj in network else None,
                          "source": "override"}
             except ValueError:
-                found = {"label": label, "network": str(network), "gating": gating,
-                         "ifname": None, "ip": None, "prefix": None, "source": "override-invalid"}
+                print(f"WARNING: --iface override for {label!r} is not a valid IP "
+                      f"({override_ip!r}); falling back to discovery/static.", file=sys.stderr)
         if found is None:
             for ifname, (ip, prefix) in addrs.items():
                 if ipaddress.ip_address(ip) in network:
@@ -260,6 +278,7 @@ def probe_interface(iface: dict, dry_run: bool = False) -> dict:
         "label": iface["label"], "ip": ip, "ifname": iface["ifname"],
         "gating": iface["gating"], "skipped": False, "results": [],
         "tcp_attempted": 0, "tcp_connected": 0, "udp_attempted": 0, "udp_sent": 0,
+        "udp_confirmed": 0,
     }
     if not ip:
         out["skipped"] = True
@@ -285,8 +304,12 @@ def probe_interface(iface: dict, dry_run: bool = False) -> dict:
         r = udp_probe(ip, port)
         r["service"] = svc
         out["results"].append(r)
-        if r["status"] in ("sent-no-reply", "responded", "sent"):
+        if r["status"] in ("sent-no-reply", "responded", "sent", "closed"):
             out["udp_sent"] += 1
+        if r["status"] in ("responded", "closed"):
+            # An unacknowledged send ("sent-no-reply") proves nothing was actually there;
+            # only a real response or an OS-level rejection confirms it.
+            out["udp_confirmed"] += 1
 
     return out
 
@@ -317,7 +340,8 @@ def render_report(run_started: str, interfaces: list[dict], iface_results: list[
         else:
             lines.append(f"  - {iface['label']:<18} NO TARGET IP ({iface['network']})  [{gate}]")
 
-    totals = {"tcp_attempted": 0, "tcp_connected": 0, "udp_attempted": 0, "udp_sent": 0}
+    totals = {"tcp_attempted": 0, "tcp_connected": 0, "udp_attempted": 0, "udp_sent": 0,
+              "udp_confirmed": 0}
     any_gating_reachable = False
     gating_present = False
 
@@ -331,7 +355,7 @@ def render_report(run_started: str, interfaces: list[dict], iface_results: list[
             totals[k] += r.get(k, 0)
         if r["gating"] and r["ip"]:
             gating_present = True
-            if r["tcp_connected"] > 0 or r["udp_sent"] > 0:
+            if r["tcp_connected"] > 0 or r["udp_confirmed"] > 0:
                 any_gating_reachable = True
         lines.append(f"  TCP: {r['tcp_connected']}/{r['tcp_attempted']} connected   UDP: {r['udp_sent']}/{r['udp_attempted']} sent")
         for item in r["results"]:
@@ -342,7 +366,8 @@ def render_report(run_started: str, interfaces: list[dict], iface_results: list[
     lines.append("")
     lines.append("TOTALS")
     lines.append(f"  TCP connected: {totals['tcp_connected']}/{totals['tcp_attempted']}")
-    lines.append(f"  UDP sent:      {totals['udp_sent']}/{totals['udp_attempted']}")
+    lines.append(f"  UDP sent:      {totals['udp_sent']}/{totals['udp_attempted']} "
+                 f"(confirmed: {totals['udp_confirmed']})")
     lines.append(f"  Interfaces probed: {sum(1 for r in iface_results if not r.get('skipped'))}/{len(iface_results)}")
 
     # Overall status: fail only when a gating interface existed but produced zero reachable services,
@@ -363,17 +388,10 @@ def render_report(run_started: str, interfaces: list[dict], iface_results: list[
 
 
 def record(run_started_iso: str, report_date: str, overall: str, text: str, totals: dict) -> None:
-    try:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import hermes_security_reports_common as security_reports  # type: ignore
-        # Record as canary source context is not a perfect fit for a "verify" action; store as
-        # a canary report row only when this is an actual verification summary by using source
-        # 'canary' would overwrite the daily canary report. Instead we just log locally.
-        # The function is kept as a hook if a dedicated source is added later.
-        _ = (security_reports, run_started_iso, report_date, overall, totals)
-    except Exception:
-        pass
-    # Always write a local state/report artifact for operator inspection.
+    # Deliberately not recorded in hermes_security_reports_common: this probe's job is to trigger
+    # honeypot incidents, not to report on itself, and sharing hermes-canary-probe-report.py's
+    # "canary" source row (upserted by date) would risk an ad-hoc verify run overwriting that
+    # day's real investigation. Local state below is for operator inspection only.
     state_dir = Path.home() / ".hermes" / "state"
     try:
         state_dir.mkdir(parents=True, exist_ok=True)

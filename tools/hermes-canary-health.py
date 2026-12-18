@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.1.1
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-18) — Direct operator report of the live canary interface IPs:
+# documented the currently known per-interface IPs next to KNOWN_SUBNETS below, for
+# quick operator reference. No logic change — this script already discovers each
+# interface's real IP live over SSH every run rather than storing one.
 #
 # 1.1.1 (2026-08-30) — HermesAgentV5 consolidation: REPO_DIR default repointed from
 # HermesAgentV4 to HermesAgentV5 as part of consolidating the fleet's tools/skills/infra
@@ -64,6 +69,11 @@ CANARY_SVC = "opencanary.service"
 # IOT/IdiotProof is intentionally disabled in this environment — non-gating.
 # Secure/VPN has no pfSense route at all — confirmed VPN-only by design, not
 # a fault — non-gating.
+#
+# Currently known live IPs (confirmed 2026-12-18 — DHCP-leased, not static; this
+# script always re-discovers the real IP live over SSH, these are informational
+# only): Home LAN 10.129.1.75, Secure/VPN 192.168.132.49, IOT/IdiotProof
+# 192.168.86.40, DMZ/StrangerDanger 192.168.1.120.
 KNOWN_SUBNETS = [
     ("Home LAN",           ipaddress.ip_network("10.129.1.0/24"),   True),
     ("Secure/VPN",         ipaddress.ip_network("192.168.132.0/24"), False),
