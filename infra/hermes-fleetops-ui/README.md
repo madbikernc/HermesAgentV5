@@ -1,6 +1,6 @@
 # hermes-fleetops-ui — recreate checklist
 
-**Version:** 3.9.0
+**Version:** 3.10.0
 
 S21. One browser page for the human-facing surfaces this fleet already has: what each role name
 resolves to under V6 (plus usage volume), benchmark results, the news digest's stored highlights,
@@ -403,6 +403,30 @@ all-zero series the same as no data at all, which mislabeled pfSense's own first
 yet" — fixed so only a truly empty history gets that message; an all-zero series renders as a
 flat line, which is itself real information.
 
+**`/security`'s canary subtab now shows recognized-system probes instead of hiding them, direct
+operator correction.** `hermes-canary-report.py` used to silently drop every honeypot event whose
+source was this fleet's own recognized infrastructure (Spark/HomeD13/PMWin11 —
+`get_known_infra_ips()`), the only traffic `hermes-canary-verify.py`'s daily reachability probe
+ever generates, before this report or `hermes-canary-probe-report.py` ever saw it. Right for
+`hermes-status.py`'s ad-hoc "Canary status" check and `hermes-logs.py`'s judgment-based review —
+routine fleet-verification traffic shouldn't clutter an attacker-focused view, so neither of those
+callers changed — but wrong for this script's own daily run, the only place that traffic was ever
+going to be surfaced at all. `hermes-canary-report.py` (1.6.0) now partitions events into external
+(unchanged `by_src`/botnet-check/LLM-brief path) and fleet (new, always deterministic-only, never
+botnet-checked or LLM-summarized — known-safe by construction, not a candidate incident), reports
+the latter in its own "KNOWN-SYSTEM VERIFICATION PROBES" section, and carries per-source counts
+through a new `fleet_probes` JSON key. `hermes-canary-probe-report.py` (1.4.0) picks that key up
+and records it into `raw_json` on every branch that has one, plus a new `"probed"` status
+(`hermes_security_reports_common.py` 1.2.0) for the common daily case of zero external activity
+but real recognized-system probe traffic — distinct from a true `"quiet"` day where nothing
+happened at all. This page's new `render_canary_probes()` reads `fleet_probes` back out of
+`raw_json` (same mechanism NextDNS/pfSense already use for their own chart data) and renders a
+plain per-IP event-count list under a "Verification probes (recognized systems)" heading, called
+for `source == "canary"` alongside the existing NextDNS/pfSense chart calls; `"probed"` maps to
+the same green `r-ok` pill style as `"ok"` in `SECURITY_STATUS_PILL`, since known systems checking
+in with zero external activity is good news, not a warning. `test_fleetops_ui.py` bumped to
+3.15.0 (414/414, up from 409/409).
+
 **Everything rendered is escaped.** Not decoration: these pages show Hugging Face repo ids and
 advisory text derived from model cards — anyone can publish a repo saying anything — plus
 LLM-written digest highlight lines. Responses also carry
@@ -427,11 +451,11 @@ route, since even with a stolen CSRF token a form on someone else's page cannot 
 
 ## 6. Tests
 
-`tests/test_fleetops_ui.py` — 409 offline checks (grown well past the original 231 as the Budget
+`tests/test_fleetops_ui.py` — 414 offline checks (grown well past the original 231 as the Budget
 tab, its AI Review mode, freeform labels + the whole-database re-scan, the account
 filter/full-column sort, the auto-applied correction feature, Restaurants, Fitness, the
-`/security` tab and its pie/bar/trend charts, and Call Volume's dispatcher-backed rewrite were
-built), no network, no live store, no socket bound. The
+`/security` tab and its pie/bar/trend charts, Call Volume's dispatcher-backed rewrite, and the
+canary subtab's recognized-system probes were built), no network, no live store, no socket bound. The
 fixtures are the real schemas read off the live stores on 2026-10-09, because the first draft got
 two of them wrong from the plan's own prose. Also asserts the things that are easy to break
 silently: that the NAS and local history paths still equal `hermes_benchmark_common`'s own
@@ -480,6 +504,7 @@ this file.
 
 | Version | Date | Change |
 |---|---|---|
+| 3.10.0 | 2026-12-18 | **`/security`'s canary subtab now shows recognized-system probes instead of silently dropping them, direct operator correction** (`hermes-fleetops-ui.py` 4.15.0). `hermes-canary-report.py` used to filter out every honeypot event from this fleet's own recognized systems (Spark/HomeD13/PMWin11) before this report or `hermes-canary-probe-report.py` ever saw it — the only traffic `hermes-canary-verify.py`'s daily reachability probe ever generates, so that probe's own results were never visible anywhere. Fixed at the source (`hermes-canary-report.py` 1.6.0, `hermes-canary-probe-report.py` 1.4.0: partitioned external-vs-fleet events, a new `fleet_probes` JSON key, a new `"probed"` status distinct from true `"quiet"`) and here: new `render_canary_probes()` plus a `"probed"` → `r-ok` pill mapping. Full account in §4's new canary-subtab paragraph. `test_fleetops_ui.py` bumped to 3.15.0 (414/414, up from 409/409). Minor bump — a bug fix (probes now visible) plus a new status value, nothing in this README's own scope reversed. |
 | 3.9.0 | 2026-12-18 | **Call Volume fix, direct operator question: "does the Call Volume table reflect calls from systems like OpenCode?"** It did not — `read_usage_windows()` read a local `usage.db` written only by the fully-retired V5 `hermes-router.py`, frozen since 2026-12-15 (confirmed live). Fixed at the source: the V6 dispatcher (`infra/hermes-dispatcher/dispatcher.py` 1.1.0) now logs every call and exposes it over a new `GET /usage/rows`; `read_usage_windows()` fetches and groups those rows instead of opening `USAGE_DB` (now removed, along with `HERMES_USAGE_DB`). Full account in §4's new Call Volume paragraph. `hermes-usage-report.py`'s weekly digest had the identical bug, fixed the same way (not user-visible — that timer is already disabled). `test_fleetops_ui.py` bumped to 3.14.0, new `check_usage()` (409/409, up from 402/402). Minor bump — a bug fix (the table now reflects real traffic) plus removal of dead local-DB code, nothing in this README's own scope reversed. |
 | 3.8.0 | 2026-12-18 | **Charts on two of `/security`'s three subtabs, direct operator follow-up, same session** (`hermes-fleetops-ui.py` 4.13.0). NextDNS gets a block-reasons pie chart and a when-blocks-occurred bar chart (best-effort, from NextDNS's own `/analytics/status;series`); pfSense gets two 2-series day-over-day trend charts (blocked inbound/outbound, botnet/C2 detections inbound/outbound) spanning its whole retained history. New `render_pie_chart()`/`render_bar_series_chart()`/`render_multiseries_chart()`, the dataviz skill's documented categorical palette as new `--series-1..6`/`--series-other` CSS vars, and a second crosshair+tooltip JS handler (`data-multichart`) generalized for multiple series, built alongside the existing single-series one rather than changing it. `hermes-nextdns-report.py` (1.2.0) now captures every block reason (not just security-flagged ones) plus hourly blocked-query buckets; `hermes-pfsense-report.py` (1.8.0) surfaces three new top-level fields its own trend chart needs; `hermes_security_reports_common.py` (1.1.0) gains `list_reports()`, a one-query bulk read. Full account in §4's new "`/security` charts" paragraph. Caught live, fixed before being reported as done: the trend chart's first empty-data guard mislabeled an all-zero day (real data — nothing blocked) as "no history recorded," same as a genuinely empty history; fixed so only an actually-empty history gets that message. `test_fleetops_ui.py` bumped to 3.13.0 (402/402, up from 385/385). Verified live end-to-end on `dgx-spark` after both the feature and the fix: ran the real NextDNS and pfSense report scripts, confirmed the pie/bar charts render against real reason/series data (including NextDNS's own series endpoint correctly falling back to its "not enough data yet" message for this still-new profile), and confirmed the pfSense trend charts draw real lines once the all-zero-guard fix was redeployed. Minor bump — new capability on an already-built tab, nothing in this README's own scope reversed. |
 | 3.7.0 | 2026-12-18 | **New major tab, `/security`, direct operator request** (`hermes-fleetops-ui.py` 4.12.0). Surfaces the fleet's three daily security report scripts (`hermes-pfsense-report.py`, `hermes-canary-probe-report.py`, `hermes-nextdns-report.py`) as subtabs, read-only, backed by a new shared store (`tools/hermes_security_reports_common.py` 1.0.0) each of those three scripts now writes into alongside their existing email (1.7.0/1.2.0/1.1.0 respectively). 30 days of history, a real date picker rather than a dates-with-data-only dropdown, and `render_security_report()` distinguishing a future date, a pre-launch date, a missing database, and a genuinely-missing/failed run — each with its own plain-language message instead of a raw error. Full account in §4's new `/security` paragraph. `test_fleetops_ui.py` bumped to 3.12.0 (385/385, up from 364/364). Minor bump — new capability, nothing in this README's own scope reversed. |

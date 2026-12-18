@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-# Version: 1.5.0
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-18) -- direct operator correction: known-system (Spark/HomeD13/PMWin11) honeypot
+# events were being silently dropped (IGNORED_SRCS filter inside pull_logs()) before this report,
+# hermes-status.py's chat "Canary status" check, and hermes-logs.py's judgment-based review ever
+# saw them. Right for the latter two -- routine fleet-verification traffic shouldn't clutter an
+# attacker-focused review -- but wrong for this script's own daily run, which is the only place
+# hermes-canary-verify.py's probe events were ever going to be surfaced at all. pull_logs() itself
+# is unchanged (still filters fleet IPs out by default), so neither of those other two callers'
+# behavior shifts; main() now calls the new pull_raw_logs() directly instead, since it needs both
+# the external AND the fleet-probe events, not just one. Partitions into external events
+# (unchanged by_src/botnet-check/LLM-brief path) and fleet events (new -- always
+# deterministic-only, never botnet-checked or LLM-summarized, since they're known-safe by
+# construction, not candidate incidents). Fleet events get their own "KNOWN-SYSTEM VERIFICATION
+# PROBES" report section and a new "fleet_probes" JSON key, picked up by
+# hermes-canary-probe-report.py 1.4.0 so the fleetops-ui Security tab can show them distinctly
+# instead of not at all. Also removed the dead INCLUDE_INFRA module constant (set, never read).
 #
 # 1.5.0 (2026-12-18) -- --include-infra / --since-hours flags for end-to-end
 # verification of the daily canary probe (hermes-canary-verify.py). --include-infra
@@ -76,11 +92,10 @@ STATE_FILE = Path.home() / ".hermes" / "state" / "canary-report-state.json"
 ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080/v1/chat/completions")
 ROUTER_MODEL = "super"  # V4: general-reasoning escalation tier replaces weaver (coder is now coding-only)
 
-# Traffic from our own fleet (Spark + HomeD13) is expected and never reported.
-# --include-infra disables this filter (used when confirming verification probes
-# from the Spark were logged end-to-end).
+# Traffic from our own fleet (Spark + HomeD13 + PMWin11) is never treated as a candidate
+# threat -- never botnet-checked, never sent to the LLM -- but (1.6.0) it is no longer silently
+# discarded either; main() reports it separately as known-system verification probes.
 IGNORED_SRCS = get_known_infra_ips()
-INCLUDE_INFRA = False
 
 LOGTYPE_NAMES = {
     1000: "CANARY_START",    1001: "CANARY_STATUS",
@@ -124,7 +139,12 @@ def _save_since(ts: datetime):
     STATE_FILE.write_text(json.dumps({"last_run_utc": ts.isoformat()}))
 
 
-def pull_logs(since: datetime, include_infra: bool = False) -> list:
+def pull_raw_logs(since: datetime) -> list:
+    """Every real event since `since` (startup noise dropped), fleet traffic included. pull_logs()
+    below is the filtered view every existing caller (hermes-status.py's ad-hoc "Canary status",
+    hermes-logs.py's judgment-based review) already depends on and keeps getting unchanged;
+    main() calls this directly instead, since it needs both the external AND the fleet-probe
+    events, not just one or the other."""
     raw = subprocess.check_output(
         [
             "ssh", "-p", str(CANARY_PORT),
@@ -149,10 +169,8 @@ def pull_logs(since: datetime, include_infra: bool = False) -> list:
             ev = json.loads(line)
         except json.JSONDecodeError:
             continue
-        # Drop service startup noise and our own fleet's traffic
+        # Drop service startup noise only -- fleet-vs-external is the caller's call now.
         if ev.get("logtype", 0) in (1000, 1001):
-            continue
-        if not include_infra and ev.get("src_host") in IGNORED_SRCS:
             continue
         ts_str = ev.get("utc_time", "")
         try:
@@ -163,6 +181,17 @@ def pull_logs(since: datetime, include_infra: bool = False) -> list:
             continue
         events.append(ev)
     return events
+
+
+def pull_logs(since: datetime, include_infra: bool = False) -> list:
+    """External-source events only, unless include_infra=True. Unchanged behavior for every
+    existing caller -- hermes-status.py's "Canary status" and hermes-logs.py's own judgment-based
+    canary review both call this directly, and neither should start seeing routine fleet-probe
+    noise mixed into an attacker-focused view."""
+    events = pull_raw_logs(since)
+    if include_infra:
+        return events
+    return [ev for ev in events if ev.get("src_host") not in IGNORED_SRCS]
 
 
 def group_by_src(events: list) -> dict:
@@ -244,6 +273,19 @@ def build_botnet_section(by_src: dict) -> tuple:
     return ("\n".join(lines) + "\n", matches)
 
 
+def build_fleet_probe_section(fleet_by_src: dict, since: datetime) -> str:
+    """Deterministic-only summary of events from this fleet's own recognized systems (Spark/
+    HomeD13/PMWin11 -- get_known_infra_ips()), e.g. hermes-canary-verify.py's daily reachability
+    check. Never botnet-checked or sent to the LLM: these are known-safe by construction, not
+    candidate incidents, so neither step has anything useful to add."""
+    total = sum(len(v) for v in fleet_by_src.values())
+    lines = [f"KNOWN-SYSTEM VERIFICATION PROBES — since {since.strftime('%Y-%m-%d %H:%M')} UTC "
+             f"({total} total, {len(fleet_by_src)} system(s), not investigated as a threat):"]
+    for src in sorted(fleet_by_src, key=lambda s: -len(fleet_by_src[s])):
+        lines.append(f"  {src} ({len(fleet_by_src[src])} events)")
+    return "\n".join(lines)
+
+
 def ask_llm(summary_text: str, botnet_text: str) -> str:
     # Security-review fix: both blocks below originate from untrusted
     # sources (raw connection data from a honeypot deliberately exposed to
@@ -302,7 +344,9 @@ def main():
     import argparse
     parser = argparse.ArgumentParser(description="OpenCanary honeypot log summarizer")
     parser.add_argument("--include-infra", action="store_true",
-                        help="Include Spark/HomeD13 fleet IPs (use to confirm verification probes were logged)")
+                        help="Treat Spark/HomeD13/PMWin11 fleet IPs as regular external events "
+                             "instead of separating them out as known-system probes (use to "
+                             "confirm a verification probe is investigable end-to-end)")
     parser.add_argument("--since-hours", type=float, default=None,
                         help="Override lookback window (hours); does not advance saved state when set")
     args = parser.parse_args()
@@ -312,33 +356,47 @@ def main():
         since = datetime.now(timezone.utc) - timedelta(hours=args.since_hours)
     else:
         since = _load_since()
-    events = pull_logs(since, include_infra=args.include_infra)
+    all_events = pull_raw_logs(since)
+    if args.include_infra:
+        external_events, fleet_events = all_events, []
+    else:
+        external_events = [ev for ev in all_events if ev.get("src_host") not in IGNORED_SRCS]
+        fleet_events = [ev for ev in all_events if ev.get("src_host") in IGNORED_SRCS]
 
     print("=== OpenCanary Honeypot Report ===")
     print()
 
-    by_src = group_by_src(events)
+    by_src = group_by_src(external_events)
+    fleet_by_src = group_by_src(fleet_events)
     botnet_matches = {}
 
-    if not events:
+    if not external_events and not fleet_by_src:
         print(f"No honeypot connections detected since {since.strftime('%Y-%m-%d %H:%M')} UTC.")
     else:
-        summary_text = build_summary_text(by_src, since)
-        botnet_text, botnet_matches = build_botnet_section(by_src)
-        print(summary_text)
-        print()
-        print(botnet_text)
-        try:
-            analysis = ask_llm(summary_text, botnet_text)
-            print("--- AI Security Analysis ---")
-            print(analysis)
-        except Exception as e:
-            print("--- AI Security Analysis unavailable ---")
-            print(f"(router at {ROUTER_URL} unreachable: {e})")
+        if not external_events:
+            print(f"No external honeypot connections detected since "
+                  f"{since.strftime('%Y-%m-%d %H:%M')} UTC.")
+        else:
+            summary_text = build_summary_text(by_src, since)
+            botnet_text, botnet_matches = build_botnet_section(by_src)
+            print(summary_text)
+            print()
+            print(botnet_text)
+            try:
+                analysis = ask_llm(summary_text, botnet_text)
+                print("--- AI Security Analysis ---")
+                print(analysis)
+            except Exception as e:
+                print("--- AI Security Analysis unavailable ---")
+                print(f"(router at {ROUTER_URL} unreachable: {e})")
+        if fleet_by_src:
+            print()
+            print(build_fleet_probe_section(fleet_by_src, since))
 
     print()
     print(JSON_START)
-    print(json.dumps({"since": since.isoformat(), "by_src": by_src, "botnet_matches": botnet_matches}))
+    print(json.dumps({"since": since.isoformat(), "by_src": by_src, "botnet_matches": botnet_matches,
+                       "fleet_probes": fleet_by_src}))
     print(JSON_END)
 
     # Only advance the "since" marker once the run has fully succeeded -- if

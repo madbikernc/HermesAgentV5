@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-18) -- direct operator correction: fleet-recognized (Spark/HomeD13/PMWin11)
+# honeypot probes should not be ignored, they should be reported as probes in the fleetops-ui
+# Security tab's canary report. hermes-canary-report.py 1.6.0 now reports them separately instead
+# of filtering them out before by_src ever reaches this script -- run_canary_report() picks up
+# its new "fleet_probes" JSON key alongside by_src (now 3-tuple return). by_src itself is already
+# external-only by construction once more (the child partitions it, not this script), so the
+# `actionable = {ip: ... if ip not in infra_ips}` re-filter here was fully redundant and is
+# removed -- by_src IS actionable now, for either --include-infra setting, since the child already
+# applies that same flag identically. New "probed" status (hermes_security_reports_common.py
+# 1.2.0) for the common daily case of zero external activity but real fleet-probe traffic --
+# distinct from true "quiet" (nothing at all). fleet_probes counts are now carried into
+# record_report()'s raw_json on every branch that has any (quiet-but-probed, probed-and-ok), read
+# by the new render_canary_probes() in hermes-fleetops-ui.py 4.15.0.
 #
 # 1.3.0 (2026-12-18) -- --include-infra flag: includes Spark/HomeD13 fleet IPs as
 # actionable investigation targets instead of filtering them out. Off by default.
@@ -62,7 +76,6 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_DIR = os.environ.get("HERMES_REPO_DIR", str(Path.home() / "HermesAgentV5"))
 VAULT_SCRIPT = f"{REPO_DIR}/tools/vault-get-secret.sh"
 sys.path.insert(0, str(SCRIPT_DIR))
-from hermes_canary_common import get_known_infra_ips  # noqa: E402
 import hermes_security_reports_common as security_reports  # noqa: E402
 
 FROM_ADDR = "mercury@canislupisnc.net"
@@ -95,8 +108,11 @@ def vault_get(item, field):
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def run_canary_report(include_infra: bool = False, since_hours: float | None = None) -> tuple[str, dict]:
-    """Run hermes-canary-report.py; return (human-readable text, {ip: [event dicts]})."""
+def run_canary_report(include_infra: bool = False, since_hours: float | None = None) -> tuple[str, dict, dict]:
+    """Run hermes-canary-report.py; return (human-readable text, {ip: [event dicts]} external,
+    {ip: [event dicts]} fleet-probe). by_src is already external-only (the child partitions it
+    now, see its own 1.6.0) for either include_infra setting, since that flag is passed through
+    identically -- no re-filtering needed on this side."""
     # timeout=240, not 60: the child's own worst case is ~210s (pull_logs()'s
     # timeout=30 SSH pull + ask_llm()'s timeout=180 reasoning-model call), so a
     # 60s parent timeout would kill a legitimately slow-but-healthy run mid-way
@@ -110,20 +126,20 @@ def run_canary_report(include_infra: bool = False, since_hours: float | None = N
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
     except subprocess.TimeoutExpired:
-        return "[hermes-canary-report error]\ntimed out after 240s", {}
+        return "[hermes-canary-report error]\ntimed out after 240s", {}, {}
     stdout = result.stdout
     if result.returncode != 0 and not stdout:
-        return f"[hermes-canary-report error]\n{result.stderr.strip()}", {}
+        return f"[hermes-canary-report error]\n{result.stderr.strip()}", {}, {}
 
     if JSON_START in stdout and JSON_END in stdout:
         human = stdout.split(JSON_START)[0].strip()
         raw_json = stdout.split(JSON_START, 1)[1].split(JSON_END)[0].strip()
         try:
             data = json.loads(raw_json)
-            return human, data.get("by_src", {})
+            return human, data.get("by_src", {}), data.get("fleet_probes", {})
         except json.JSONDecodeError:
-            return human, {}
-    return stdout.strip(), {}
+            return human, {}, {}
+    return stdout.strip(), {}, {}
 
 
 def format_connections(events: list) -> str:
@@ -191,7 +207,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--to", default=DEFAULT_TO, help="Report recipient email")
     parser.add_argument("--include-infra", action="store_true",
-                        help="Include Spark/HomeD13 fleet IPs as investigation targets (controlled verification only; never on the daily timer)")
+                        help="Include Spark/HomeD13/PMWin11 fleet IPs as investigation targets (controlled verification only; never on the daily timer)")
     parser.add_argument("--since-hours", type=float, default=None,
                         help="Override canary-report lookback window (hours); ad-hoc use only, does not advance canary-report state")
     parser.add_argument("--no-email", action="store_true", help="Print/report locally; do not send email")
@@ -203,10 +219,11 @@ def main() -> None:
     print(f"[hermes-canary-probe-report] {now}")
 
     print("[1/3] Running canary-report...")
-    canary_output, by_src = run_canary_report(include_infra=args.include_infra, since_hours=args.since_hours)
+    canary_output, by_src, fleet_probes = run_canary_report(include_infra=args.include_infra, since_hours=args.since_hours)
     is_error = canary_output.startswith("[hermes-canary-report error]")
+    probe_raw_json = json.dumps({"fleet_probes": fleet_probes}) if fleet_probes else ""
 
-    if not by_src:
+    if not by_src and not fleet_probes:
         print("[hermes-canary-probe-report] No events — exiting silently.")
         security_reports.record_report(
             source="canary", report_date=report_date,
@@ -214,21 +231,29 @@ def main() -> None:
             generated_at=run_started.isoformat(), summary_text=canary_output)
         return
 
-    infra_ips = get_known_infra_ips()
+    # by_src is already external-only (or, with --include-infra, the child's own fully-merged
+    # set) -- hermes-canary-report.py partitions it now (1.6.0), so no re-filtering is needed here.
+    actionable = by_src
     if args.include_infra:
-        actionable = dict(by_src)
-        print(f"      Found {len(by_src)} source IP(s); --include-infra set, treating all (including fleet IPs) as actionable.")
+        print(f"      Found {len(by_src)} source IP(s); --include-infra set, treating all "
+              f"(including fleet IPs) as actionable.")
     else:
-        actionable = {ip: events for ip, events in by_src.items() if ip not in infra_ips}
-        print(f"      Found {len(by_src)} source IP(s); {len(actionable)} not from Spark/HomeD13.")
+        print(f"      Found {len(by_src)} external source IP(s); {len(fleet_probes)} recognized "
+              f"fleet system(s) reported separately (see below), not as actionable.")
 
     if not actionable:
-        print("[hermes-canary-probe-report] All source IPs belong to Spark/HomeD13 -- exiting silently.")
-        security_reports.record_report(
-            source="canary", report_date=report_date, status="quiet",
-            generated_at=run_started.isoformat(),
-            summary_text=canary_output + "\n\n(All source IP(s) this period belong to Spark/"
-                         "HomeD13 -- this fleet's own traffic, not investigated further.)")
+        if fleet_probes:
+            print("[hermes-canary-probe-report] No external activity -- only recognized-system "
+                  "verification probes this period -- exiting silently.")
+            security_reports.record_report(
+                source="canary", report_date=report_date, status="probed",
+                generated_at=run_started.isoformat(), summary_text=canary_output,
+                raw_json=probe_raw_json)
+        else:
+            print("[hermes-canary-probe-report] All source IPs belong to Spark/HomeD13/PMWin11 -- exiting silently.")
+            security_reports.record_report(
+                source="canary", report_date=report_date, status="quiet",
+                generated_at=run_started.isoformat(), summary_text=canary_output)
         return
 
     print(f"[2/3] Investigating {len(actionable)} source IP(s) (node-probe + security-scan, "
@@ -262,7 +287,7 @@ def main() -> None:
         "",
         canary_output,
         "",
-        divider("INVESTIGATED SOURCE IPs (not Spark/HomeD13)"),
+        divider("INVESTIGATED SOURCE IPs (external only)"),
         "",
     ]
     lines += ip_sections
@@ -278,7 +303,8 @@ def main() -> None:
 
     security_reports.record_report(
         source="canary", report_date=report_date, status="ok",
-        generated_at=run_started.isoformat(), summary_text=body)
+        generated_at=run_started.isoformat(), summary_text=body,
+        raw_json=probe_raw_json)
 
 
 if __name__ == "__main__":

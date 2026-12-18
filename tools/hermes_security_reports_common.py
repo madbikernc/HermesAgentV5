@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-18) -- new "probed" status: hermes-canary-probe-report.py 1.4.0 now distinguishes
+# "genuinely nothing happened" (quiet) from "zero external/attacker activity, but this fleet's own
+# recognized systems (Spark/HomeD13/PMWin11) did generate real verification-probe traffic" --
+# previously that traffic was silently dropped before ever reaching this store at all, so there
+# was nothing to distinguish. See that file's own 1.4.0 entry and hermes-canary-report.py's 1.6.0.
 #
 # 1.1.0 (2026-12-18) -- new list_reports(), for the fleetops-ui /security trend charts (pfSense's
 # blocked-connections and botnet-detection time series, one point per day across history): one
@@ -40,7 +46,7 @@ FIRST_TRACKED_DATE = "2026-12-18"  # this feature's own launch date -- used only
 
 SOURCES = ("pfsense", "canary", "nextdns")
 SOURCE_LABELS = {"pfsense": "pfSense", "canary": "OpenCanary", "nextdns": "NextDNS"}
-STATUSES = ("ok", "quiet", "error")
+STATUSES = ("ok", "quiet", "probed", "error")
 
 
 def _rw_connect():

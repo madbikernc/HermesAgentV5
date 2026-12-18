@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 3.14.0
+# Version: 3.15.0
+#
+# 3.15.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.15.0's canary-probes fix: a "probed"
+# row (fleet_probes present, no external activity) renders the green "r-ok" pill plus the new
+# "Verification probes (recognized systems)" list with each IP's event count; a plain "quiet" row
+# (no raw_json at all) renders neither that heading nor a crash; and a "probed" pfSense/nextdns
+# row (the field is source-agnostic by construction, since it's read generically by source ==
+# "canary") correctly does NOT render the canary-only section.
 #
 # 3.14.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.14.0's Call Volume fix: new
 # check_usage(), the first test this table has ever had. Monkeypatches the new
@@ -2564,6 +2571,30 @@ def check_security(ui, tmp):
         canary_page_trend = ui.page_security({"report": ["canary"]}).decode()
         check("the trend charts are pfSense-specific -- another subtab doesn't grow them",
               "Blocked connections" not in canary_page_trend, canary_page_trend[:3000])
+
+        print(NL + "[the canary subtab's own verification-probes section, read from fleet_probes "
+              "in raw_json -- direct operator correction: these used to be silently dropped]")
+        sr.record_report(
+            "canary", "2026-12-19", "probed", "2026-12-19T08:00:00+00:00",
+            summary_text="No external honeypot connections detected.\n\nKNOWN-SYSTEM "
+                         "VERIFICATION PROBES -- since 2026-12-18 08:00 UTC (28 total, 1 "
+                         "system(s), not investigated as a threat):\n  10.129.1.10 (28 events)",
+            raw_json=json.dumps({"fleet_probes": {"10.129.1.10": [{"port": 22}] * 28,
+                                                    "<script>x</script>": [{"port": 21}]}}))
+        probed_html = ui.render_security_report("canary", "2026-12-19", "2026-12-19")
+        check("a 'probed' row renders the same green pill 'ok' uses, not a warning",
+              'class="pill r-ok"' in probed_html, probed_html)
+        check("the verification-probes section lists the real fleet IP and its event count",
+              "Verification probes" in probed_html
+              and "10.129.1.10" in probed_html and "28 event(s)" in probed_html, probed_html)
+        check("a hostile key in fleet_probes is escaped, not rendered as markup",
+              "<script>x</script>" not in probed_html
+              and "&lt;script&gt;x&lt;/script&gt;" in probed_html, probed_html)
+
+        check("the plain 'quiet' canary row from earlier (no raw_json at all) renders no "
+              "verification-probes section", "Verification probes" not in quiet_html, quiet_html)
+        check("a pfSense row is never run through the canary-only probes renderer",
+              "Verification probes" not in pfsense_page, pfsense_page[:3000])
     finally:
         sr.DB_PATH = orig_db_path
 

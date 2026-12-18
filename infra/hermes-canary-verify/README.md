@@ -1,6 +1,6 @@
 ﻿# hermes-canary-verify
 
-**Version:** 1.3.0
+**Version:** 1.4.0
 
 Daily verification probe for the OpenCanary honeypot.
 
@@ -111,6 +111,13 @@ Each live run writes:
   sources" path is exercised only by real external hits (or by temporarily
   lifting the filter with `--include-infra` in a controlled test). The canary
   log itself will still contain the connection events either way.
+- 2026-12-18 correction: this probe's own events used to be invisible anywhere once logged --
+  `hermes-canary-report.py` silently dropped them before even the daily report, let alone the
+  fleetops-ui Security tab, ever saw them. Fixed (`hermes-canary-report.py` 1.6.0,
+  `hermes-canary-probe-report.py` 1.4.0): they're now reported separately as "KNOWN-SYSTEM
+  VERIFICATION PROBES," and a real run of this probe shows up the same day as a `"probed"` row on
+  the Security tab's OpenCanary subtab (a new status distinct from a true quiet day), with a
+  per-system event count -- see `infra/hermes-fleetops-ui/README.md` §4.
 - Manual dry-run (no connections): `python3 tools/hermes-canary-verify.py --dry-run`
 
 ## Revision History
@@ -121,3 +128,4 @@ Each live run writes:
 | 1.1.0 | 2026-12-18 | Direct operator report of the live canary interface IPs — documented the currently known live IPs for all four interfaces alongside their subnets, and noted they match `hermes-canary-verify.py`'s `STATIC_INTERFACE_IPS` fallback values. |
 | 1.2.0 | 2026-12-18 | Direct operator clarification of this script's actual goal (trigger incidents per sensor/interface, not generate a report) — corrected the Purpose section to match and made explicit that this deliberately doesn't write into the shared report history store. Added the PMWin11 Task Scheduler install as the primary deployment (confirmed live: Home LAN + DMZ/StrangerDanger fully reachable, 28 real TCP honeypot connections in one run), demoted the Spark systemd install to secondary/alternate. |
 | 1.3.0 | 2026-12-18 | Reconciling docs against the new PMWin11 deployment surfaced a real bug: `hermes_canary_common.get_known_infra_ips()` didn't know about PMWin11, so its own daily probe would have been treated as a non-fleet "attacker" by `hermes-canary-probe-report.py` — a full nmap/security-scan investigation plus a false "Canary Alert" email, every day. Fixed in `tools/hermes_canary_common.py` (1.1.0); corrected this file's Notes section, which had still assumed the Spark was the probe source. |
+| 1.4.0 | 2026-12-18 | Direct operator correction, same session: the daily canary report should not ignore recognized-system probes, it should report them. `hermes-canary-report.py` (1.6.0) used to drop this probe's own events outright; now reports them separately as "KNOWN-SYSTEM VERIFICATION PROBES," and `hermes-canary-probe-report.py` (1.4.0) carries them into a new `"probed"` status visible on the fleetops-ui Security tab's OpenCanary subtab. Added a Notes bullet pointing at the full account in `infra/hermes-fleetops-ui/README.md` §4 rather than duplicating it here. |

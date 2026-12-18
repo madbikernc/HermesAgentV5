@@ -1,5 +1,17 @@
 #!/usr/bin/env python3
-# Version: 4.14.0
+# Version: 4.15.0
+#
+# 4.15.0 (2026-12-18) — direct operator correction: the daily canary report was silently
+# *ignoring* honeypot probes from this fleet's own recognized systems (Spark/HomeD13/PMWin11,
+# e.g. hermes-canary-verify.py's daily reachability check) instead of surfacing them. Fixed at
+# the source (hermes-canary-report.py 1.6.0, hermes-canary-probe-report.py 1.4.0) and here: a new
+# "probed" status (hermes_security_reports_common.py 1.2.0, SECURITY_STATUS_PILL mapped to the
+# same green "r-ok" style as "ok" -- known systems checking in with zero external activity is
+# good news, not a warning) for days with recognized-system probe traffic but no external
+# activity, and a new render_canary_probes() reading the new "fleet_probes" raw_json field,
+# called for source == "canary" alongside the existing nextdns/pfsense chart calls -- same
+# established pattern, a plain list rather than a chart since this is "did the known systems
+# check in," not a trend.
 #
 # 4.14.0 (2026-12-18) — direct operator question: "does the Call Volume table in the Models &
 # Usage page reflect calls from systems like OpenCode?" It did not. read_usage_windows() read
@@ -4255,7 +4267,7 @@ SECURITY_UNIT_NAMES = {
     "pfsense": "hermes-pfsense-report", "canary": "hermes-canary-probe-report",
     "nextdns": "hermes-nextdns-report",
 }
-SECURITY_STATUS_PILL = {"ok": "r-ok", "quiet": "r-warn", "error": "r-bad"}
+SECURITY_STATUS_PILL = {"ok": "r-ok", "quiet": "r-warn", "probed": "r-ok", "error": "r-bad"}
 
 
 def render_security_report(source, report_date, today_iso):
@@ -4292,7 +4304,34 @@ def render_security_report(source, report_date, today_iso):
 
     if source == "nextdns":
         out.append(render_nextdns_charts(row))
+    if source == "canary":
+        out.append(render_canary_probes(row))
 
+    return "".join(out)
+
+
+def render_canary_probes(row):
+    """Direct operator correction: honeypot events from this fleet's own recognized systems
+    (Spark/HomeD13/PMWin11) used to be silently dropped before this report ever saw them
+    (hermes-canary-report.py's own IGNORED_SRCS filter) -- surfaced instead, distinctly, as
+    "probes," not folded into the generic quiet/ok text above nor into any external-IP
+    investigation. Reads the "fleet_probes" field hermes-canary-report.py 1.6.0 /
+    hermes-canary-probe-report.py 1.4.0 now carry through raw_json -- same mechanism nextdns/
+    pfsense already use for their own chart data."""
+    try:
+        payload = json.loads(row["raw_json"]) if row["raw_json"] else {}
+    except (ValueError, TypeError):
+        payload = {}
+    fleet_probes = payload.get("fleet_probes") or {}
+    if not fleet_probes:
+        return ""
+    out = ['<h3 class="mkt-sec">Verification probes (recognized systems)</h3>',
+           '<p class="note">Honeypot connections from this fleet&#39;s own systems -- e.g. '
+           'hermes-canary-verify.py&#39;s daily reachability check -- never investigated as a '
+           'threat.</p>', '<ul>']
+    for ip, events in sorted(fleet_probes.items(), key=lambda kv: -len(kv[1])):
+        out.append(f'<li><span class="mono">{esc(ip)}</span> — {len(events)} event(s)</li>')
+    out.append('</ul>')
     return "".join(out)
 
 
