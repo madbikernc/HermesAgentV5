@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-18) -- direct operator request: turn the fleetops-ui "when blocks occurred" time
+# series into a stacked bar showing *why* each hour's blocks happened. Replaces
+# fetch_status_series() (and its single-series `blocked_series` JSON field) with
+# fetch_reasons_series(), which calls NextDNS's own `/analytics/reasons;series` endpoint --
+# confirmed live to exist and to return exactly what's needed: one query-count array per reason
+# id, all aligned to the same hourly `times` array `/analytics/status;series` already used. (Also
+# checked live whether `/analytics/status;series` itself takes a `reason` filter the way
+# `/analytics/domains` does -- it does not; NextDNS rejects it outright as an "extraneous"
+# parameter -- so the dedicated `;series` endpoint per reason is the real mechanism, not a
+# parameter on the one this file already called.) Same best-effort-never-raises contract as the
+# function it replaces: a dead endpoint, an empty response, or a too-new profile with no bucketed
+# history yet means the chart falls back to its own "not enough data yet" message, not a crashed
+# report. New `reasons_series` JSON field: `{"times": [...], "reasons": [{"id","name","queries":
+# [...]}]}`. Documented, not hidden: NextDNS allows one query to match more than one reason, so
+# summing every reason's count at a given hour can slightly exceed that hour's real blocked-query
+# total -- inherent to the API's own counting semantics, not something this report can correct
+# without ground truth NextDNS itself doesn't expose per-bucket.
 #
 # 1.3.0 (2026-12-18) -- direct operator request: per-category blocked-domain lists on the
 # fleetops-ui NextDNS subtab, excluding the two noisy/uninteresting categories (Ads & Trackers,
@@ -176,31 +194,37 @@ def fetch_analytics(api_key, profile_id, since):
     }
 
 
-def fetch_status_series(api_key, profile_id, since):
-    """Best-effort hourly blocked-query-count buckets for the fleetops-ui "when did blocks
-    happen" chart. Never fatal -- a dead endpoint, an empty response, or a too-new profile with
-    no bucketed history yet (all three seen live) just means that chart falls back to its own
-    "not enough data yet" message instead of taking down the whole report over a nice-to-have."""
+def fetch_reasons_series(api_key, profile_id, since):
+    """Best-effort hourly per-reason query-count buckets for the fleetops-ui "why was each hour's
+    blocks blocked" stacked bar chart, via NextDNS's own /analytics/reasons;series endpoint.
+    Never fatal -- a dead endpoint, an empty response, or a too-new profile with no bucketed
+    history yet (all three seen live) just means that chart falls back to its own "not enough
+    data yet" message instead of taking down the whole report over a nice-to-have."""
     try:
-        data, err = api_get("/analytics/status;series", api_key, profile_id,
+        data, err = api_get("/analytics/reasons;series", api_key, profile_id,
                              {"from": since.isoformat(), "interval": "1h"}, timeout=20)
         if err or not data:
-            return []
+            return {}
         times = data.get("meta", {}).get("series", {}).get("times", [])
-        blocked = next((e.get("queries", []) for e in data.get("data", [])
-                         if e.get("status") == "blocked"), [])
-        if not times or not blocked or len(times) != len(blocked):
-            return []
-        return [{"time": t, "blocked": q} for t, q in zip(times, blocked)]
+        if not times:
+            return {}
+        reasons = []
+        for entry in data.get("data", []):
+            queries = entry.get("queries", [])
+            if len(queries) != len(times):
+                continue
+            reasons.append({"id": _sanitize(entry.get("id", "")),
+                             "name": _sanitize(entry.get("name", "")), "queries": queries})
+        return {"times": times, "reasons": reasons} if reasons else {}
     except Exception:
-        return []
+        return {}
 
 
 def fetch_domains_for_reasons(api_key, profile_id, since, reasons, limit=DOMAINS_LIMIT):
     """For every reason in `reasons` that isn't in EXCLUDED_REASON_IDS, fetch its own blocked-
     domain list via NextDNS's documented reason-scoped filter. Best-effort per reason -- a single
     failed lookup only empties that one category's domain list, never takes down the whole report
-    (same pattern fetch_status_series() already established for its own best-effort endpoint)."""
+    (same pattern fetch_reasons_series() already established for its own best-effort endpoint)."""
     out = []
     for r in reasons:
         if r["id"] in EXCLUDED_REASON_IDS:
@@ -438,7 +462,7 @@ def main():
                 summary_text=f"Could not fetch NextDNS analytics: {e}")
         sys.exit(1)
 
-    blocked_series = fetch_status_series(api_key, profile_id, since)
+    reasons_series = fetch_reasons_series(api_key, profile_id, since)
 
     a = analyze(raw)
     domains_by_reason = fetch_domains_for_reasons(api_key, profile_id, since, a["all_reasons"])
@@ -464,7 +488,7 @@ def main():
         "blocked": a["blocked"],
         "security_reasons": a["security_reasons"],
         "reasons": a["all_reasons"][:20],
-        "blocked_series": blocked_series,
+        "reasons_series": reasons_series,
         "domains_by_reason": domains_by_reason,
     }
 

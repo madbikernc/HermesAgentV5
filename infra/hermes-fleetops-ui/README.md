@@ -1,6 +1,6 @@
 # hermes-fleetops-ui — recreate checklist
 
-**Version:** 3.11.0
+**Version:** 3.12.0
 
 S21. One browser page for the human-facing surfaces this fleet already has: what each role name
 resolves to under V6 (plus usage volume), benchmark results, the news digest's stored highlights,
@@ -431,6 +431,33 @@ BLOCKS" section (`SECURITY_REASON_PREFIX` matching) has likely never fired despi
 in categories like High-Risk TLDs -- see `tools/hermes-nextdns-report.py`'s own 1.3.0 changelog
 entry and `CLAUDE.md` for the full account.
 
+**The NextDNS "when blocks occurred" chart is now a stacked bar by block reason, direct operator
+follow-up: "update the time series graph to be a stacked bar showing why each block of sites was
+blocked."** New `render_stacked_bar_chart(times, reasons)` replaces the single-series
+`render_bar_series_chart()` call inside `render_nextdns_charts()` -- that generic primitive stays
+as-is, still used/tested on its own, only this one call site changes. Reads the new
+`reasons_series` raw_json field `hermes-nextdns-report.py` 1.4.0 now writes (replacing
+`blocked_series`), via its own live-verified `/analytics/reasons;series` endpoint (confirmed live
+that `/analytics/status;series` itself does NOT take a `reason` filter the way `/analytics/domains`
+does -- a dedicated per-reason series endpoint is the real mechanism). Follows the dataviz skill's
+own stacked-bar guidance: the top `STACKED_BAR_MAX_SERIES=6` categories by whole-period total get
+fixed stack order/color (reusing `PIE_COLORS`, same slot-budget reasoning as `PIE_MAX_SLICES`, so a
+category's color/position never changes bucket to bucket even though the pie chart computes its own
+top-N ranking separately), the remainder folds into one "Other" series; each segment carries a 2px
+`var(--bg)` stroke (the skill's "surface gap" spec for touching stacked segments) and its own
+native `<title>` tooltip -- no new JS, same no-JS-needed precedent `render_pie_chart()`/
+`render_bar_series_chart()` already set; a legend below carries each category's period total and
+share so nothing shown on hover is hover-only. An older raw_json with only `blocked_series` (or
+none at all) falls through to the same "not enough history yet" empty-state message rather than
+crashing on the missing key. `test_fleetops_ui.py` bumped to 3.17.0 (427/427, up from 421/421; new
+direct unit coverage for `render_stacked_bar_chart()` -- normal multi-reason stacking, the empty/
+all-zero fallback, top-N+Other folding past 6 reasons, and hostile-name escaping -- plus both
+existing NextDNS integration fixtures updated from `blocked_series` to `reasons_series`). Verified
+live end to end on `dgx-spark`: a real (non-dry-run) run of the deployed report script produced a
+real `reasons_series` (3 reasons across 7 hourly buckets), and the live `/security?report=nextdns`
+page rendered 9 real stacked segments across those buckets, including two hours where a second,
+smaller reason stacks on top of the dominant category with its own correct per-segment percentage.
+
 **`/security`'s canary subtab now shows recognized-system probes instead of hiding them, direct
 operator correction.** `hermes-canary-report.py` used to silently drop every honeypot event whose
 source was this fleet's own recognized infrastructure (Spark/HomeD13/PMWin11 —
@@ -479,7 +506,7 @@ route, since even with a stolen CSRF token a form on someone else's page cannot 
 
 ## 6. Tests
 
-`tests/test_fleetops_ui.py` — 421 offline checks (grown well past the original 231 as the Budget
+`tests/test_fleetops_ui.py` — 427 offline checks (grown well past the original 231 as the Budget
 tab, its AI Review mode, freeform labels + the whole-database re-scan, the account
 filter/full-column sort, the auto-applied correction feature, Restaurants, Fitness, the
 `/security` tab and its pie/bar/trend charts, Call Volume's dispatcher-backed rewrite, the canary
@@ -534,6 +561,7 @@ this file.
 | Version | Date | Change |
 |---|---|---|
 | 3.11.0 | 2026-12-18 | **NextDNS subtab gets per-category blocked-domain lists, excluding Ads & Trackers / Parked Domains, direct operator request** (`hermes-fleetops-ui.py` 4.16.0). `hermes-nextdns-report.py`'s own docstring had wrongly claimed NextDNS's `/analytics/domains` endpoint has no per-reason filter — checked against the real API docs and verified live before building on it: `?reason=<id>&status=blocked` is real and documented. Script 1.3.0 now calls it once per non-excluded reason (matched by real reason id, not a name guess) and writes a new `domains_by_reason` raw_json field; this page's new `render_nextdns_domains_by_reason()` renders one collapsed-by-default `<details>` per category — native disclosure widgets, same element `mc_history_section()` already uses, so no new JS or CSP exception. Full account in §4's new NextDNS paragraph. `test_fleetops_ui.py` bumped to 3.16.0 (421/421, up from 414/414). Verified live against the real profile on `dgx-spark` before any UI code was written. Also found and flagged, not fixed (pre-existing, out of scope): this profile's real reason ids are never `security:`-prefixed, so the existing SECURITY BLOCKS section has likely never fired. Minor bump — new capability, nothing in this README's own scope reversed. |
+| 3.12.0 | 2026-12-18 | **NextDNS's "when blocks occurred" chart becomes a stacked bar by block reason, direct operator follow-up** (`hermes-fleetops-ui.py` 4.17.0 `render_stacked_bar_chart()`, `hermes-nextdns-report.py` 1.4.0 `fetch_reasons_series()`/`/analytics/reasons;series`, replacing `fetch_status_series()`/`blocked_series`). Top 6 categories by whole-period volume get fixed stack order/color (reusing `PIE_COLORS`), remainder folds into "Other"; 2px surface-color segment gaps and native per-segment tooltips per the dataviz skill's own bar-chart guidance; legend carries period totals/share. Full account in §4's new paragraph. `test_fleetops_ui.py` bumped to 3.17.0 (427/427, up from 421/421); §6's test count corrected to match. Verified live end to end on `dgx-spark`: a real (non-dry-run) report run plus a real fetch of the rendered page confirmed 9 real stacked segments across 7 hourly buckets, including two hours with a genuine second stacked segment. Minor bump — new capability, nothing in this README's own scope reversed. |
 | 3.10.0 | 2026-12-18 | **`/security`'s canary subtab now shows recognized-system probes instead of silently dropping them, direct operator correction** (`hermes-fleetops-ui.py` 4.15.0). `hermes-canary-report.py` used to filter out every honeypot event from this fleet's own recognized systems (Spark/HomeD13/PMWin11) before this report or `hermes-canary-probe-report.py` ever saw it — the only traffic `hermes-canary-verify.py`'s daily reachability probe ever generates, so that probe's own results were never visible anywhere. Fixed at the source (`hermes-canary-report.py` 1.6.0, `hermes-canary-probe-report.py` 1.4.0: partitioned external-vs-fleet events, a new `fleet_probes` JSON key, a new `"probed"` status distinct from true `"quiet"`) and here: new `render_canary_probes()` plus a `"probed"` → `r-ok` pill mapping. Full account in §4's new canary-subtab paragraph. `test_fleetops_ui.py` bumped to 3.15.0 (414/414, up from 409/409). Minor bump — a bug fix (probes now visible) plus a new status value, nothing in this README's own scope reversed. |
 | 3.9.0 | 2026-12-18 | **Call Volume fix, direct operator question: "does the Call Volume table reflect calls from systems like OpenCode?"** It did not — `read_usage_windows()` read a local `usage.db` written only by the fully-retired V5 `hermes-router.py`, frozen since 2026-12-15 (confirmed live). Fixed at the source: the V6 dispatcher (`infra/hermes-dispatcher/dispatcher.py` 1.1.0) now logs every call and exposes it over a new `GET /usage/rows`; `read_usage_windows()` fetches and groups those rows instead of opening `USAGE_DB` (now removed, along with `HERMES_USAGE_DB`). Full account in §4's new Call Volume paragraph. `hermes-usage-report.py`'s weekly digest had the identical bug, fixed the same way (not user-visible — that timer is already disabled). `test_fleetops_ui.py` bumped to 3.14.0, new `check_usage()` (409/409, up from 402/402). Minor bump — a bug fix (the table now reflects real traffic) plus removal of dead local-DB code, nothing in this README's own scope reversed. |
 | 3.8.0 | 2026-12-18 | **Charts on two of `/security`'s three subtabs, direct operator follow-up, same session** (`hermes-fleetops-ui.py` 4.13.0). NextDNS gets a block-reasons pie chart and a when-blocks-occurred bar chart (best-effort, from NextDNS's own `/analytics/status;series`); pfSense gets two 2-series day-over-day trend charts (blocked inbound/outbound, botnet/C2 detections inbound/outbound) spanning its whole retained history. New `render_pie_chart()`/`render_bar_series_chart()`/`render_multiseries_chart()`, the dataviz skill's documented categorical palette as new `--series-1..6`/`--series-other` CSS vars, and a second crosshair+tooltip JS handler (`data-multichart`) generalized for multiple series, built alongside the existing single-series one rather than changing it. `hermes-nextdns-report.py` (1.2.0) now captures every block reason (not just security-flagged ones) plus hourly blocked-query buckets; `hermes-pfsense-report.py` (1.8.0) surfaces three new top-level fields its own trend chart needs; `hermes_security_reports_common.py` (1.1.0) gains `list_reports()`, a one-query bulk read. Full account in §4's new "`/security` charts" paragraph. Caught live, fixed before being reported as done: the trend chart's first empty-data guard mislabeled an all-zero day (real data — nothing blocked) as "no history recorded," same as a genuinely empty history; fixed so only an actually-empty history gets that message. `test_fleetops_ui.py` bumped to 3.13.0 (402/402, up from 385/385). Verified live end-to-end on `dgx-spark` after both the feature and the fix: ran the real NextDNS and pfSense report scripts, confirmed the pie/bar charts render against real reason/series data (including NextDNS's own series endpoint correctly falling back to its "not enough data yet" message for this still-new profile), and confirmed the pfSense trend charts draw real lines once the all-zero-guard fix was redeployed. Minor bump — new capability on an already-built tab, nothing in this README's own scope reversed. |

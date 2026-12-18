@@ -1,5 +1,24 @@
 #!/usr/bin/env python3
-# Version: 4.16.0
+# Version: 4.17.0
+#
+# 4.17.0 (2026-12-18) — direct operator request: "update the time series graph to be a stacked
+# bar showing why each block of sites was blocked" on the NextDNS subtab. New
+# render_stacked_bar_chart(times, reasons) replaces the single-series render_bar_series_chart()
+# call inside render_nextdns_charts() -- that generic bar-chart primitive is kept as-is (still
+# used/tested on its own), only this one call site changes. Reads the new "reasons_series" field
+# hermes-nextdns-report.py (1.4.0) now writes into raw_json (replacing "blocked_series"), via its
+# own live-verified /analytics/reasons;series endpoint. Follows the dataviz skill's own guidance
+# for stacked bars throughout: the top STACKED_BAR_MAX_SERIES=6 categories by whole-period total
+# get fixed stack order/color (reusing PIE_COLORS -- same categorical-slot-budget reasoning as
+# PIE_MAX_SLICES, so a category's color/position never changes bucket to bucket even though the
+# pie chart's own top-N ranking is computed separately and can differ), the remainder folds into
+# one "Other" series (var(--series-other)); each segment gets a 2px var(--bg) stroke (the skill's
+# "surface gap" spec for touching stacked segments) and its own native <title> tooltip (the
+# skill's "the mark is the hit target" rule for bars -- no new JS, same no-JS-needed precedent
+# render_pie_chart()/render_bar_series_chart() already set); a legend below carries each
+# category's period total and share so nothing shown on hover is hover-only. An older raw_json
+# with only "blocked_series" (or none at all) falls through to the same "not enough history yet"
+# empty-state message rather than crashing on the missing key.
 #
 # 4.16.0 (2026-12-18) — direct operator request: per-category blocked-domain lists on the NextDNS
 # subtab, excluding Ads & Trackers / Parked Domains (too noisy to be worth a per-domain look).
@@ -2551,6 +2570,108 @@ def render_bar_series_chart(points, unit_label="blocked"):
     return f'<div class="bar-wrap">{svg}</div>'
 
 
+STACKED_BAR_MAX_SERIES = 6  # dataviz skill's categorical-palette slot budget -- same reasoning as
+                             # PIE_MAX_SLICES above, applied by total volume across the whole
+                             # period rather than per-bucket, so a category keeps the same
+                             # color/stack position on every bar (dataviz skill: "color follows
+                             # the entity, never its rank").
+
+
+def render_stacked_bar_chart(times, reasons, unit_label="blocked"):
+    """times: [iso_time_str, ...] ascending (hourly buckets). reasons: [{"id", "name",
+    "queries": [...]}, ...] each aligned to `times`. Direct operator request: "a stacked bar
+    showing why each block of sites was blocked" -- replaces the single-series "when blocks
+    occurred" bar with one segment per reason. Stacks the top STACKED_BAR_MAX_SERIES categories by
+    total volume across the whole period (same cap/reasoning as render_pie_chart()'s own
+    PIE_MAX_SLICES), folding the remainder into one "Other" series per bucket. Stack order is
+    fixed by that same total ranking and never changes bucket to bucket, so a category's color and
+    position stay stable across the whole chart. Each segment carries a 2px surface-color stroke
+    (dataviz skill's "surface gap" spec for touching stacked segments) and its own native <title>
+    (dataviz skill: "the mark is the hit target" on bars -- no JS needed, same reasoning
+    render_bar_series_chart()/render_pie_chart() already use); the legend below carries each
+    category's own period total and share, so nothing shown on hover is hover-only."""
+    if not times or not reasons:
+        return ('<p class="empty">Not enough time-bucketed history yet for this chart -- this '
+                'profile may be too new, or NextDNS has not finished bucketing this window. Check '
+                'back after a few more scheduled runs.</p>')
+
+    n = len(times)
+    ranked = sorted(reasons, key=lambda r: -sum(r.get("queries") or [0] * n))
+    shown, rest = ranked[:STACKED_BAR_MAX_SERIES], ranked[STACKED_BAR_MAX_SERIES:]
+
+    stack = [(r.get("name") or r.get("id") or "?", PIE_COLORS[i], list(r.get("queries") or [0] * n))
+              for i, r in enumerate(shown)]
+    if rest:
+        other_vals = [sum((r.get("queries") or [0] * n)[i] for r in rest) for i in range(n)]
+        if any(other_vals):
+            stack.append(("Other", "var(--series-other)", other_vals))
+
+    bucket_totals = [sum(vals[i] for _l, _c, vals in stack) for i in range(n)]
+    if not any(bucket_totals):
+        return ('<p class="empty">Not enough time-bucketed history yet for this chart -- this '
+                'profile may be too new, or NextDNS has not finished bucketing this window. Check '
+                'back after a few more scheduled runs.</p>')
+
+    width, height = 760, 240
+    x0, x1 = 44, width - 10
+    y0, y1 = 10, height - 28
+    vmax = max(bucket_totals) or 1
+    gap = 2
+    bw = max((x1 - x0) / n - gap, 1)
+
+    bars = []
+    for i, t in enumerate(times):
+        bx = x0 + i * (x1 - x0) / n
+        local = when(t)
+        bucket_total = bucket_totals[i]
+        cum = 0
+        for label, color, vals in stack:
+            v = vals[i]
+            if v <= 0:
+                continue
+            by_bottom = y1 - (cum / vmax) * (y1 - y0)
+            by_top = y1 - ((cum + v) / vmax) * (y1 - y0)
+            seg_h = by_bottom - by_top
+            pct = (v / bucket_total * 100) if bucket_total else 0.0
+            bars.append(f'<rect data-bar x="{bx:.1f}" y="{by_top:.1f}" width="{bw:.1f}" '
+                         f'height="{max(seg_h, 0.5):.1f}" fill="{color}" stroke="var(--bg)" '
+                         f'stroke-width="2"><title>{esc(local)}: {esc(label)} — {v:,} '
+                         f'{esc(unit_label)} ({pct:.1f}% of this hour)</title></rect>')
+            cum += v
+
+    grid_html = []
+    for k in range(3):
+        gy = y0 + (y1 - y0) * k / 2
+        gv = vmax - vmax * k / 2
+        grid_html.append(f'<line x1="{x0}" x2="{x1}" y1="{gy:.1f}" y2="{gy:.1f}" '
+                          f'stroke="var(--line)" stroke-width="1"/>')
+        grid_html.append(f'<text x="{x0 - 6}" y="{gy:.1f}" text-anchor="end" '
+                          f'dominant-baseline="middle" fill="var(--dim)" font-size="10">'
+                          f'{gv:,.0f}</text>')
+
+    tick_count = min(6, n)
+    axis_html = []
+    for t_i in range(tick_count):
+        i = 0 if tick_count <= 1 else round(t_i * (n - 1) / (tick_count - 1))
+        bx = x0 + i * (x1 - x0) / n + bw / 2
+        label = when(times[i])[-5:]  # "HH:MM" off the end of when()'s "YYYY-MM-DD HH:MM"
+        axis_html.append(f'<text x="{bx:.1f}" y="{height - 8}" text-anchor="middle" '
+                          f'fill="var(--dim)" font-size="10">{esc(label)}</text>')
+
+    grand_total = sum(bucket_totals) or 1
+    legend = []
+    for label, color, vals in stack:
+        total = sum(vals)
+        pct = total / grand_total * 100
+        legend.append(f'<span><span class="swatch" style="background:{color}"></span>'
+                       f'{esc(label)}: <b>{total:,}</b> ({pct:.1f}%)</span>')
+
+    svg = (f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg">'
+           + "".join(grid_html) + "".join(bars) + "".join(axis_html) + '</svg>')
+    return (f'<div class="chart-legend">{"".join(legend)}</div>'
+            f'<div class="bar-wrap">{svg}</div>')
+
+
 def render_multiseries_chart(dates, series):
     """dates: [iso_date, ...] ascending. series: [{"label": str, "color_var": "--series-1",
     "values": [...]}, ...] each aligned to `dates`, same unit, one shared y-axis -- the point of
@@ -4349,19 +4470,23 @@ def render_canary_probes(row):
 def render_nextdns_charts(row):
     """Direct operator request: "a piechart showing reasons blocked" and "a time-series graph,
     if data is available, on when blocked sites occurred" -- both read from this one day's own
-    raw_json (hermes-nextdns-report.py 1.2.0), not a live API call, same read-only contract as
-    the rest of this page."""
+    raw_json, not a live API call, same read-only contract as the rest of this page. The
+    time-series chart (1.4.0 direct operator follow-up: "showing why each block ... was blocked")
+    reads the newer "reasons_series" field (hermes-nextdns-report.py 1.4.0) as a stacked bar;
+    an older row recorded before that field existed (or "blocked_series", the single-series
+    field it replaced) falls through render_stacked_bar_chart()'s own empty-data message rather
+    than crashing on a missing key."""
     try:
         payload = json.loads(row["raw_json"]) if row["raw_json"] else {}
     except (ValueError, TypeError):
         payload = {}
     reasons = [(r.get("name") or r.get("id") or "?", r.get("queries", 0))
                for r in payload.get("reasons", [])]
-    series = [(p.get("time", ""), p.get("blocked", 0)) for p in payload.get("blocked_series", [])]
+    rs = payload.get("reasons_series") or {}
 
     out = ['<h3 class="mkt-sec">Block reasons</h3>', render_pie_chart(reasons)]
-    out.append('<h3 class="mkt-sec">When blocks occurred</h3>')
-    out.append(render_bar_series_chart(series))
+    out.append('<h3 class="mkt-sec">When blocks occurred, by reason</h3>')
+    out.append(render_stacked_bar_chart(rs.get("times") or [], rs.get("reasons") or []))
     out.append(render_nextdns_domains_by_reason(payload))
     return "".join(out)
 

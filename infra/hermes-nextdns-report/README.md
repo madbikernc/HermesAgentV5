@@ -1,6 +1,6 @@
 # hermes-nextdns-report — recreate checklist
 
-**Version:** 1.1.0
+**Version:** 1.2.0
 
 Daily digest of the fleet's NextDNS profile activity (`tools/hermes-nextdns-report.py`), emailed to
 The Boss. Pulls real analytics from NextDNS's own API since the last successful run, splits block
@@ -99,6 +99,37 @@ real API), so `hermes-nextdns-report.py`'s own `SECURITY_REASON_PREFIX`-based SE
 section has likely never matched anything for this profile, despite real activity in categories
 like High-Risk TLDs. A different, pre-existing categorization bug, out of scope for this change.
 
+## Stacked-bar-by-reason chart (1.4.0)
+
+Direct operator follow-up: "update the time series graph to be a stacked bar showing why each
+block of sites was blocked." `fetch_status_series()` (and its single-series `blocked_series`
+field) is gone, replaced by `fetch_reasons_series()`, which calls NextDNS's own
+`/analytics/reasons;series` endpoint — confirmed live to exist and to return exactly what's
+needed: one hourly query-count array per reason id, all aligned to the same `times` array
+`/analytics/status;series` already used. Also checked live whether `/analytics/status;series`
+itself takes a `reason` filter the way `/analytics/domains` does — it does not; NextDNS rejects it
+outright as an "extraneous" parameter, so the dedicated `;series` endpoint per reason is the real
+mechanism, not a parameter bolted onto the one this file already called. New `reasons_series` JSON
+field: `{"times": [...], "reasons": [{"id","name","queries": [...]}]}`. Same best-effort-never-
+raises contract as the function it replaces — a dead endpoint, an empty response, or a too-new
+profile with no bucketed history yet just means the fleetops-ui chart falls back to its own "not
+enough data yet" message, not a crashed report.
+
+Documented, not hidden: NextDNS allows one query to match more than one reason, so summing every
+reason's count at a given hour can slightly exceed that hour's real blocked-query total — inherent
+to the API's own counting semantics, not something this report can correct without ground truth
+NextDNS itself doesn't expose per-bucket.
+
+Rendered on the fleetops-ui `/security` NextDNS subtab as a real stacked bar
+(`hermes-fleetops-ui.py` 4.17.0, `render_stacked_bar_chart()`) — one segment per reason per hour,
+top 6 categories by whole-period volume with the remainder folded into "Other," a legend with each
+category's period total/share, native per-segment tooltips. Verified live end to end: a real
+(non-dry-run) run produced a `reasons_series` with 3 reasons across 7 hourly buckets, and the
+`/security?report=nextdns` page correctly rendered 9 stacked segments across those buckets,
+including two hours where a second, smaller reason (`Rotating Ad Domains`, `High-Risk TLDs`) stacks
+on top of the dominant `NextDNS Ads & Trackers Blocklist` segment with its own correct per-segment
+percentage.
+
 ## Real verification (2026-12-18)
 
 Three live runs against the real NextDNS API and real dispatcher before being considered done: a
@@ -115,3 +146,4 @@ zero SECURITY BLOCKS, correctly reported as Low risk).
 |---|---|---|
 | 1.0.0 | 2026-12-18 | Initial version. Built in direct response to "setup a service to query and report on NextDNS activity in the same vein" as the existing OpenCanary/pfSense report services. Verified live against the real NextDNS API and real dispatcher (see above) before being considered done. |
 | 1.1.0 | 2026-12-18 | Direct operator request: per-category blocked-domain lists, excluding Ads & Trackers / Parked Domains (`hermes-nextdns-report.py` 1.3.0, `hermes-fleetops-ui.py` 4.16.0). Replaced the "Known limitation" section (its claim that NextDNS's domains endpoint has no per-reason filter was wrong, verified live) with the real mechanism and its own excluded-category list. Also documents a separately-found, pre-existing, unfixed bug: this profile's reason ids are never `security:`-prefixed, so SECURITY BLOCKS has likely never fired. |
+| 1.2.0 | 2026-12-18 | Direct operator follow-up: the "when blocks occurred" time series is now a stacked bar by block reason (`hermes-nextdns-report.py` 1.4.0 `fetch_reasons_series()` / `/analytics/reasons;series`, `hermes-fleetops-ui.py` 4.17.0 `render_stacked_bar_chart()`). Replaces `fetch_status_series()`/`blocked_series` outright. Verified live end to end with a real (non-dry-run) run and a real fetch of the rendered `/security?report=nextdns` page. |

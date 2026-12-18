@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 3.16.0
+# Version: 3.17.0
+#
+# 3.17.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.17.0's new render_stacked_bar_chart():
+# a normal multi-reason stack (segment-per-nonzero-bucket count, legend totals/share), the empty-
+# data and all-zero-series fallback messages, top-STACKED_BAR_MAX_SERIES+"Other" folding past 6
+# reasons, and a hostile reason name escaped in both the segment tooltip and the legend. Also
+# updated the two existing NextDNS integration fixtures from the old single-series "blocked_series"
+# field to the new "reasons_series" shape ({"times": [...], "reasons": [{"id","name","queries":
+# [...]}]}) hermes-nextdns-report.py (1.4.0) now actually writes (427/427, up from 421/421).
 #
 # 3.16.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.16.0's NextDNS per-category
 # blocked-domain lists: three categories render as three collapsed-by-default <details> blocks
@@ -2515,6 +2523,36 @@ def check_security(ui, tmp):
         check("an empty time series says so plainly rather than an empty chart",
               "Not enough time-bucketed history" in ui.render_bar_series_chart([]))
 
+        print(NL + "[the stacked-bar-by-reason chart -- direct operator follow-up: 'update the "
+              "time series graph to be a stacked bar showing why each block of sites was blocked']")
+        times4 = [f"2026-12-18T0{h}:00:00Z" for h in range(4)]
+        stacked_html = ui.render_stacked_bar_chart(
+            times4,
+            [{"id": "a", "name": "Ads & Trackers", "queries": [10, 20, 5, 0]},
+             {"id": "b", "name": "Malware", "queries": [1, 0, 2, 0]}])
+        check("a normal stacked bar renders one segment per reason per nonzero bucket "
+              "(zero-value buckets skipped)", stacked_html.count("data-bar") == 5, stacked_html)
+        check("it carries a legend with each category's own period total and share",
+              "Ads &amp; Trackers" in stacked_html and "<b>35</b>" in stacked_html
+              and "Malware" in stacked_html and "<b>3</b>" in stacked_html, stacked_html)
+        check("no times/reasons at all falls back to the same empty-chart message the single-"
+              "series bar chart uses",
+              "Not enough time-bucketed history" in ui.render_stacked_bar_chart([], []))
+        check("every series entirely zero across every bucket also falls back to the empty "
+              "message -- nothing real to stack",
+              "Not enough time-bucketed history" in ui.render_stacked_bar_chart(
+                  times4, [{"id": "a", "name": "a", "queries": [0, 0, 0, 0]}]))
+        many_reasons = [{"id": f"r{i}", "name": f"reason{i}", "queries": [10 - i, 0, 0, 0]}
+                        for i in range(8)]
+        other_html = ui.render_stacked_bar_chart(times4, many_reasons)
+        check("past STACKED_BAR_MAX_SERIES, the remainder folds into one 'Other' series rather "
+              "than an 8th stack color", ">Other:" in other_html, other_html)
+        hostile_html = ui.render_stacked_bar_chart(
+            times4, [{"id": "x", "name": "<script>x</script>", "queries": [5, 0, 0, 0]}])
+        check("a hostile reason name is escaped in both the segment tooltip and the legend",
+              "<script>x</script>" not in hostile_html
+              and "&lt;script&gt;x&lt;/script&gt;" in hostile_html, hostile_html)
+
         multi_html = ui.render_multiseries_chart(
             ["2026-12-16", "2026-12-17", "2026-12-18"],
             [{"label": "<script>x</script>", "color_var": "--series-1", "values": [1, 2, 3]},
@@ -2533,21 +2571,28 @@ def check_security(ui, tmp):
               "<path d=" in ui.render_multiseries_chart(["2026-12-18"],
                   [{"label": "a", "color_var": "--series-1", "values": [0]}]))
 
-        print(NL + "[the NextDNS subtab's own pie + bar charts, read from that day's raw_json]")
+        print(NL + "[the NextDNS subtab's own pie + stacked-bar charts, read from that day's "
+              "raw_json]")
         sr.record_report(
             "nextdns", "2026-12-18", "ok", "2026-12-18T06:45:00+00:00",
             summary_text="Total queries: 100", ai_analysis="Low risk.",
             raw_json=json.dumps({
                 "reasons": [{"id": "blocklist:x", "name": "Ads & Trackers", "queries": 80},
                             {"id": "security:malware", "name": "Malware", "queries": 5}],
-                "blocked_series": [{"time": "2026-12-18T01:00:00Z", "blocked": 3},
-                                    {"time": "2026-12-18T02:00:00Z", "blocked": 7}],
+                "reasons_series": {
+                    "times": ["2026-12-18T01:00:00Z", "2026-12-18T02:00:00Z"],
+                    "reasons": [
+                        {"id": "blocklist:x", "name": "Ads & Trackers", "queries": [2, 5]},
+                        {"id": "security:malware", "name": "Malware", "queries": [1, 2]},
+                    ],
+                },
             }))
         nextdns_html = ui.render_security_report("nextdns", "2026-12-18", "2026-12-18")
         check("the NextDNS subtab includes a block-reasons pie chart",
               "Block reasons" in nextdns_html and "data-wedge" in nextdns_html, nextdns_html)
-        check("the NextDNS subtab includes a when-blocks-occurred bar chart",
-              "When blocks occurred" in nextdns_html and "data-bar" in nextdns_html, nextdns_html)
+        check("the NextDNS subtab includes a when-blocks-occurred stacked bar, one segment per "
+              "reason", "When blocks occurred" in nextdns_html and "data-bar" in nextdns_html
+              and "Malware" in nextdns_html, nextdns_html)
 
         sr.record_report("nextdns", "2026-12-16", "ok", "2026-12-16T06:45:00+00:00",
                           summary_text="no data captured", raw_json="")
@@ -2567,7 +2612,6 @@ def check_security(ui, tmp):
             raw_json=json.dumps({
                 "reasons": [{"id": "blocklist:x", "name": "Ads & Trackers", "queries": 80},
                             {"id": "security:malware", "name": "Malware", "queries": 5}],
-                "blocked_series": [{"time": "2026-12-18T01:00:00Z", "blocked": 3}],
                 "domains_by_reason": [
                     {"id": "high-risk-tlds", "name": "High-Risk TLDs", "queries": 27,
                      "domains": [{"domain": "tweetfeed.live", "queries": 24},
