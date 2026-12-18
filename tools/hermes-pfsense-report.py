@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 1.7.0
+#
+# 1.7.0 (2026-12-18) -- every real run now also records itself (status ok/error, the
+# deterministic summary, the AI brief, and the raw JSON block) into
+# hermes_security_reports_common's shared history store, read by the new Security tab in
+# hermes-fleetops-ui.py. A failed send still records the report as "ok" (the content was
+# generated successfully; delivery is a separate concern) with a note appended instead of
+# withholding the run from history. --dry-run still records nothing, same as it already leaves
+# the per-run state file untouched.
 #
 # 1.6.0 (2026-12-07) -- ROUTER_URL was a bare constant (always 127.0.0.1:8080), the one
 # non-overridable hardcode found in a HermesAgentV6 Wave 4 survey of every router-calling tool in
@@ -110,6 +118,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hermes_pfsense_common import HOST, VAULT_SCRIPT, get_api_key, make_context, api_get  # noqa: E402
 from hermes_botnet_intel import lookup_many, cache_age_hours  # noqa: E402
+import hermes_security_reports_common as security_reports  # noqa: E402
 
 STATE_FILE = Path.home() / ".hermes" / "state" / "pfsense-report-state.json"
 ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080/v1/chat/completions")
@@ -560,6 +569,11 @@ def main():
     api_key = get_api_key()
     if not api_key:
         print("ERROR: could not fetch 'api_key' from vault item 'Hermes pfSense'", file=sys.stderr)
+        if not args.dry_run:
+            security_reports.record_report(
+                source="pfsense", report_date=run_started.strftime("%Y-%m-%d"), status="error",
+                generated_at=run_started.isoformat(),
+                summary_text="Could not fetch pfSense API credentials from Vaultwarden.")
         sys.exit(1)
 
     ctx = make_context()
@@ -567,6 +581,11 @@ def main():
         raw_lines = fetch_raw_logs(api_key, ctx)
     except Exception as e:
         print(f"ERROR: could not fetch firewall log: {e}", file=sys.stderr)
+        if not args.dry_run:
+            security_reports.record_report(
+                source="pfsense", report_date=run_started.strftime("%Y-%m-%d"), status="error",
+                generated_at=run_started.isoformat(),
+                summary_text=f"Could not fetch the pfSense firewall log: {e}")
         sys.exit(1)
     hostnames = fetch_hostnames(api_key, ctx)
 
@@ -604,9 +623,7 @@ def main():
 
     full_report = f"{summary_text}\n\n{botnet_text}\n\n--- AI Security Analysis ---\n{analysis}"
 
-    print()
-    print(JSON_START)
-    print(json.dumps({
+    json_payload = {
         "since": since.isoformat(),
         "wan_in_blocked_total": sum(a["wan_in_blocked"].values()),
         "wan_in_passed_total": len(a["wan_in_passed"]),
@@ -614,7 +631,11 @@ def main():
         "scan_candidates": list(a["scan_candidates"].keys()),
         "fanout_candidates": {ip: hostnames.get(ip) for ip in a["fanout_candidates"]},
         "botnet_matches": botnet_matches,
-    }))
+    }
+
+    print()
+    print(JSON_START)
+    print(json.dumps(json_payload))
     print(JSON_END)
 
     if args.dry_run:
@@ -624,6 +645,18 @@ def main():
     subject = f"[pfSense] Daily digest — {run_started.strftime('%Y-%m-%d')}"
     sent = send_email(subject, full_report)
     print(f"\nEmail {'sent' if sent else 'FAILED to send'} to {EMAIL_TO}")
+
+    # Recorded for the fleetops-ui Security tab regardless of email delivery -- the report
+    # itself was successfully generated either way; a failed send is noted in the text instead
+    # of withholding the whole run from the history store.
+    note = ("" if sent else
+            "NOTE: email delivery failed this run -- the content below is accurate, it just "
+            "never reached the inbox.\n\n")
+    security_reports.record_report(
+        source="pfsense", report_date=run_started.strftime("%Y-%m-%d"), status="ok",
+        generated_at=run_started.isoformat(),
+        summary_text=note + summary_text + "\n\n" + botnet_text,
+        ai_analysis=analysis, raw_json=json.dumps(json_payload))
 
     # Only advance the state marker on a fully successful run, matching
     # hermes-canary-report.py's reasoning — a failed run should be retried

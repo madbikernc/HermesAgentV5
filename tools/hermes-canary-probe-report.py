@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.1.1
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-18) -- every run (quiet, error, or a full investigation) now records itself
+# into hermes_security_reports_common's shared history store, read by the new Security tab in
+# hermes-fleetops-ui.py -- same pattern hermes-pfsense-report.py's own 1.7.0 adds. There is no
+# --dry-run flag on this script, so every real invocation records.
 #
 # 1.1.1 (2026-08-30) — HermesAgentV5 consolidation: REPO_DIR default repointed from
 # HermesAgentV4 to HermesAgentV5 as part of consolidating the fleet's tools/skills/infra
@@ -42,7 +47,7 @@ import os
 import smtplib
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
@@ -52,6 +57,7 @@ REPO_DIR = os.environ.get("HERMES_REPO_DIR", str(Path.home() / "HermesAgentV5"))
 VAULT_SCRIPT = f"{REPO_DIR}/tools/vault-get-secret.sh"
 sys.path.insert(0, str(SCRIPT_DIR))
 from hermes_canary_common import get_known_infra_ips  # noqa: E402
+import hermes_security_reports_common as security_reports  # noqa: E402
 
 FROM_ADDR = "mercury@canislupisnc.net"
 SMTP_HOST = "mail.hover.com"
@@ -179,13 +185,20 @@ def main() -> None:
     args = parser.parse_args()
 
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    run_started = datetime.now(timezone.utc)
+    report_date = run_started.strftime("%Y-%m-%d")
     print(f"[hermes-canary-probe-report] {now}")
 
     print("[1/3] Running canary-report...")
     canary_output, by_src = run_canary_report()
+    is_error = canary_output.startswith("[hermes-canary-report error]")
 
     if not by_src:
         print("[hermes-canary-probe-report] No events — exiting silently.")
+        security_reports.record_report(
+            source="canary", report_date=report_date,
+            status="error" if is_error else "quiet",
+            generated_at=run_started.isoformat(), summary_text=canary_output)
         return
 
     infra_ips = get_known_infra_ips()
@@ -194,6 +207,11 @@ def main() -> None:
 
     if not actionable:
         print("[hermes-canary-probe-report] All source IPs belong to Spark/HomeD13 — exiting silently.")
+        security_reports.record_report(
+            source="canary", report_date=report_date, status="quiet",
+            generated_at=run_started.isoformat(),
+            summary_text=canary_output + "\n\n(All source IP(s) this period belong to Spark/"
+                         "HomeD13 -- this fleet's own traffic, not investigated further.)")
         return
 
     print(f"[2/3] Investigating {len(actionable)} source IP(s) (node-probe + security-scan, "
@@ -237,6 +255,10 @@ def main() -> None:
 
     send_email(args.to, subject, body)
     print(f"[+] Report sent to {args.to}")
+
+    security_reports.record_report(
+        source="canary", report_date=report_date, status="ok",
+        generated_at=run_started.isoformat(), summary_text=body)
 
 
 if __name__ == "__main__":

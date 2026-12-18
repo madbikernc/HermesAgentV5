@@ -1,6 +1,6 @@
 # hermes-fleetops-ui — recreate checklist
 
-**Version:** 3.6.0
+**Version:** 3.7.0
 
 S21. One browser page for the human-facing surfaces this fleet already has: what each role name
 resolves to under V6 (plus usage volume), benchmark results, the news digest's stored highlights,
@@ -181,6 +181,7 @@ missing-table crash on first run — is the concrete precedent.
 | `/budget` | `transactions`/`budget_classifications` in `finance.db` | live Plaid + Privacy.com sync for four institutions, plus CSV-only import; see the sync-status note on the page itself |
 | `/budget` (AI Review mode) | `category_proposals`/`category_corrections` in `finance.db` | S47d's LLM categorization queue, plus the correction cache approving a row writes to — see below |
 | `/budget` (both modes, labels column) | `transaction_labels`/`label_corrections` in `finance.db` | freeform metadata tags (e.g. "Dad Expenses"), independent of category/bucket/field — see below |
+| `/security` | `reports` in `security-reports.db` (`HERMES_SECURITY_REPORTS_DB`, default `~/.hermes/state/security-reports.db`) | one row per (source, calendar date); 30 days kept — see below |
 
 **`/models` reads live from the V6 dispatcher, named `ROUTER_URL` for a convention it has
 outgrown.** `read_router_models()` was built against V5's `hermes-router.py`, which answered one
@@ -330,6 +331,23 @@ it; 1.7.0 also persists the same JSON to `FLEET_HEALTH_PATH`, a subpath of the `
 grant this unit already has for `usage.db`'s `-shm` sidecar (§1), so no sandbox change was needed.
 The page states its own snapshot's age and flags it past ~36h since the last run.
 
+**`/security` (new, direct operator request): a read-only history viewer over the fleet's three
+daily security report scripts.** `hermes-pfsense-report.py`, `hermes-canary-probe-report.py`, and
+`hermes-nextdns-report.py` already emailed their own output; each now also records itself into
+`tools/hermes_security_reports_common.py`'s shared sqlite store (one row per source/calendar-date,
+upserted so a manual re-run overwrites rather than duplicates, pruned to 30 days on every write).
+Writers call it defensively — a storage failure there is logged and swallowed, never raised, so
+this optional history write can never take down the real job (the email). This page adds a subtab
+per source and a real HTML5 `<input type="date">` picker, deliberately not a dropdown limited to
+dates that happen to have data: picking an empty day is the point the "intelligent missing-data
+message" requirement was built around, not an edge case to design past. `render_security_report()`
+tells apart a future date, a date older than this feature's own 2026-12-18 launch
+(`FIRST_TRACKED_DATE`), a database that doesn't exist yet at all, and a genuinely-missing/failed
+run (names the real systemd unit to check, e.g. `hermes-pfsense-report.service`) — each gets its
+own plain-language message, never a raw SQL error or a stack trace. Stays strictly read-only: no
+new route joins the write whitelist in §1/§4 above, and `check_write_surface()`'s own route count
+(still fourteen) is the proof, not an assertion added just for this feature.
+
 **Everything rendered is escaped.** Not decoration: these pages show Hugging Face repo ids and
 advisory text derived from model cards — anyone can publish a repo saying anything — plus
 LLM-written digest highlight lines. Responses also carry
@@ -354,10 +372,10 @@ route, since even with a stolen CSRF token a form on someone else's page cannot 
 
 ## 6. Tests
 
-`tests/test_fleetops_ui.py` — 304 offline checks (grown well past the original 231 as the Budget
+`tests/test_fleetops_ui.py` — 385 offline checks (grown well past the original 231 as the Budget
 tab, its AI Review mode, freeform labels + the whole-database re-scan, the account
-filter/full-column sort, the re-scan proposal-resolution fix, and the auto-applied correction
-feature were built), no network, no live store, no socket bound. The
+filter/full-column sort, the auto-applied correction feature, Restaurants, Fitness, and the new
+`/security` tab were built), no network, no live store, no socket bound. The
 fixtures are the real schemas read off the live stores on 2026-10-09, because the first draft got
 two of them wrong from the plan's own prose. Also asserts the things that are easy to break
 silently: that the NAS and local history paths still equal `hermes_benchmark_common`'s own
@@ -406,6 +424,7 @@ this file.
 
 | Version | Date | Change |
 |---|---|---|
+| 3.7.0 | 2026-12-18 | **New major tab, `/security`, direct operator request** (`hermes-fleetops-ui.py` 4.12.0). Surfaces the fleet's three daily security report scripts (`hermes-pfsense-report.py`, `hermes-canary-probe-report.py`, `hermes-nextdns-report.py`) as subtabs, read-only, backed by a new shared store (`tools/hermes_security_reports_common.py` 1.0.0) each of those three scripts now writes into alongside their existing email (1.7.0/1.2.0/1.1.0 respectively). 30 days of history, a real date picker rather than a dates-with-data-only dropdown, and `render_security_report()` distinguishing a future date, a pre-launch date, a missing database, and a genuinely-missing/failed run — each with its own plain-language message instead of a raw error. Full account in §4's new `/security` paragraph. `test_fleetops_ui.py` bumped to 3.12.0 (385/385, up from 364/364). Minor bump — new capability, nothing in this README's own scope reversed. |
 | 3.6.0 | 2026-12-12 | **AI Review's "Recently auto-applied" feed can now correct a category, not just show it, direct operator request** (`hermes-fleetops-ui.py` 4.7.0). Its rows now render inside the same `<form>`/row-index space as the pending-proposals table above it, each with an editable category input and a checkbox, plus a new "Apply correction to selected" bar reusing the existing `approve_selected` action — zero route-code changes, since that action's `category_proposals` UPDATE has no `WHERE` on the row's starting state, so `'auto_applied' -> 'approved'` runs the identical path `'proposed' -> 'approved'` already did. A corrected row drops off the feed afterward (no longer matches its own `state = 'auto_applied'` filter). Deliberately no reject control and no label editing on these rows — out of scope for what was asked. Full account in §4's new "AI Review's 'Recently auto-applied' feed is no longer read-only" paragraph. `test_fleetops_ui.py` bumped to 3.7.0 (304/304, up from 301/301). Minor bump — new capability on an already-built feed, nothing in this README's own scope reversed. |
 | 3.5.0 | 2026-12-12 | **`/budget/rescan` now also resolves a stuck pending AI Review proposal, fixing a real bug found live** (`hermes_finance_common.py` 1.8.0, `hermes-fleetops-ui.py` 4.6.0). Direct operator report: approving one transaction's category and re-scanning left a sibling from the same payee "not re-categorized, and remain un-reviewed." Root cause, found against the real `dgx-spark` `finance.db`: `rescan_corrections()` only ever compared the correction against `transactions.category`; when that already matched, nothing happened, even though the sibling's own `category_proposals` row was still `'proposed'` in the queue — nothing before this ever reconciled that table against the correction cache. `rescan_corrections()` now also promotes a matching payee's pending proposal to `'approved'`, returned as a new third value, `proposals_resolved`, which also counts as "touched" for the bucket/field/reviewed pass. Full account in §4's new "`/budget/rescan` now also resolves a stuck pending AI Review proposal" paragraph. §6's test count corrected to 301 (was stuck at 299). `test_hermes_finance_common.py` bumped to 1.8.0, `test_fleetops_ui.py` to 3.6.0. Minor bump — a bug fix, nothing in this README's own scope reversed. |
 | 3.4.0 | 2026-12-12 | **Account filter and a full-column sort across all three `/budget` screens, direct operator request** (`hermes-fleetops-ui.py` 4.5.0). AI Review gains an account filter (narrowing its read-only `auto_applied` audit feed alongside the actionable queue) and its first sort of any kind; Planning's sort grows from 3 columns to 8; Report's account filter scopes its own worksheet sums rather than hiding rows. New shared `account_options_html()`/`account_label()` helpers replace Planning's own inline account-dropdown query. Full account in §4's new "Account filter and a full-column sort" paragraph. Also fixed, found stale while in this exact area: §1's opening paragraph never mentioned AI Review mode at all (added at 3.2.0, never backfilled here), and §6's test count was stuck at 280 since 3.3.0 despite growing to 299. `test_fleetops_ui.py` bumped to 3.5.0 (new `check_budget_report()`; `check_budget_bulk()`/`check_ai_review()` extended with a second seeded account each). Minor bump — new capability plus stale-doc fixes, nothing in this README's own scope reversed. |

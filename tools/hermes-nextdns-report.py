@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-18) -- every real run now also records itself (status ok/error, the
+# deterministic summary, the AI brief, and the raw JSON block) into
+# hermes_security_reports_common's shared history store, read by the new Security tab in
+# hermes-fleetops-ui.py. Same pattern hermes-pfsense-report.py's own 1.7.0 adds.
 """
 hermes-nextdns-report.py — Periodic NextDNS activity digest, emailed to
 The Boss. Same vein as hermes-pfsense-report.py and hermes-canary-report.py:
@@ -49,6 +54,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hermes_nextdns_common import VAULT_SCRIPT, get_api_key, get_profile_id, api_get  # noqa: E402
+import hermes_security_reports_common as security_reports  # noqa: E402
 
 STATE_FILE = Path.home() / ".hermes" / "state" / "nextdns-report-state.json"
 ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080/v1/chat/completions")
@@ -306,12 +312,22 @@ def main():
     if not api_key or not profile_id:
         print("ERROR: could not fetch 'api_key'/'profile_id' from vault item 'Hermes NextDNS'",
               file=sys.stderr)
+        if not args.dry_run:
+            security_reports.record_report(
+                source="nextdns", report_date=run_started.strftime("%Y-%m-%d"), status="error",
+                generated_at=run_started.isoformat(),
+                summary_text="Could not fetch NextDNS credentials from Vaultwarden.")
         sys.exit(1)
 
     try:
         raw = fetch_analytics(api_key, profile_id, since)
     except Exception as e:
         print(f"ERROR: could not fetch NextDNS analytics: {e}", file=sys.stderr)
+        if not args.dry_run:
+            security_reports.record_report(
+                source="nextdns", report_date=run_started.strftime("%Y-%m-%d"), status="error",
+                generated_at=run_started.isoformat(),
+                summary_text=f"Could not fetch NextDNS analytics: {e}")
         sys.exit(1)
 
     a = analyze(raw)
@@ -331,14 +347,16 @@ def main():
 
     full_report = f"{summary_text}\n\n--- AI Security Analysis ---\n{analysis}"
 
-    print()
-    print(JSON_START)
-    print(json.dumps({
+    json_payload = {
         "since": since.isoformat(),
         "total": a["total"],
         "blocked": a["blocked"],
         "security_reasons": a["security_reasons"],
-    }))
+    }
+
+    print()
+    print(JSON_START)
+    print(json.dumps(json_payload))
     print(JSON_END)
 
     if args.dry_run:
@@ -348,6 +366,16 @@ def main():
     subject = f"[NextDNS] Activity digest — {run_started.strftime('%Y-%m-%d')}"
     sent = send_email(subject, full_report)
     print(f"\nEmail {'sent' if sent else 'FAILED to send'} to {EMAIL_TO}")
+
+    # Recorded for the fleetops-ui Security tab regardless of email delivery -- same reasoning
+    # hermes-pfsense-report.py's own 1.7.0 record_report() call documents.
+    note = ("" if sent else
+            "NOTE: email delivery failed this run -- the content below is accurate, it just "
+            "never reached the inbox.\n\n")
+    security_reports.record_report(
+        source="nextdns", report_date=run_started.strftime("%Y-%m-%d"), status="ok",
+        generated_at=run_started.isoformat(),
+        summary_text=note + summary_text, ai_analysis=analysis, raw_json=json.dumps(json_payload))
 
     # Only advance the state marker on a fully successful run, matching
     # hermes-pfsense-report.py's/hermes-canary-report.py's own reasoning --

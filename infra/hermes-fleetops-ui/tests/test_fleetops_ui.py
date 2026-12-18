@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-# Version: 3.11.0
+# Version: 3.12.0
+#
+# 3.12.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.12.0's new /security tab:
+# check_security() monkeypatches hermes_security_reports_common.DB_PATH onto a temp file (same
+# "orig = ui.X; ui.X = tmp path; try/finally restore" shape check_system_status() already
+# established for FLEET_HEALTH_PATH), then covers a completely-missing database, a real ok/
+# quiet/error row each (including that hostile content in both the AI brief and the summary
+# text is escaped, not rendered as markup), a within-window date with no row at all (the
+# "intelligent missing-data message" the feature exists for -- names the likely cause and the
+# real systemd unit, never a raw SQL/stack-trace error), a pre-launch date (distinguished from a
+# failed run), a future date, and the assembled page's nav/route/subtabs/date-picker wiring plus
+# that this tab added no write route at all.
 #
 # 3.11.0 (2026-12-13) — coverage for hermes-fleetops-ui.py 4.11.0 (S50 Build order Phase 3's UI
 # wiring): a second fitness research request, pre-researched via mark_research_result() before
@@ -2327,6 +2338,96 @@ def check_fitness(ui, tmp):
                   src.index("def _redirect")].count("finally:") == 6)
 
 
+def check_security(ui, tmp):
+    print(NL + "[Security: the new /security tab over hermes_security_reports_common's history store]")
+    sr = ui.security_reports
+    orig_db_path = sr.DB_PATH
+    sr.DB_PATH = str(tmp / "security-reports.db")
+    try:
+        print(NL + "[no database on disk at all yet]")
+        html = ui.render_security_report("pfsense", "2026-12-18", "2026-12-18")
+        check("a completely missing database gets its own plain message, not a stack trace",
+              "No security reports have been recorded yet" in html, html)
+
+        print(NL + "[a real ok row, a quiet row, and an error row]")
+        sr.record_report("pfsense", "2026-12-18", "ok", "2026-12-18T06:15:00+00:00",
+                          summary_text="Total blocked: 3. <script>steal()</script>",
+                          ai_analysis="Nothing concerning. <script>steal()</script>",
+                          raw_json='{"total": 3}')
+        sr.record_report("canary", "2026-12-18", "quiet", "2026-12-18T08:00:00+00:00",
+                          summary_text="No honeypot connections detected.")
+        sr.record_report("nextdns", "2026-12-17", "error", "2026-12-17T06:45:00+00:00",
+                          summary_text="Could not fetch NextDNS analytics: timed out")
+
+        ok_html = ui.render_security_report("pfsense", "2026-12-18", "2026-12-18")
+        check("the ok row's status pill renders", 'class="pill r-ok"' in ok_html, ok_html)
+        check("the ok row's AI brief renders", "Nothing concerning" in ok_html, ok_html)
+        check("the ok row's summary text renders in the report-text block",
+              "Total blocked: 3" in ok_html and 'class="report-text"' in ok_html, ok_html)
+        check("hostile content in both the AI brief and the summary is escaped, not rendered "
+              "as markup",
+              "<script>steal()</script>" not in ok_html
+              and ok_html.count("&lt;script&gt;steal()&lt;/script&gt;") == 2, ok_html)
+
+        quiet_html = ui.render_security_report("canary", "2026-12-18", "2026-12-18")
+        check("the quiet row's status pill renders", 'class="pill r-warn"' in quiet_html, quiet_html)
+        check("the quiet row's text renders", "No honeypot connections detected" in quiet_html,
+              quiet_html)
+
+        error_html = ui.render_security_report("nextdns", "2026-12-17", "2026-12-18")
+        check("the error row's status pill renders", 'class="pill r-bad"' in error_html, error_html)
+        check("the error row's recorded failure text renders, not a generic missing-data message",
+              "Could not fetch NextDNS analytics" in error_html, error_html)
+
+        print(NL + "[a date with no row at all gets an intelligent message, not a raw DB error]")
+        # today_iso is simulated as 2026-12-20 (two days past FIRST_TRACKED_DATE) specifically so
+        # 2026-12-19 falls strictly between "feature launched" and "today" with no row of its own
+        # -- the one genuinely-missing-run case, distinct from both the pre-launch and future-date
+        # branches below.
+        missing_html = ui.render_security_report("pfsense", "2026-12-19", "2026-12-20")
+        check("a date within the tracked window but with no row names the likely cause and the "
+              "real unit to check, not an obscure error",
+              "No pfSense report was recorded for 2026-12-19" in missing_html
+              and "hermes-pfsense-report.service" in missing_html
+              and "journalctl" in missing_html, missing_html)
+        check("that message never leaks a SQL/stack-trace style error",
+              "Traceback" not in missing_html and "OperationalError" not in missing_html
+              and "sqlite3" not in missing_html, missing_html)
+
+        print(NL + "[a date before this feature's own launch is distinguished from a failed run]")
+        old_html = ui.render_security_report("pfsense", "2026-11-01", "2026-12-18")
+        check("a pre-launch date says history starts at FIRST_TRACKED_DATE, not that the job failed",
+              sr.FIRST_TRACKED_DATE in old_html and "failed" not in old_html, old_html)
+
+        print(NL + "[a future date is called out as such]")
+        future_html = ui.render_security_report("pfsense", "2026-12-25", "2026-12-18")
+        check("a future date says so plainly", "future" in future_html, future_html)
+
+        print(NL + "[the assembled page: nav, route, subtabs, date picker]")
+        page = ui.page_security({}).decode()
+        check("the page renders under its own heading", "Security" in page)
+        check("the route is wired up", ui.ROUTES.get("/security") is ui.page_security)
+        check("the nav links to it", 'href="/security"' in ui.shell("x", "").decode())
+        check("all three subtabs are named", all(
+            label in page for label in ("pfSense", "OpenCanary", "NextDNS")), page[:2000])
+        check("a date input exists for picking history", '<input type="date"' in page, page)
+
+        canary_page = ui.page_security({"report": ["canary"], "date": ["2026-12-18"]}).decode()
+        check("switching subtabs via the query string renders that source's own data",
+              "No honeypot connections detected" in canary_page, canary_page)
+        check("the active subtab is marked, not rendered as a link to itself",
+              '<span class="active">OpenCanary</span>' in canary_page, canary_page)
+
+        print(NL + "[this tab adds no write route at all]")
+        src = (TOOLS / "hermes-fleetops-ui.py").read_text(encoding="utf-8")
+        write_start = src.index("path not in (") + len("path not in (")
+        write_end = src.index("):", write_start)
+        check("/security is not among the (still fourteen) write routes -- this tab is read-only",
+              '"/security"' not in src[write_start:write_end])
+    finally:
+        sr.DB_PATH = orig_db_path
+
+
 def main():
     import tempfile
     ui = load("fleetopsui", "hermes-fleetops-ui.py")
@@ -2354,6 +2455,7 @@ def main():
         check_rescan(ui, tmp)
         check_restaurants(ui, tmp)
         check_fitness(ui, tmp)
+        check_security(ui, tmp)
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")
     if FAILURES:

@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 4.11.0
+# Version: 4.12.0
+#
+# 4.12.0 (2026-12-18) — direct operator request: a new major "Security" tab (/security),
+# surfacing the fleet's daily security report scripts (hermes-pfsense-report.py,
+# hermes-canary-probe-report.py, hermes-nextdns-report.py) as subtabs, read-only, via the new
+# hermes_security_reports_common shared history store. A real HTML5 date picker (min/max bound
+# to that store's own RETENTION_DAYS) lets the operator pick any day in the last 30, not just
+# ones that happen to have data -- picking an empty one is deliberate, not an edge case, so
+# render_security_report() distinguishes a future date, a date older than this feature's own
+# 2026-12-18 launch, a missing database entirely, and a genuinely-missing/failed run, each with
+# its own plain-language message instead of a raw "no rows" or a stack trace.
 #
 # 4.11.0 (2026-12-13) — S50 Build order Phase 3: wires up hermes-fitness-research.py's own
 # proposed_met_value/proposed_source_citation onto the research-request table this file already
@@ -851,6 +861,7 @@ import hermes_benchmark_common as bc  # noqa: E402
 import hermes_finance_common as finance_common  # noqa: E402
 import hermes_restaurants_common as restaurants_common  # noqa: E402
 import hermes_fitness_common as fitness_common  # noqa: E402
+import hermes_security_reports_common as security_reports  # noqa: E402
 
 NAS_HISTORY = Path("/mnt/nas2-hermes-backup/Private/Hermes/Benchmarks/history.jsonl")
 LOCAL_HISTORY = Path.home() / ".hermes" / "state" / "benchmark-history.jsonl"
@@ -964,6 +975,9 @@ code,.mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; f
 .mode-tabs a { color:var(--dim); text-decoration:none; margin-right:16px; }
 .mode-tabs a:hover { text-decoration:underline; }
 .mode-tabs span.active { color:var(--accent); font-weight:600; margin-right:16px; }
+.report-text { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px;
+                white-space:pre-wrap; background:#1b1f27; border:1px solid var(--line);
+                border-radius:4px; padding:12px 14px; max-width:110ch; overflow-x:auto; }
 table.worksheet-bucket { margin-bottom:6px; }
 table.worksheet-bucket th { font-size:13px; }
 td.indent { padding-left:26px; color:var(--dim); }
@@ -1019,6 +1033,7 @@ NAV = [("/", "Home"), ("/models", "Models &amp; usage"),
        ("/benchmarks", "Benchmark results"), ("/highlights", "Topic highlights"),
        ("/recommendations", "Recommendations"),
        ("/market", "Market Watch"), ("/status", "System status and health"),
+       ("/security", "Security"),
        ("/budget", "Budget"), ("/restaurants", "Restaurants"), ("/fitness", "Fitness")]
 
 
@@ -3907,6 +3922,94 @@ def page_fitness(query=None):
     return shell("Fitness", body)
 
 
+# ── Security (2026-12-18, direct operator request): a read-only history viewer over the daily
+# security report scripts' own output -- hermes-pfsense-report.py, hermes-canary-probe-report.py,
+# hermes-nextdns-report.py -- each of which now writes its own run into
+# hermes_security_reports_common's shared sqlite store instead of (or alongside) only emailing
+# it. 30 days of history, matching that store's own RETENTION_DAYS, with a real HTML5 date
+# picker rather than a dropdown limited to dates that happen to have data -- picking an empty day
+# is the whole point of the "intelligent missing-data message" requirement this was built to.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+
+SECURITY_UNIT_NAMES = {
+    "pfsense": "hermes-pfsense-report", "canary": "hermes-canary-probe-report",
+    "nextdns": "hermes-nextdns-report",
+}
+SECURITY_STATUS_PILL = {"ok": "r-ok", "quiet": "r-warn", "error": "r-bad"}
+
+
+def render_security_report(source, report_date, today_iso):
+    row = security_reports.get_report(source, report_date)
+    if row is None:
+        label = security_reports.SOURCE_LABELS[source]
+        unit = SECURITY_UNIT_NAMES[source]
+        if report_date > today_iso:
+            return '<p class="empty">That date is in the future -- nothing to show yet.</p>'
+        if not security_reports.db_exists():
+            return (f'<p class="empty">No security reports have been recorded yet -- this '
+                     f'history view started on {esc(security_reports.FIRST_TRACKED_DATE)}; '
+                     f'check back after the next scheduled run.</p>')
+        if report_date < security_reports.FIRST_TRACKED_DATE:
+            return (f'<p class="empty">No {esc(label)} report is on file for '
+                     f'{esc(report_date)} -- this history view only started recording on '
+                     f'{esc(security_reports.FIRST_TRACKED_DATE)}, so nothing from before that '
+                     f'date was ever captured.</p>')
+        return (f'<p class="empty">No {esc(label)} report was recorded for {esc(report_date)}. '
+                f'If that date is today or very recent, the scheduled job may not have run yet. '
+                f'Otherwise it most likely failed before it could log a result -- check '
+                f'<span class="mono">journalctl -u {esc(unit)}.service</span> for that date to '
+                f'see what happened.</p>')
+
+    pill_class = SECURITY_STATUS_PILL.get(row["status"], "")
+    out = [f'<p><span class="pill {pill_class}">{esc(row["status"])}</span> '
+           f'<span class="note">generated {esc(when(row["generated_at"]))}</span></p>']
+    if row["ai_analysis"]:
+        out.append(f'<div class="note"><b>AI brief:</b> {esc(row["ai_analysis"])}</div>')
+    if row["summary_text"]:
+        out.append(f'<div class="report-text">{esc(row["summary_text"])}</div>')
+    else:
+        out.append('<p class="empty">Nothing else was recorded for this run.</p>')
+    return "".join(out)
+
+
+def page_security(query=None):
+    query = query or {}
+    source = (query.get("report") or [""])[0]
+    if source not in security_reports.SOURCES:
+        source = security_reports.SOURCES[0]
+
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    min_date = today - datetime.timedelta(days=security_reports.RETENTION_DAYS - 1)
+    raw_date = (query.get("date") or [""])[0]
+    try:
+        report_date = datetime.date.fromisoformat(raw_date).isoformat() if raw_date else today.isoformat()
+    except ValueError:
+        report_date = today.isoformat()
+
+    tabs = ['<p class="mode-tabs">']
+    for s in security_reports.SOURCES:
+        label = esc(security_reports.SOURCE_LABELS[s])
+        if s == source:
+            tabs.append(f'<span class="active">{label}</span>')
+        else:
+            tabs.append(f'<a href="/security?report={s}&date={esc(report_date)}">{label}</a>')
+    tabs.append('</p>')
+
+    picker = (
+        '<form method="get" style="display:inline">'
+        f'<input type="hidden" name="report" value="{esc(source)}">'
+        f'<input type="date" name="date" value="{esc(report_date)}" '
+        f'min="{esc(min_date.isoformat())}" max="{esc(today.isoformat())}"> '
+        '<button type="submit">Show</button></form>'
+        f' <a href="/security?report={esc(source)}&date={esc(today.isoformat())}">Today</a>'
+    )
+
+    body = ("".join(tabs) + f'<p class="note">{picker}</p>'
+            + section(f"{security_reports.SOURCE_LABELS[source]} — {esc(report_date)}", "",
+                      lambda: render_security_report(source, report_date, today.isoformat())))
+    return shell("Security", body)
+
+
 # ── server ────────────────────────────────────────────────────────────────────────────────────
 
 ROUTES = {
@@ -3919,6 +4022,7 @@ ROUTES = {
     "/market/history": page_market_history,
     "/market/company": page_market_company,
     "/status": page_system_status,
+    "/security": page_security,
     "/budget": page_budget,
     "/restaurants": page_restaurants,
     "/fitness": page_fitness,
