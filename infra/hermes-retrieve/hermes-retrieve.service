@@ -6,6 +6,8 @@ Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
+Environment="HERMES_RAG_EMBED_URL=http://10.129.1.17:8111/v1/embeddings"
+Environment="HERMES_RAG_RERANK_URL=http://10.129.1.16:8093/rerank"
 Type=simple
 User=pmoney
 Group=pmoney

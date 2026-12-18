@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.13.0
+# Version: 1.13.1
+#
+# 1.13.1 (2026-12-17) — direct operator request: the 0.6B RAG embedder described in 1.13.0 below
+# relocated from HomeD13 (10.129.1.16:8094) to dgx-spark2 (10.129.1.17:8111) — HomeD13's 3060 was
+# saturated by dispatch's vLLM, dgx-spark2 had real measured headroom where dgx-spark did not. No
+# logic in this file changes (every caller sets HERMES_RAG_EMBED_URL itself; this file's own
+# fallback default was already noted below as "never correct post-move anyway") — comment-only,
+# to stop this header naming a now-stopped address. Full account: infra/hermes-rag/README.md §3c.
 #
 # 1.13.0 (2026-12-16) — EMBED_DIMS 4096 -> 1024 and the embed endpoint story restructured,
 # Task 3 of the MCP-evaluation follow-ups (direct operator instruction: "go, do it all", on the
@@ -190,10 +197,10 @@ from pathlib import Path
 
 DB_PATH = Path(os.environ.get("HERMES_RAG_DB", "/mnt/hermes-data/rag/vectors.db"))
 EMBED_URL = os.environ.get("HERMES_RAG_EMBED_URL", "http://127.0.0.1:8092/v1/embeddings")
-# 1024 as of 2026-12-16 (0.6B-on-GPU RAG endpoint at 10.129.1.16:8094; was 1024 until the
-# 2026-09-04 8B swap made it 4096, now back -- see this file's 1.13.0 entry for the full
-# two-endpoint story). _migrate_vec_chunks_dims() below handles the live-table consequence
-# of this changing.
+# 1024 as of 2026-12-16 (0.6B-on-GPU RAG endpoint, relocated 2026-12-17 to
+# dgx-spark2:8111 -- see this file's 1.13.1 entry; was 1024 until the 2026-09-04 8B swap
+# made it 4096, now back -- see this file's 1.13.0 entry for the full two-endpoint story).
+# _migrate_vec_chunks_dims() below handles the live-table consequence of this changing.
 EMBED_DIMS = 1024
 EMBED_TIMEOUT = 30
 RERANK_URL = os.environ.get("HERMES_RAG_RERANK_URL", "http://127.0.0.1:8093/rerank")
