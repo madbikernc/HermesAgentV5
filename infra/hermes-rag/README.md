@@ -1,6 +1,6 @@
 # hermes-rag — recreate checklist
 
-**Version:** 1.8.0
+**Version:** 1.9.0
 
 Ordered steps to stand up Phase 30's RAG infrastructure (`IMPLEMENTATION_PLAN.md` §7) from scratch: the
 shared vector store, both embedding backends, all four corpus ingesters, the query tool, hourly source
@@ -24,9 +24,10 @@ LUKS container.
 | `hermes-rerank.service` | Spark | **Disabled 2026-12-08** (not deleted — see §3b). Was the resident llama.cpp server, Qwen3-Reranker-0.6B-Q8_0, `127.0.0.1:8093` |
 | `hermes-embed-homed13.service` | HomeD13 | The **only** embedding backend as of 2026-12-08 — `0.0.0.0:8092`, CPU-only. Serves both the original bulk-ingestion worker below and, since 2026-12-08, every live query-time reader that used to hit the Spark's own instance (see §3b for why and the real latency cost) |
 | `hermes-embed-worker.service` | HomeD13 | Pulls `embed`-typed jobs from the broker, calls the HomeD13 backend above, reports back — originally the only consumer of `hermes-embed-homed13.service`, no longer true as of 2026-12-08 |
-| `hermes-rerank-homed13.service` | HomeD13 | New 2026-12-08 — `0.0.0.0:8093`, CPU-only, Qwen3-Reranker-0.6B-Q8_0. No prior HomeD13 counterpart existed (reranking is query-time only, nothing to repurpose); see §3b |
+| `hermes-rerank-homed13.service` | HomeD13 | **Disabled 2026-12-18** (not deleted — see §3d). Was the RAG reranker 2026-12-08 to 2026-12-18, `0.0.0.0:8093`, CPU-only, Qwen3-Reranker-0.6B-Q8_0 |
 | `hermes-embed-rag-spark2.service` | dgx-spark2 | **The real RAG query-time embedder as of 2026-12-17** — `0.0.0.0:8111`, GPU, Qwen3-Embedding-0.6B-Q8_0. Relocated from `hermes-embed-rag-homed13.service`, below, which is stopped+disabled (not deleted); see §3c |
 | `hermes-embed-rag-homed13.service` | HomeD13 | **Disabled 2026-12-17** (not deleted — see §3c). Was the RAG query-time embedder 2026-12-16 to 2026-12-17, `0.0.0.0:8094`, GPU, Qwen3-Embedding-0.6B-Q8_0 |
+| `hermes-rerank-rag-spark2.service` | dgx-spark2 | **The real RAG reranker as of 2026-12-18** — `0.0.0.0:8112`, GPU, Qwen3-Reranker-0.6B-Q8_0. Relocated from `hermes-rerank-homed13.service`, above, which is stopped+disabled (not deleted); see §3d |
 | `hermes-rag-ingest-podcasts.{service,timer}` | Spark | 30c — podcast-archive corpus, broker-routed bulk embedding to HomeD13 |
 | `hermes-rag-ingest-ops.{service,timer}` | Spark | 30e — ops corpus (`hermes-node-health.py`'s own latest snapshot per identity) |
 | `hermes-rag-ingest-kb.{service,timer}` | Spark | 30f — personal-KB corpus, `RAGDocs` NAS share |
@@ -237,6 +238,56 @@ outage, so not a candidate here regardless of size). Same model file (copied, ch
 - Freed ~1.48GB on HomeD13's 3060 (confirmed live: 1377MiB free → 2860MiB free), relevant to that
   card's own separate capacity planning, tracked elsewhere.
 
+## 3d. 2026-12-18 — the reranker half of §3c's move, finished
+
+**§3c only moved the embedder.** `hermes-rerank-homed13.service` was left exactly where §3b put it
+on 2026-12-08 — CPU-only on HomeD13, port 8093. Once the embedder dropped to sub-second latency on
+GPU, reranking became the *entire* real cost of a RAG query: the same ~17-18s figure §3b measured
+for the whole round trip was, after §3c, attributable almost entirely to reranking alone. This was
+flagged but not acted on at the time (§3c's own commit never mentions rerank) — found and closed
+2026-12-18 as a direct follow-up, not a new request.
+
+Relocated the same way §3c relocated the embedder, and to the same host rather than back onto
+HomeD13's own GPU (which only had 2860MiB free post-§3c — tight for a second GGUF server when
+`dgx-spark2` already has ~20GiB available and already hosts the embedder):
+
+- Same model file (copied via this session's own machine as a relay — `homed13` has no direct SSH
+  trust to `dgx-spark2`'s hostname, only its IP, and adding that trust for a one-time 639MB copy
+  wasn't worth it), checksum-verified identical on both ends (`22c9979c...`) before being trusted.
+- `dgx-spark2`, `0.0.0.0:8112` — `8111` is the embedder's own port on this host; verified free via
+  `ss -ltnp` before being chosen, same discipline §3c's own port pick documents.
+- `ufw` on `dgx-spark2` opened `8112/tcp` to `10.129.1.15` only, same per-service allow-by-source-IP
+  pattern as `8111`'s own rule.
+- `hermes-rerank-homed13.service` stopped + disabled on HomeD13, not deleted — the unit, its
+  `start-rerank-homed13.sh`, and the model file all stay in place as a known-good fallback, same as
+  every other relocation in this file.
+- Every caller's `HERMES_RAG_RERANK_URL` (`hermes-retrieve.service`, `hermes-feed-reader.service`,
+  the MCP server's own `setdefault`) repointed from `http://10.129.1.16:8093/rerank` to
+  `http://10.129.1.17:8112/rerank`.
+- `hermes_rag_common.py`'s `RERANK_TIMEOUT` restored `30 -> 15` (its value before §3b's CPU move
+  required raising it) — the CPU-slow path that justified 30s no longer exists.
+
+**Real, measured latency — read before assuming the §3b table above is still current:**
+
+| | §3b (HomeD13, CPU) | Now (`dgx-spark2`, GPU) |
+|---|---|---|
+| Rerank call alone, 2-doc smoke test | ~5.5s | ~0.02s |
+| Full `search()` round trip (embed + KNN + rerank), real corpus | ~18.6s | ~0.25-0.3s |
+
+The full round trip is now *faster* than the original pre-§3b figure (~0.7-0.8s) — both backends
+are smaller/faster models than what ran pre-§3b, not just restored to parity. Verified live,
+twice: once via `hermes_rag_common.embed()`/`search()` called directly, and once through the real
+`tools/hermes-rag-query.py` CLI against the live corpus — a *first* CLI run read ~25.6s (page-cache
+cold-start reading `vectors.db` off the LUKS container after a period of disuse, mostly wall-clock
+wait with low CPU — confirmed, not assumed, by a second run against a different query immediately
+after, which came back in ~0.33s and stayed fast on a third run).
+
+**Found, not fixed — out of scope for this change:** `infra/hermes-rag/README.md` §9's own
+description of `hermes-rag-mcp.py`'s injection screening (Layer 1 pattern scan + Layer 2 Prompt
+Guard 2 classifier) is stale — that file's own changelog (1.4.0, 2026-12-06) already records both
+layers removed when HermesGuard was decommissioned fleet-wide. §9 below is NOT corrected in this
+pass; flagged here for whoever next touches that section.
+
 ## 4. Ingesters (four corpora, one pattern each)
 
 Each ingester is a `Type=oneshot` service plus a daily catch-up `.timer`. Install both together per corpus:
@@ -445,6 +496,7 @@ ssh <host-alias> /opt/hermes/venvs/rag/bin/python3 /home/pmoney/HermesAgentV5/to
 
 | Version | Date | Change |
 |---|---|---|
+| 1.9.0 | 2026-12-18 | Finished the relocation §1.8.0/§3c left half-done: the reranker (`hermes-rerank-homed13.service`, CPU-only on HomeD13 since §3b/2026-12-08) stayed behind when the embedder moved to `dgx-spark2:8111`, leaving reranking as the entire real latency cost of a RAG query (~17-18s) even after embedding dropped to sub-second. New §3d: relocated to `dgx-spark2:8112` (GPU, same model, same host as the embedder), old HomeD13 instance stopped+disabled (not deleted), every caller's `HERMES_RAG_RERANK_URL` repointed, `hermes_rag_common.py`'s `RERANK_TIMEOUT` restored 30→15. Real measured full `search()` round trip: ~18.6s → ~0.25-0.3s, better than the original pre-§3b ~0.7-0.8s figure. Components table updated; also flags (not fixes) that §9's injection-screening description is stale against `hermes-rag-mcp.py`'s own 1.4.0 changelog. |
 | 1.8.0 | 2026-12-17 | Direct operator request: documented the RAG-dedicated GPU embedder this file had never recorded (`hermes-embed-rag-homed13.service`, introduced 2026-12-16 to stop RAG `search()` calls timing out against the CPU-only memory backend) and its same-day relocation to `dgx-spark2:8111` — HomeD13's 3060 was saturated by dispatch's vLLM, `dgx-spark2` had real measured headroom where `dgx-spark` did not. New §3c; components table updated; old HomeD13 service stopped+disabled (not deleted); every caller's `HERMES_RAG_EMBED_URL`/MCP-server `setdefault` repointed and verified end-to-end (real `embed()`+`search()` call from `dgx-spark`, 1024-dim output confirmed unchanged). |
 | 1.7.0 | 2026-12-08 | Direct operator request: embed + rerank backends moved off the Spark entirely to HomeD13 (CPU-only there), relieving the memory pressure that was blocking GLM-5.3-Flash restarts (MIN_AVAIL_GIB=100). New section 3b documents the move, two real bugs found doing it (--n-gpu-layers 0 not actually CPU-only on this CUDA-linked build; libcublas.so.12 missing even for CPU-only startup), and the measured ~0.7s -> ~18.6s per-query latency cost, accepted by direct operator sign-off after seeing the real number. Components table updated; hermes-embed.service/hermes-rerank.service disabled (not deleted) on the Spark. |
 | 1.6.0 | 2026-12-04 | Direct operator request: §5a's resolution-budget description updated for the real Tavily monthly credit cap (1,000/month, tracked persistently) plus Brave as a second resolver once it's exhausted — matches `hermes-rag-discovery-acquire.py` 1.1.0. |

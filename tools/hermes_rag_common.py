@@ -1,5 +1,17 @@
 #!/usr/bin/env python3
-# Version: 1.13.1
+# Version: 1.14.0
+#
+# 1.14.0 (2026-12-18) — the reranker half of 1.13.1's relocation was left undone: embed-rag moved
+# to dgx-spark2:8111 2026-12-17, but hermes-rerank-homed13.service stayed on HomeD13's CPU path
+# (--n-gpu-layers 0, the same 2026-12-08 move 1.12.0 below describes), so reranking remained the
+# entire real cost of a RAG query (~17-18s) while embedding dropped to sub-second. Relocated the
+# reranker to dgx-spark2:8112 (GPU, same model, new host alongside the embedder — real headroom
+# there, ~20GiB available even with TensorFold TP2 resident); old HomeD13 instance stopped+
+# disabled, not deleted. RERANK_TIMEOUT restored 30 -> 15 (its pre-2026-12-08 value) now that the
+# CPU-slow path is gone — real measured full search() round trip (embed+KNN+rerank) is ~0.25-0.3s,
+# better than the original pre-12-08 ~0.7-0.8s figure, not just back to it. No logic in this file
+# changes beyond the timeout — every caller already sets HERMES_RAG_RERANK_URL itself. Full
+# account: infra/hermes-rag/README.md §3d.
 #
 # 1.13.1 (2026-12-17) — direct operator request: the 0.6B RAG embedder described in 1.13.0 below
 # relocated from HomeD13 (10.129.1.16:8094) to dgx-spark2 (10.129.1.17:8111) — HomeD13's 3060 was
@@ -204,7 +216,7 @@ EMBED_URL = os.environ.get("HERMES_RAG_EMBED_URL", "http://127.0.0.1:8092/v1/emb
 EMBED_DIMS = 1024
 EMBED_TIMEOUT = 30
 RERANK_URL = os.environ.get("HERMES_RAG_RERANK_URL", "http://127.0.0.1:8093/rerank")
-RERANK_TIMEOUT = 30
+RERANK_TIMEOUT = 15
 RERANK_WIDEN = 4  # candidate pool fetched before reranking = top_k * RERANK_WIDEN
 
 SCHEMA = """

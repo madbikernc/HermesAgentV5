@@ -6,7 +6,7 @@ Wants=network-online.target
 
 [Service]
 Environment="HERMES_RAG_EMBED_URL=http://10.129.1.17:8111/v1/embeddings"
-Environment="HERMES_RAG_RERANK_URL=http://10.129.1.16:8093/rerank"
+Environment="HERMES_RAG_RERANK_URL=http://10.129.1.17:8112/rerank"
 Type=oneshot
 User=pmoney
 Group=pmoney

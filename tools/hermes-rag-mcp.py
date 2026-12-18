@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.4.3
+# Version: 1.4.4
+#
+# 1.4.4 (2026-12-18) — the reranker half of 1.4.3's embed relocation was left undone: the
+# hardcoded os.environ.setdefault() default for HERMES_RAG_RERANK_URL still pointed at
+# HomeD13's now-stopped+disabled hermes-rerank-homed13.service. Repointed to
+# http://10.129.1.17:8112/rerank, the reranker's own relocation to dgx-spark2 alongside the
+# embedder — see infra/hermes-rag/README.md §3d for the full account.
 #
 # 1.4.3 (2026-12-17) — direct operator request: relocated with every other RAG-embed caller when
 # hermes-embed-rag-homed13.service moved to dgx-spark2:8111 (HomeD13's 3060 was saturated by
@@ -138,7 +144,7 @@ from pathlib import Path
 # (1.4.1). setdefault: an explicit HERMES_RAG_EMBED_URL/RERANK_URL from the invoking client
 # still takes precedence.
 os.environ.setdefault("HERMES_RAG_EMBED_URL", "http://10.129.1.17:8111/v1/embeddings")
-os.environ.setdefault("HERMES_RAG_RERANK_URL", "http://10.129.1.16:8093/rerank")
+os.environ.setdefault("HERMES_RAG_RERANK_URL", "http://10.129.1.17:8112/rerank")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hermes_rag_common as rag  # noqa: E402
 
