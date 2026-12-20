@@ -1,5 +1,24 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 1.7.0
+#
+# 1.7.0 (2026-12-20) — Direct operator follow-up, same "is the fleet healthy" session as 1.6.0:
+# dgx-spark's own "Queue depth" check has been reporting `unknown` ("probe command failed (exit
+# 7)") on every single run, confirmed live to be curl's own exit code for "failed to connect" --
+# `tools/hermes-queue-probe.sh` queries `hermes-broker`'s `/jobs` endpoint, and hermes-broker has
+# been deliberately `disabled`/`inactive` on dgx-spark since 2026-12-09 (CLAUDE.md 1.20.0, direct
+# operator decision, "not currently targeted for use"). This is the third instance of the exact
+# same "disabled is not broken" blind spot already fixed twice elsewhere in this project (this
+# file's own section_services()/section_tasks() timer checks at 1.4.0; hermes-fleet-health.py's
+# broker_status() at 1.10.0) -- this one code path was simply never updated to match. New
+# `queue_probe_service` config (opt-in, since queue_probe_command is entirely workload-specific
+# and most nodes don't set either): when configured, reuses the existing `_systemctl_status()`/
+# `_systemctl_enabled()` helpers already written for this exact purpose to check the probe's
+# declared dependency before running it at all, reporting `na` ("not currently targeted for
+# use") and skipping the probe outright rather than paying its up-to-60s budget for a call
+# that's certain to fail. A node with queue_probe_command set but no queue_probe_service is
+# completely unaffected -- same behavior as before, since this is additive and only consulted
+# when both keys are present. dgx-spark's own ~/.hermes/config/node-health.json (not in git) is
+# the only node with queue_probe_command configured; its own queue_probe_service added to match.
 #
 # 1.6.0 (2026-12-20) — Direct operator request, found while answering "is the fleet healthy":
 # section_tasks()'s "Failed units" check flagged every dgx-spark/dgx-spark2 report `critical`
@@ -204,6 +223,7 @@ DEFAULT_CONFIG = {
     "cron_patterns": ["hermes", "canary", "podcast"],
     "allowed_listen_ports": None,
     "queue_probe_command": None,
+    "queue_probe_service": None,
     "expected_timers": [],
     "benign_failed_units": [
         r"^snap\.firmware-updater\.",
@@ -824,7 +844,18 @@ def section_tasks(cfg):
     # previously-hit transient bw/Vaultwarden failure, and a single successful
     # retry alone can take ~32s — 30s was no longer enough margin.
     probe_cmd = cfg.get("queue_probe_command")
-    if probe_cmd:
+    probe_svc = cfg.get("queue_probe_service")
+    skip_reason = None
+    if probe_cmd and probe_svc:
+        status = _systemctl_status(probe_svc, "system")
+        if status != "active":
+            enabled = _systemctl_enabled(probe_svc, "system")
+            if enabled in ("disabled", "masked"):
+                skip_reason = f"{probe_svc} is {enabled} -- not currently targeted for use, probe skipped"
+
+    if skip_reason:
+        checks.append(check("Queue depth", "na", skip_reason))
+    elif probe_cmd:
         out, rc = run(probe_cmd, shell=True, timeout=60)
         if rc == 0:
             checks.append(check("Queue depth", "ok", out or "(no output)"))
