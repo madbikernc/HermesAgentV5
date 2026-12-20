@@ -1,5 +1,28 @@
 #!/usr/bin/env python3
-# Version: 1.5.0
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-20) — Direct operator request, found while answering "is the fleet healthy":
+# section_tasks()'s "Failed units" check flagged every dgx-spark/dgx-spark2 report `critical`
+# over snap.firmware-updater.firmware-notifier.service — an Ubuntu snap component with no
+# Hermes involvement, perpetually failing on these headless boxes because it tries to pop a
+# desktop notification over D-Bus and there's no notification daemon in a headless user
+# session to answer it (confirmed live via its journal: `org.freedesktop.DBus.Error.
+# ServiceUnknown: org.freedesktop.Notifications`). The check had no way to distinguish
+# known-benign OS noise from a real Hermes-relevant failure, the same blind spot 1.4.0 already
+# fixed once for *disabled* units — this is the same fix for *permanently-failing, unrelated*
+# ones. New `benign_failed_units` config (regex patterns against the unit name, extracted from
+# `systemctl --failed`'s own output rather than assumed to be the first whitespace-split token,
+# since that's a bullet glyph not the unit name); DEFAULT_CONFIG ships the firmware-notifier
+# pattern as a built-in default so every current node picks it up with no per-node config
+# needed, same reasoning as DEFAULT_CONFIG's existing generic model_endpoints scan list. A
+# failed unit matching a pattern no longer counts toward the check's `critical` verdict — it's
+# reported `na` (0 real failures) or, if it coexists with a real failure, called out separately
+# in that check's own detail so it's never silently absorbed into an unrelated critical count.
+# `na` still never elevates overall_status, same `check()` contract every other classification
+# here already relies on. The firmware-notifier timer itself was also masked live on both
+# dgx-spark/dgx-spark2 the same session (outside this script's scope) so it stops generating
+# this noise at the source; this fix stands on its own regardless; a node where it reappears
+# (a new identity, a reinstalled snap) is still covered without needing that live action redone.
 #
 # 1.5.0 (2026-12-17) — Corrected a stale assumption in section_observability()'s gateway-journal
 # check, found while evaluating this file's health-check logic against the fleet's actual current
@@ -182,6 +205,9 @@ DEFAULT_CONFIG = {
     "allowed_listen_ports": None,
     "queue_probe_command": None,
     "expected_timers": [],
+    "benign_failed_units": [
+        r"^snap\.firmware-updater\.",
+    ],
 }
 
 
@@ -739,11 +765,29 @@ def section_tasks(cfg):
 
     # Failed systemd units — a cheap, universal signal for stalled/failing tasks
     if IS_LINUX and which("systemctl"):
+        benign_patterns = [re.compile(p) for p in cfg.get("benign_failed_units", [])]
         for scope_args, label in [([], "system"), (["--user"], "user")]:
             out, rc = run(["systemctl"] + scope_args + ["--failed", "--no-legend"])
-            n_failed = len([l for l in out.splitlines() if l.strip()]) if rc == 0 else 0
-            checks.append(check(f"Failed units ({label})", "critical" if n_failed else "ok",
-                                 f"{n_failed} failed unit(s)", out if n_failed else None))
+            lines = [l for l in out.splitlines() if l.strip()] if rc == 0 else []
+            real, benign = [], []
+            for l in lines:
+                # First whitespace-split token is a bullet glyph ("●"), not the unit name --
+                # pull the actual unit out by its known suffix instead of assuming position.
+                m = re.search(r"(\S+\.(?:service|timer|socket|mount|path|scope|target))", l)
+                unit = m.group(1) if m else l
+                (benign if any(p.search(unit) for p in benign_patterns) else real).append(l)
+            if real:
+                detail = "\n".join(real)
+                if benign:
+                    detail += f"\n\n({len(benign)} known-benign unit(s) excluded, not shown)"
+                checks.append(check(f"Failed units ({label})", "critical",
+                                     f"{len(real)} failed unit(s)", detail))
+            elif benign:
+                checks.append(check(f"Failed units ({label})", "na",
+                                     f"{len(benign)} known-benign failed unit(s) excluded (not Hermes-related)",
+                                     "\n".join(benign)))
+            else:
+                checks.append(check(f"Failed units ({label})", "ok", "0 failed unit(s)"))
     else:
         checks.append(check("Failed units", "na", "systemctl not available on this platform"))
 
