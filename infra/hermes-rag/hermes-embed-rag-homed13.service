@@ -1,0 +1,14 @@
+[Unit]
+Description=llama.cpp server - Qwen3-Embedding-0.6B-Q8_0 on GPU (RAG query-time embedding only; memory.service stays on the 8B at 8092)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pmoney
+ExecStart=/opt/llama.cpp/start-embed-rag-homed13.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
