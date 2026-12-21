@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 2.0.27
+# Version: 2.0.28
+#
+# 2.0.28 (2026-12-21) — Direct operator request, during an Amy/Sintra lingering-structure sweep:
+# removed `sintra`, `amy` from `KNOWN_AGENTS`. The entire dual-persona mutual-oversight mechanism
+# that published/claimed under either identity (hermes-buzz-checkin/-watch, hermes-status-exchange,
+# hermes-remediate-worker, hermes-wiki-checkin) was confirmed disabled fleet-wide and archived in
+# the same pass -- see infra/hermes-dual-persona-archive-12-2026/DECOMMISSION_INDEX.md. Nothing
+# live publishes or claims as either identity any longer. Same removal shape 2.0.26/2.0.27 already
+# used for `screen`/`selfrepair`/`operator` once their own only callers were gone.
 #
 # 2.0.27 (2026-12-06) — Self-Repair Pipeline decommissioned fleet-wide (Phase C of the same
 # 3-phase decommission 2.0.26 below is Phase B of). Removed `selfrepair`, `operator` from
@@ -268,10 +276,11 @@ MAX_BODY = 64 * 1024  # generous for a chat-shaped message, bounded
 # KNOWN_AGENTS: who may publish. `dispatch` added S6, `presenter` S7, `media` S10 — each
 # publishes pointer envelopes/results as itself. Added proactively this time: S6 found the hard
 # way that forgetting a new sender identity here crashes its caller.
-KNOWN_AGENTS = {"sintra", "amy", "dispatch", "presenter", "media", "logs", "retrieve", "code", "websearch", "status", "probe", "reolink", "dualcoder", "node-baseline", "gameadmin"}
-# KNOWN_TOPICS: what may be published to. The two persona names (so today's 1:1 traffic keeps
-# working unchanged) plus target §4.4's internal topic set plus `results` (§10.1). Most of these
-# have no subscriber yet — same ahead-of-the-consumer posture as hermes-memory's `tasks` table.
+KNOWN_AGENTS = {"dispatch", "presenter", "media", "logs", "retrieve", "code", "websearch", "status", "probe", "reolink", "dualcoder", "node-baseline", "gameadmin"}
+# KNOWN_TOPICS: what may be published to. Every known agent identity (so each can be claimed/
+# published-to as its own topic) plus target §4.4's internal topic set plus `results` (§10.1).
+# Most of these have no subscriber yet — same ahead-of-the-consumer posture as hermes-memory's
+# `tasks` table.
 KNOWN_TOPICS = KNOWN_AGENTS | {
     "dispatch", "retrieve", "logs", "code", "vision", "media", "train", "results",
     "websearch", "status", "probe", "reolink", "dualcoder",

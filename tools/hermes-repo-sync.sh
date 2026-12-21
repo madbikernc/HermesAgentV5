@@ -1,5 +1,39 @@
 #!/usr/bin/env bash
-# Version: 2.2.0
+# Version: 2.5.0
+#
+# 2.5.0 (2026-12-21) — HermesAgentV7's new Spark0 unit (identical hardware to Spark1/Spark2, see
+# that project's IMPLEMENTATION_PLAN.md §1/§2.1) physically arrived and was brought up as a fleet
+# member this same day: hostname `spark0`, static IP 10.129.1.14, SSH hardening matching
+# Spark1/Spark2/HomeD13, a fresh `~/HermesAgentV5` clone (shared fleet-readonly deploy key,
+# confirmed identical fingerprint to Spark1/Spark2's own copy, not a new per-node key). Added
+# `spark0) echo spark0 ;;` to detect_node() so this script can run there at all -- the same real
+# hard-dependency-on-literal-hostname this function has for every other node. Deliberately NOT
+# added to hermes-restart-fleet.sh's `--node` set yet: that flag exists to restart live roles, and
+# Spark0 hosts none yet (Conductor/Author/Orator/Transcribe/Journalist are all still unassigned
+# model picks per the V7 plan, §4 items 3/5/10/§2.1) -- adding it now would be the same premature-
+# churn mistake this file's own 1.42.0-era CLAUDE.md entry already recorded and reverted once
+# this session, for the opposite reason (removing a token that was never needed) rather than
+# repeating it by adding one before it's needed either.
+#
+# 2.4.0 (2026-12-21) — Follow-up to 2.3.0, same session: both nodes confirmed live and stable on
+# their new real hostnames (`spark` -> `spark1`, `spark-2` -> `spark2`; verified end to end --
+# TP2 rank0/rank1 both healthy, a real GLM-5.3-Flash chat completion through the full dispatcher
+# path, `hermes-fleet-health.py` reporting Healthy). Retired the old `spark`/`spark-2` match
+# patterns now that nothing live still presents them.
+#
+# 2.3.0 (2026-12-21) — Pre-staging step for the live Spark1/Spark2 hostname rename (HermesAgentV7's
+# own naming convention, brought forward per direct operator instruction): detect_node()'s real
+# hard dependency on the literal OS hostname is the single point of failure for this rename --
+# the instant `hostnamectl` changes, the next invocation here would hit the `*)` branch and exit 1
+# (fails safe: no restart, no sync, just an error log -- does not take down anything already
+# running, but this node stops getting auto-synced until fixed). Added `spark1`/`spark2` as
+# additional accepted hostnames, alongside the existing `spark`/`spark-2` -- zero behavior change,
+# deployed and verified before any real `hostnamectl` flip touches the live hosts. The function's
+# own OUTPUT stays "spark"/"spark2"/"homed13" either way (only the input match patterns changed),
+# so nothing downstream (sync_amy_checkout()'s own `NODE=spark2` check, hermes-restart-fleet.sh's
+# `--node` calls) needed any change. Once both nodes are confirmed stable on their new hostnames,
+# the old `spark`/`spark-2` patterns can be retired in a follow-up pass -- not done yet,
+# intentionally, so a mid-rename run still works regardless of which hostname is live.
 #
 # 2.2.0 (2026-12-09) — Found while chasing a false "Fleet status: Critical" on hermes-fleetops-ui's
 # /status page: Amy's own separate checkout (/home/amy/HermesAgentV5 on spark-2) was stuck at a
@@ -238,8 +272,9 @@ fi
 
 detect_node() {
   case "$(hostname)" in
-    spark) echo spark ;;
-    spark-2) echo spark2 ;;
+    spark1) echo spark ;;
+    spark2) echo spark2 ;;
+    spark0) echo spark0 ;;
     HomeD13|homed13) echo homed13 ;;
     *)
       log "ERROR: unrecognized hostname '$(hostname)' -- add it to detect_node() before running here"

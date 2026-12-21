@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 3.17.0
+# Version: 3.18.0
+#
+# 3.18.0 (2026-12-21) — updated the system-status fixture to match hermes-fleet-health.py 1.11.0's
+# TARGETS change: the "Amy" identity (now removed, same AllowUsers SSH lockout CLAUDE.md 1.40.0
+# fixed for the NFS backup) replaced with "Spark2". Purely a label change in the fixture/assertion;
+# the section's rendering logic under test is untouched. See
+# infra/hermes-dual-persona-archive-12-2026/DECOMMISSION_INDEX.md.
 #
 # 3.17.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.17.0's new render_stacked_bar_chart():
 # a normal multi-reason stack (segment-per-nonzero-bucket count, legend totals/share), the empty-
@@ -1599,7 +1605,7 @@ def check_system_status(ui, tmp):
                     "memory": {"total": 1000, "used": 400, "pct": 40},
                     "gpus": [{"index": 0, "name": "GB10", "util_pct": "12", "temp_c": "48"}],
                     "disks": [{"path": "/", "total": 1000, "used": 500, "pct": 50}]}}}},
-            {"label": "Amy", "reachable": True, "error": None, "report": {"summary": {
+            {"label": "Spark2", "reachable": True, "error": None, "report": {"summary": {
                 "overall_status": "warn", "checks_ok": 35, "checks_warn": 2, "checks_critical": 0,
                 "checks_unknown": 1, "checks_na": 2,
                 "issues": ["Memory: 93% used", "<script>steal()</script>: hostile issue text"]},
@@ -1620,7 +1626,7 @@ def check_system_status(ui, tmp):
         html = ui.render_system_status()
         check("the fleet-wide status appears", "Degraded" in html, html[:400])
         check("every identity label appears", all(
-            label in html for label in ("Spark", "Amy", "HomeD13")), html)
+            label in html for label in ("Spark", "Spark2", "HomeD13")), html)
         check("an unreachable identity renders UNREACHABLE with its error, not a crash",
               "UNREACHABLE" in html and "connection timed out" in html, html)
         check("a reachable identity's overall_status appears", "warn" in html, html)

@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 4.17.0
+# Version: 4.17.1
+#
+# 4.17.1 (2026-12-21) — Direct operator report ("fleetops UI still shows spark instead of
+# spark1"): the actual per-node labels on /status come straight from hermes-fleet-health.py's own
+# JSON snapshot (fixed there, 1.12.0, "Spark" -> "Spark1") rather than being hardcoded here, so
+# the only fix needed in this file was two stale help-text strings that still said
+# "Spark/Amy/HomeD13" (the /help page's "System status and health" description, and /status's own
+# section header) -- a leftover from the Amy -> Spark2 relabel, not the Spark -> Spark1 one, that
+# this report brought to light. Both now read "Spark1/Spark2/HomeD13".
 #
 # 4.17.0 (2026-12-18) — direct operator request: "update the time series graph to be a stacked
 # bar showing why each block of sites was blocked" on the NextDNS subtab. New
@@ -1472,7 +1480,7 @@ def page_home():
          "and AI-hardware watchlists and any tag candidate the LLM-judged scout (S38h) has "
          "proposed and is awaiting a human reply on. Read-only."),
         ("System status and health", "/status",
-         "Spark/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
+         "Spark1/Spark2/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
          "and inter-node-comms status, from hermes-fleet-health.py's daily rollup (S45). As fresh "
          "as that run's own last 06:00 pass. Read-only."),
         ("Observability (Grafana)", GRAFANA_URL,
@@ -3081,7 +3089,7 @@ def render_embed_backlog():
 def page_system_status(query):
     body = section(
         "System status and health",
-        "Spark/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
+        "Spark1/Spark2/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
         "and inter-node-comms status (S45) — read straight from "
         "<span class=\"mono\">hermes-fleet-health.py</span>'s own daily JSON snapshot, the same "
         "data its email already carries. This page is never fresher than that snapshot's last "

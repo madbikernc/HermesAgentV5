@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.1.1
+#
+# 1.1.1 (2026-12-21) -- Pre-existing bug found while inventorying the live Spark1/Spark2 hostname
+# rename (unrelated to the rename itself, just surfaced by the same investigation): RANK1_HOST's
+# literal hostname "dgx-spark2" has never resolved from homed13 -- confirmed live, `ssh dgx-spark2`
+# fails outright with "Could not resolve hostname" (no SSH config entry/alias for it exists on this
+# host at all). This standing rank-1 health monitor has been silently hitting its own
+# _record_failure("rank1", ...) path on every single check since this file's own 1.0.0, not because
+# the backend is unhealthy. Fixed the immediate bug (pointed at the real IP instead of swapping in
+# a new, equally-unresolvable name ahead of the rename) but NOT the deeper gap underneath it:
+# homed13's own pmoney account has no general-purpose SSH keypair at all -- only GitHub deploy
+# keys -- so even the correct IP will fail with Permission denied until a real key is generated and
+# authorized on dgx-spark2. Minting new SSH trust between hosts is a separate, security-relevant
+# decision; not done here as a side effect of a hostname-rename pass. Flagged for the operator
+# rather than acted on.
 #
 # 1.1.0 (2026-12-18) -- This file never logged a single request anywhere, discovered while
 # answering a direct operator question ("does the Call Volume table reflect calls from systems
@@ -100,7 +114,7 @@ from hermes_usage_log import fetch_range, init_db, log_request  # noqa: E402
 
 GLM_HEALTH_URL = "http://10.129.1.15:8020/health"
 GLM_CHAT_URL = "http://10.129.1.15:8020/v1/chat/completions"
-RANK1_HOST = "dgx-spark2"
+RANK1_HOST = "10.129.1.17"  # real IP -- see 1.1.1: homed13 has no SSH alias for dgx-spark2/spark2
 RANK1_CONTAINER = "glm53-spark"
 LOCAL_CHAT_URL = "http://127.0.0.1:8001/v1/chat/completions"
 LOCAL_HEALTH_URL = "http://127.0.0.1:8001/health"

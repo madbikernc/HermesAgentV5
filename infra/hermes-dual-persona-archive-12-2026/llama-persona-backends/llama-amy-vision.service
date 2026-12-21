@@ -1,0 +1,13 @@
+[Unit]
+Description=llama.cpp server - Nemotron 3 Nano Omni 30B-A3B (Amy Vision/Omni, spark-2, Stage 7)
+After=network.target
+
+[Service]
+Type=simple
+User=pmoney
+ExecStart=/opt/llama.cpp/start-amy-vision.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

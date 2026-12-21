@@ -1,5 +1,22 @@
 #!/usr/bin/env bash
-# Version: 1.3.1
+# Version: 2.0.0
+#
+# 2.0.0 — direct operator instruction, 2026-12-21, during a fleet-health
+# diagnosis: Amy is a deprecated persona and no longer needs NAS backup
+# coverage. Removed her entirely rather than fixing the SSH path that was
+# breaking her coverage. Immediate trigger: last night's 03:17 run failed
+# outright (exit 1, "nothing found to back up for amy" on both her
+# .hermes and .ssh sweeps) because dgx-spark2's own 2026-12-20 SSH
+# hardening (CLAUDE.md 1.39.0's `AllowUsers pmoney` drop-in) rejects any
+# login as `amy` before key auth is even attempted — confirmed live via
+# spark2's own sshd journal ("not allowed because not listed in
+# AllowUsers"). Removed `back_up_identity_ssh()`/`back_up_ssh_ssh()`
+# outright along with the `AMY_SSH` alias and both of her invocation
+# lines below — dead code once she's the only SSH-based identity this
+# script ever had. `back_up_identity_local()`/`back_up_ssh_local()` are
+# untouched and still cover sintra exactly as before. This also makes the
+# AllowUsers lockout moot for this script specifically — no sshd change
+# needed or made.
 #
 # 1.3.1 — real bug found live immediately after 1.3.0 deployed, verifying
 # it: Amy's ssh backup only ever produced 1 of her 6 real files. Classic
@@ -95,7 +112,6 @@ set -uo pipefail
 NFS_ROOT="/mnt/nas2-hermes-backup/Private/Hermes/Spark_Backup"
 RETENTION_DAYS="${RETENTION_DAYS:-14}"
 DATE="$(date +%Y-%m-%d)"
-AMY_SSH="spark2-amy"
 LOG() { echo "[hermes-nfs-backup] $*"; }
 
 if ! mountpoint -q /mnt/nas2-hermes-backup; then
@@ -147,29 +163,6 @@ back_up_identity_local() {
   finish_backup "$identity" "$dest" "$day_dest" "$copied"
 }
 
-# Amy — separate host since Stage 7 (§6), reached over SSH as her own
-# account (no sudo needed, she owns her files directly) rather than
-# `sudo -u`, which stopped meaning anything the moment her Unix account
-# left this host. Same SSH alias hermes-repo-sync.sh's sync_amy() uses.
-back_up_identity_ssh() {
-  local identity="$1" ssh_host="$2" remote_home="$3"
-  local dest="$NFS_ROOT/$identity"
-  mkdir -p "$dest"
-  local day_dest="$dest/$DATE"
-  mkdir -p "$day_dest"
-
-  local copied=0
-  for f in "$remote_home/.hermes/state.db" "$remote_home/.hermes/config.yaml" "$remote_home/.hermes/.env"; do
-    local dest_file="$day_dest/$(basename "$f")"
-    if ssh "$ssh_host" "test -f '$f' && cat '$f'" > "$dest_file" 2>/dev/null && [ -s "$dest_file" ]; then
-      chmod 600 "$dest_file" && copied=$((copied + 1))
-    else
-      rm -f "$dest_file"
-    fi
-  done
-  finish_backup "$identity" "$dest" "$day_dest" "$copied"
-}
-
 # ~/.ssh backup — every regular file, not a fixed name list (a key's
 # filename isn't standardized project-wide). Its own subdirectory, kept at
 # 700/600 throughout since a private key lives in here, not just
@@ -196,35 +189,8 @@ back_up_ssh_local() {
   finish_backup "$identity (ssh)" "$dest" "$day_dest" "$copied"
 }
 
-back_up_ssh_ssh() {
-  local identity="$1" ssh_host="$2" remote_home="$3"
-  local dest="$NFS_ROOT/$identity"
-  local day_dest="$dest/$DATE/ssh"
-  mkdir -p "$day_dest"
-  chmod 700 "$day_dest"
-
-  local copied=0
-  local f
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    local dest_file="$day_dest/$(basename "$f")"
-    # -n: stops ssh from touching local stdin at all -- without it, this
-    # call silently drains the rest of the outer loop's own input (the
-    # process substitution below), since ssh forwards local stdin to the
-    # remote command by default. See 1.3.1 note above.
-    if ssh -n "$ssh_host" "cat '$f'" > "$dest_file" 2>/dev/null && [ -s "$dest_file" ]; then
-      chmod 600 "$dest_file" && copied=$((copied + 1))
-    else
-      rm -f "$dest_file"
-    fi
-  done < <(ssh "$ssh_host" "find '$remote_home/.ssh' -maxdepth 1 -type f" 2>/dev/null)
-  finish_backup "$identity (ssh)" "$dest" "$day_dest" "$copied"
-}
-
 overall_rc=0
 back_up_identity_local sintra || overall_rc=1
 back_up_ssh_local sintra || overall_rc=1
-back_up_identity_ssh amy "$AMY_SSH" "/home/amy" || overall_rc=1
-back_up_ssh_ssh amy "$AMY_SSH" "/home/amy" || overall_rc=1
 
 exit $overall_rc

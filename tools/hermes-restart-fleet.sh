@@ -1,5 +1,25 @@
 #!/usr/bin/env bash
-# Version: 3.4.0
+# Version: 3.6.0
+#
+# 3.6.0 (2026-12-21) — Correction to 3.5.0, same session: that change was unnecessary and is
+# reverted here. `--node`'s accepted values (`spark`/`spark2`/`homed13`) are abstract node
+# identifiers, never compared against the real OS hostname anywhere in this file -- unlike
+# hermes-repo-sync.sh's `detect_node()`, which genuinely does `case "$(hostname)" in ...` and
+# needed real pre-staging. `--node spark` is passed either by a human typing it, or by
+# detect_node()'s own output, which stays the literal string "spark" regardless of which real
+# hostname it detected -- nothing would ever pass "spark1" here. Caught before this incorrect
+# version reached any host beyond the three it was already deployed to for the (otherwise
+# harmless) earlier change; reverted on redeploy in the same pass.
+#
+# 3.5.0 (2026-12-21) — Pre-staging step for the live Spark1/Spark2 hostname rename
+# (HermesAgentV7's own naming convention, brought forward per direct operator instruction):
+# added `spark1` as an additional accepted `--node` token, a synonym for the existing `spark` --
+# zero behavior change, deployed and verified before any real `hostnamectl` flip touches the live
+# hosts, per the safe-order plan in this repo's own rename investigation. `spark2`'s own SSH alias
+# already matches its target name (`spark2`, not `dgx-spark2`), so it needs no change here. Once
+# both nodes are confirmed stable on their new hostnames, the old `spark` token can be retired in a
+# follow-up pass -- not done yet, intentionally, so a mid-rename script invocation using either
+# name still works.
 #
 # 3.4.0 (2026-12-06) — HermesGuard decommissioned fleet-wide: removed hermes-guard.service from
 # SPARK_SERVICES and its stale SERVICE_PATHS entry (tools/hermes-guard.py infra/hermes-guard/, both

@@ -1,5 +1,50 @@
 #!/usr/bin/env python3
-# Version: 1.10.0
+# Version: 1.13.0
+#
+# 1.13.0 (2026-12-21) — Direct operator instruction: prep/bring-up of HermesAgentV7's new Spark0
+# unit (physically acquired and powered on this same day). Added a "Spark0" TARGETS entry, same
+# remote-ssh shape as "Spark2"/"HomeD13", once the node itself was reachable over SSH (fleet key
+# authorized, hostname set to spark0, static IP 10.129.1.14, SSH hardening matching the other
+# three nodes, fresh `~/HermesAgentV5` clone via the shared fleet-readonly GitHub deploy key) --
+# full account in HermesAgentV7/IMPLEMENTATION_PLAN.md and Revision_Histories.md. Verified live,
+# not assumed: a real `ssh spark0 ... hermes-node-health.py --format json` call returns a genuine
+# `Healthy` report (24 ok / 0 warn / 0 critical / 20 n/a -- the n/a count is expected, since no
+# role/agent config exists there yet). Benchmark-evaluation call: not needed -- infrastructure
+# bring-up/health-check registration, no model-role capability touched; Spark0's actual roles
+# (Conductor/Author/Orator/Transcribe/Journalist) are still unassigned model picks per the V7 plan
+# and each triggers its own call when actually deployed.
+#
+# 1.12.0 (2026-12-21) — Direct operator report ("fleetops UI still shows spark instead of
+# spark1"): the live `hostnamectl` rename earlier this same session (dgx-spark -> spark1,
+# dgx-spark2 -> spark2; see this repo's CLAUDE.md 1.42.0) never touched this file's own TARGETS
+# labels, since the rename's own risk inventory treated `hermes-fleet-health.py` as cosmetic-only
+# (it reaches dgx-spark2 and homed13 by SSH alias, not by literal OS hostname, so nothing there was
+# actually broken by the rename) -- missed that the "Spark" *label* itself, display text rather
+# than a hostname dependency, was exactly the kind of thing the operator meant to bring forward.
+# Relabeled the local-identity entry "Spark" -> "Spark1" (matching the already-renamed "Spark2"
+# entry's own convention) and the two inter_node_comms() check names ("Spark -> HomeD13 SSH",
+# "Spark's own NAS2 mount") to match. hermes-fleetops-ui.py reads these labels straight out of
+# this file's own JSON snapshot rather than hardcoding them, so no fleetops-ui.py code change was
+# needed for the actual rendered table -- only its two "Spark/Amy/HomeD13" help-text strings (the
+# /help and /status page descriptions, still stale from the Amy->Spark2 rename, not this one)
+# needed a matching text fix, done alongside this change. Verified live, not assumed: ran this
+# file on dgx-spark/spark1 and confirmed the JSON snapshot and the real /status page both now read
+# "Spark1" where they previously read "Spark". Benchmark-evaluation call: not needed -- a cosmetic
+# label fix, no model-role capability or check logic changed.
+#
+# 1.11.0 (2026-12-21) — Direct operator request, during an Amy/Sintra lingering-structure sweep:
+# the "Amy" TARGETS entry started failing outright on 2026-12-21 (`journalctl` confirms healthy
+# through 2026-12-20, "[Amy] UNREACHABLE -- Permission denied (publickey)" from 2026-12-21 on) --
+# the same `AllowUsers pmoney` SSH lockout CLAUDE.md 1.40.0 root-caused for the NFS backup, since
+# this check reaches her over the identical `spark2-amy` alias. Per the same operator decision that
+# drove 1.40.0 (Amy is a deprecated persona, no longer worth reopening SSH access for), removed the
+# "Amy" entry -- but a bare removal would have silently dropped dgx-spark2's own health from this
+# report entirely, since nothing else in TARGETS covers that host. Replaced with a "Spark2" entry
+# instead, same shape the "Spark"/"HomeD13" entries already use: reached as pmoney over the
+# existing `spark2` SSH alias (not `spark2-amy`), verified live before trusting it -- a real
+# `ssh spark2 ... hermes-node-health.py --format json` call returned a genuine Healthy report with
+# `identity.hostname: "spark-2"`. See infra/hermes-dual-persona-archive-12-2026/DECOMMISSION_INDEX.md
+# for the full sweep this was found during.
 #
 # 1.10.0 (2026-12-09) — Same investigation as 1.9.0, one step further: after that fix landed (and
 # after hermes-node-health.py 1.4.0's disabled-is-not-critical fix was deployed everywhere), a fresh
@@ -178,17 +223,25 @@ TARGETS = [
     # the same shape HomeD13's own entry below already uses. Needs no SSH/sudo hop at all since
     # this script already runs as pmoney on Spark -- "local-identity" still applies cleanly since
     # `sudo -u pmoney` as pmoney is a harmless no-op, and it avoids adding a third `kind`.
-    {"label": "Spark", "kind": "local-identity", "user": "pmoney", "hermes_home": "/home/pmoney/.hermes",
+    # Label updated to "Spark1" (1.12.0) to match the real 2026-12-21 hostnamectl rename
+    # (dgx-spark -> spark1) -- this entry never changed what host it reports on, only the name.
+    {"label": "Spark1", "kind": "local-identity", "user": "pmoney", "hermes_home": "/home/pmoney/.hermes",
      "repo_dir": "/home/pmoney/HermesAgentV5"},
-    # Amy moved to spark-2 in Stage 7 (§6) -- "local-identity" (sudo -u amy)
-    # stopped meaning anything the moment her Unix account left this host,
-    # same gap already found and fixed in hermes-repo-sync.sh/hermes-nfs-
-    # backup.sh. remote-ssh here reaches her over the same spark2-amy SSH
-    # alias those two scripts already use.
-    {"label": "Amy", "kind": "remote-ssh", "ssh_host": "spark2-amy", "hermes_home": "/home/amy/.hermes",
-     "repo_dir": "/home/amy/HermesAgentV5", "vault_node": "amy"},
+    # Replaces the old "Amy" entry (1.11.0): her persona is deprecated and the
+    # `spark2-amy` SSH alias it used is now deliberately unreachable (same
+    # AllowUsers lockout CLAUDE.md 1.40.0 root-caused for the NFS backup).
+    # Reporting dgx-spark2's own health "as pmoney" instead, over the plain
+    # `spark2` alias -- same shape "Spark1"/"HomeD13" already use.
+    {"label": "Spark2", "kind": "remote-ssh", "ssh_host": "spark2", "hermes_home": "/home/pmoney/.hermes",
+     "repo_dir": "/home/pmoney/HermesAgentV5", "vault_node": "spark2"},
     {"label": "HomeD13", "kind": "remote-ssh", "ssh_host": "homed13", "hermes_home": "/home/pmoney/.node-health",
      "repo_dir": "/home/pmoney/HermesAgentV5", "vault_node": "homed13"},
+    # New (1.13.0): HermesAgentV7's Spark0 unit, brought up as a fleet member 2026-12-21 (hostname
+    # spark0, static 10.129.1.14, same hardening as the other three nodes). Same shape as the
+    # Spark2 entry above -- same hardware family, nothing resident on it yet, so this only reports
+    # baseline OS/identity health until a role is actually deployed there.
+    {"label": "Spark0", "kind": "remote-ssh", "ssh_host": "spark0", "hermes_home": "/home/pmoney/.hermes",
+     "repo_dir": "/home/pmoney/HermesAgentV5", "vault_node": "spark0"},
 ]
 
 
@@ -300,14 +353,14 @@ def broker_status():
 
 
 def inter_node_comms():
-    """Spark <-> HomeD13 specifically, distinct from each report's own generic
+    """Spark1 <-> HomeD13 specifically, distinct from each report's own generic
     network section — this is the one link the whole render pipeline depends on."""
     checks = []
     out, err, rc = run(["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", "homed13", "echo ok"])
-    checks.append({"name": "Spark -> HomeD13 SSH", "ok": rc == 0 and out.strip() == "ok",
+    checks.append({"name": "Spark1 -> HomeD13 SSH", "ok": rc == 0 and out.strip() == "ok",
                     "detail": err.strip() if rc != 0 else "ok"})
     mount_out, _, mount_rc = run(["mountpoint", "-q", "/mnt/nas2-hermes-backup"])
-    checks.append({"name": "Spark's own NAS2 mount", "ok": mount_rc == 0,
+    checks.append({"name": "Spark1's own NAS2 mount", "ok": mount_rc == 0,
                     "detail": "mounted" if mount_rc == 0 else "not mounted"})
     return checks
 

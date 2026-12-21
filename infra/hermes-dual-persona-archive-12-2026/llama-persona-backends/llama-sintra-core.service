@@ -1,0 +1,13 @@
+[Unit]
+Description=llama.cpp server - GLM-4.7-Flash (Sintra default reasoning model)
+After=network.target
+
+[Service]
+Type=simple
+User=pmoney
+ExecStart=/opt/llama.cpp/start-sintra-core.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
