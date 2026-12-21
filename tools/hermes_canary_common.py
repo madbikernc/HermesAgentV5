@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-18) — Direct finding while reconciling hermes-canary-verify.py's PMWin11
+# scheduled task against this module: get_known_infra_ips() only recognized Spark/HomeD13, so
+# PMWin11's own daily verify-probe connections would have been treated as a non-fleet source by
+# both hermes-canary-report.py and hermes-canary-probe-report.py — the latter would have launched
+# a full nmap/security-scan investigation and sent a "Canary Alert" email against the user's own
+# machine, every single day. Added PMWIN11_IPS, folded into get_known_infra_ips().
 """
 hermes_canary_common.py — Shared helpers for the canary-monitor scripts
 (hermes-canary-report.py, hermes-canary-probe-report.py). Keeps the "known
@@ -35,6 +42,11 @@ PORT_SERVICE = {
 # couldn't be reached at report time.
 HOMED13_FALLBACK_IPS = {"10.129.1.16"}
 
+# PMWin11 runs the daily hermes-canary-verify.py probe directly from its own IP. It's a Windows
+# desktop, not a fleet member with sshd exposed to the Spark, so there's no live-discovery path
+# for it like HomeD13's — tracked as a plain static entry instead.
+PMWIN11_IPS = {"10.129.1.10"}
+
 
 def get_spark_ips() -> set:
     """All non-loopback, non-docker IPv4 addresses on this machine (the Spark)."""
@@ -68,7 +80,8 @@ def get_homed13_ips(timeout: int = 5) -> set:
 
 
 def get_known_infra_ips() -> set:
-    """Every IP that belongs to the Spark or HomeD13 — our own fleet, never
-    an attacker. Anything outside this set is a candidate for
-    hermes-node-probe + hermes-security-scan."""
-    return get_spark_ips() | get_homed13_ips()
+    """Every IP that belongs to the Spark, HomeD13, or PMWin11 — our own fleet
+    (including the desktop that runs the daily canary-verify probe), never an
+    attacker. Anything outside this set is a candidate for hermes-node-probe +
+    hermes-security-scan."""
+    return get_spark_ips() | get_homed13_ips() | PMWIN11_IPS

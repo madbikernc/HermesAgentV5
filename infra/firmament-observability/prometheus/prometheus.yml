@@ -24,18 +24,24 @@ scrape_configs:
       - targets: ["127.0.0.1:9100"]
         labels: { host: "homed13" }
       - targets: ["10.129.1.15:9100"]
-        labels: { host: "dgx-spark" }
+        labels: { host: "spark1" }
       - targets: ["10.129.1.17:9100"]
-        labels: { host: "dgx-spark2" }
+        labels: { host: "spark2" }
 
   # hermes-router.py 2.23.0's own, separate metrics-only listener (see that file's own
   # changelog) -- never the main router port (127.0.0.1-only, unchanged).
+  # STALE (found 2026-12-21, relabeling pass for the Spark1/Spark2 hostname rename):
+  # hermes-router.py itself was fully retired fleet-wide 2026-12-06 (CLAUDE.md 1.6.0) -- confirmed
+  # live, port 9101 refuses connections on both hosts. This job has been scraping nothing for two
+  # weeks. Left in place rather than removed here (out of scope for a cosmetic relabel pass --
+  # removing a job/its alerting implications is a separate call), labels updated only so they're
+  # not actively wrong if this is ever revisited.
   - job_name: "hermes_router"
     static_configs:
       - targets: ["10.129.1.15:9101"]
-        labels: { host: "dgx-spark" }
+        labels: { host: "spark1" }
       - targets: ["10.129.1.17:9101"]
-        labels: { host: "dgx-spark2" }
+        labels: { host: "spark2" }
   # Minecraft bot-sandbox monitoring (minecraft_tickscope, minecraft_bots) removed 2026-12-05 --
   # the Firmament bot-sandbox server and its bot fleet were decommissioned. No Prometheus coverage
   # of the default human-player Minecraft server exists (it was never added).

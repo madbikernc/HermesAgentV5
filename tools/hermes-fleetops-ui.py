@@ -1,5 +1,108 @@
 #!/usr/bin/env python3
-# Version: 4.11.0
+# Version: 4.17.1
+#
+# 4.17.1 (2026-12-21) — Direct operator report ("fleetops UI still shows spark instead of
+# spark1"): the actual per-node labels on /status come straight from hermes-fleet-health.py's own
+# JSON snapshot (fixed there, 1.12.0, "Spark" -> "Spark1") rather than being hardcoded here, so
+# the only fix needed in this file was two stale help-text strings that still said
+# "Spark/Amy/HomeD13" (the /help page's "System status and health" description, and /status's own
+# section header) -- a leftover from the Amy -> Spark2 relabel, not the Spark -> Spark1 one, that
+# this report brought to light. Both now read "Spark1/Spark2/HomeD13".
+#
+# 4.17.0 (2026-12-18) — direct operator request: "update the time series graph to be a stacked
+# bar showing why each block of sites was blocked" on the NextDNS subtab. New
+# render_stacked_bar_chart(times, reasons) replaces the single-series render_bar_series_chart()
+# call inside render_nextdns_charts() -- that generic bar-chart primitive is kept as-is (still
+# used/tested on its own), only this one call site changes. Reads the new "reasons_series" field
+# hermes-nextdns-report.py (1.4.0) now writes into raw_json (replacing "blocked_series"), via its
+# own live-verified /analytics/reasons;series endpoint. Follows the dataviz skill's own guidance
+# for stacked bars throughout: the top STACKED_BAR_MAX_SERIES=6 categories by whole-period total
+# get fixed stack order/color (reusing PIE_COLORS -- same categorical-slot-budget reasoning as
+# PIE_MAX_SLICES, so a category's color/position never changes bucket to bucket even though the
+# pie chart's own top-N ranking is computed separately and can differ), the remainder folds into
+# one "Other" series (var(--series-other)); each segment gets a 2px var(--bg) stroke (the skill's
+# "surface gap" spec for touching stacked segments) and its own native <title> tooltip (the
+# skill's "the mark is the hit target" rule for bars -- no new JS, same no-JS-needed precedent
+# render_pie_chart()/render_bar_series_chart() already set); a legend below carries each
+# category's period total and share so nothing shown on hover is hover-only. An older raw_json
+# with only "blocked_series" (or none at all) falls through to the same "not enough history yet"
+# empty-state message rather than crashing on the missing key.
+#
+# 4.16.0 (2026-12-18) — direct operator request: per-category blocked-domain lists on the NextDNS
+# subtab, excluding Ads & Trackers / Parked Domains (too noisy to be worth a per-domain look).
+# New render_nextdns_domains_by_reason() reads the new "domains_by_reason" field
+# hermes-nextdns-report.py (1.3.0) now writes into raw_json -- one collapsed-by-default <details>
+# per category, native HTML disclosure widgets (same element mc_history_section() already uses
+# for its own "Show/Hide history" toggle), so "collapsed by default, expand on click,
+# re-collapsible" comes for free with no new JS and no CSP exception. The underlying report script
+# had to be corrected first: its own docstring claimed NextDNS's /analytics/domains endpoint has
+# no per-reason filter, which turned out to be wrong (checked against the current API docs and
+# verified live) -- `?reason=<id>&status=blocked` is real and documented.
+#
+# 4.15.0 (2026-12-18) — direct operator correction: the daily canary report was silently
+# *ignoring* honeypot probes from this fleet's own recognized systems (Spark/HomeD13/PMWin11,
+# e.g. hermes-canary-verify.py's daily reachability check) instead of surfacing them. Fixed at
+# the source (hermes-canary-report.py 1.6.0, hermes-canary-probe-report.py 1.4.0) and here: a new
+# "probed" status (hermes_security_reports_common.py 1.2.0, SECURITY_STATUS_PILL mapped to the
+# same green "r-ok" style as "ok" -- known systems checking in with zero external activity is
+# good news, not a warning) for days with recognized-system probe traffic but no external
+# activity, and a new render_canary_probes() reading the new "fleet_probes" raw_json field,
+# called for source == "canary" alongside the existing nextdns/pfsense chart calls -- same
+# established pattern, a plain list rather than a chart since this is "did the known systems
+# check in," not a trend.
+#
+# 4.14.0 (2026-12-18) — direct operator question: "does the Call Volume table in the Models &
+# Usage page reflect calls from systems like OpenCode?" It did not. read_usage_windows() read
+# usage_log in local USAGE_DB (~/.hermes/state/usage.db on this host), written only by the now
+# fully-retired V5 hermes-router.py -- confirmed live, frozen at 2026-12-15T21:06:38Z across
+# every role. The real V6 traffic path (OpenCode, PiG, hermes-presenter, hermes-status, all via
+# the dispatcher on homed13) had never written to it. Fixed at the source, not here: the
+# dispatcher itself now logs every call (infra/hermes-dispatcher/dispatcher.py 1.1.0) to its own
+# local usage_log on homed13, and exposes it over a new GET /usage/rows endpoint -- the only
+# option once the writer and this reader are two different hosts with no shared file between
+# them. read_usage_windows() now fetches raw rows from that endpoint instead of opening USAGE_DB
+# (now dead code, removed, along with its HERMES_USAGE_DB env var) and groups them in Python the
+# same way the old SQL GROUP BY did. No more silent staleness is possible: a reachable dispatcher
+# means current numbers, an unreachable one means section()'s own existing "This section is
+# unavailable" failure -- never old numbers mistaken for live ones. hermes-usage-report.py's
+# weekly digest turned out to have the identical bug (also reading the same dead local log, same
+# root cause) -- fixed the same way, see that file's own changelog; its timer is already disabled
+# fleet-wide and was left that way, not re-enabled as part of this fix.
+#
+# 4.13.0 (2026-12-18) — direct operator request, same session as 4.12.0's Security tab: charts
+# for two of its three subtabs. NextDNS gets a pie chart of block reasons and a bar chart of
+# when blocks occurred (hourly buckets, best-effort -- "if data is available" per the request,
+# since a too-new profile or a dead NextDNS endpoint just shows its own "not enough data" message
+# rather than an error); pfSense gets two 2-series day-over-day trend charts spanning this
+# source's whole retained history (blocked inbound vs. outbound, and botnet/C2 detections inbound
+# vs. outbound), independent of whichever single date the page's own picker has selected. New
+# render_pie_chart()/render_bar_series_chart()/render_multiseries_chart(), following the dataviz
+# skill throughout: the documented dark-surface categorical palette (new --series-1..6/--other
+# CSS vars) for the pie and the two multi-series charts, a legend at >=2 series, native per-mark
+# <title> hover on the pie/bar charts, and a generalized crosshair+tooltip (PAGE_SCRIPT's new
+# data-multichart handler, "one tooltip, every series") on the multi-series line charts, built as
+# a second handler alongside the existing single-series one rather than changing it. Data comes
+# from the two upstream report scripts, extended to capture what these charts need:
+# hermes-nextdns-report.py (1.2.0) now stores every block reason (previously only the security-
+# flagged ones) plus NextDNS's own /analytics/status;series hourly buckets, fetched best-effort
+# and verified live against the real API first (a settled window more than a few hours old came
+# back genuinely empty, not lagged -- this profile is only a day old, so the chart will look
+# sparse until it accumulates real history, which is expected, not a bug); hermes-pfsense-report.py
+# (1.8.0) now also surfaces lan_out_blocked_total and botnet_inbound_count/botnet_outbound_count
+# at the top level of its own json_payload (the pfSense trend chart reads 30 days of these back
+# out of hermes_security_reports_common's store, one point per day -- no new live fetch needed in
+# the UI itself). hermes_security_reports_common.py (1.1.0) gains list_reports(), a single-query
+# bulk read for that trend chart instead of looping get_report() once per date.
+#
+# 4.12.0 (2026-12-18) — direct operator request: a new major "Security" tab (/security),
+# surfacing the fleet's daily security report scripts (hermes-pfsense-report.py,
+# hermes-canary-probe-report.py, hermes-nextdns-report.py) as subtabs, read-only, via the new
+# hermes_security_reports_common shared history store. A real HTML5 date picker (min/max bound
+# to that store's own RETENTION_DAYS) lets the operator pick any day in the last 30, not just
+# ones that happen to have data -- picking an empty one is deliberate, not an edge case, so
+# render_security_report() distinguishes a future date, a date older than this feature's own
+# 2026-12-18 launch, a missing database entirely, and a genuinely-missing/failed run, each with
+# its own plain-language message instead of a raw "no rows" or a stack trace.
 #
 # 4.11.0 (2026-12-13) — S50 Build order Phase 3: wires up hermes-fitness-research.py's own
 # proposed_met_value/proposed_source_citation onto the research-request table this file already
@@ -786,7 +889,6 @@
 #   ROUTER_URL           default http://127.0.0.1:8080
 #   MEMORY_DB            default /mnt/hermes-data/memory/memory.db
 #   HERMES_RAG_DB        default /mnt/hermes-data/rag/vectors.db
-#   HERMES_USAGE_DB      default ~/.hermes/state/usage.db
 #   RAG_PORTAL_URL       default http://100.96.59.79:8093/
 #   MARKET_DB            default /mnt/hermes-data/market/market.db (same env var/default as
 #                        hermes-market-sync.py/-report.py/-gate.py — one store, read-only here)
@@ -800,6 +902,7 @@ import datetime
 import hmac
 import html
 import json
+import math
 import os
 import re
 import secrets
@@ -826,7 +929,6 @@ ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080").rstrip("/")
 MEMORY_URL = os.environ.get("MEMORY_URL", "http://127.0.0.1:8102").rstrip("/")
 MEMORY_DB = os.environ.get("MEMORY_DB", "/mnt/hermes-data/memory/memory.db")
 RAG_DB = os.environ.get("HERMES_RAG_DB", "/mnt/hermes-data/rag/vectors.db")
-USAGE_DB = os.environ.get("HERMES_USAGE_DB", str(Path.home() / ".hermes" / "state" / "usage.db"))
 RAG_PORTAL_URL = os.environ.get("RAG_PORTAL_URL", "http://100.96.59.79:8093/")
 # Prometheus/Grafana/Alertmanager (FIRMAMENT_OBSERVABILITY_PLAN.md), HomeD13, its own auth realm --
 # linked plainly like RAG_PORTAL_URL above, never iframed or proxied, for the same reason: embedding
@@ -851,6 +953,7 @@ import hermes_benchmark_common as bc  # noqa: E402
 import hermes_finance_common as finance_common  # noqa: E402
 import hermes_restaurants_common as restaurants_common  # noqa: E402
 import hermes_fitness_common as fitness_common  # noqa: E402
+import hermes_security_reports_common as security_reports  # noqa: E402
 
 NAS_HISTORY = Path("/mnt/nas2-hermes-backup/Private/Hermes/Benchmarks/history.jsonl")
 LOCAL_HISTORY = Path.home() / ".hermes" / "state" / "benchmark-history.jsonl"
@@ -934,7 +1037,13 @@ HISTORY_DAYS_OPTIONS = [(30, "1M"), (90, "3M"), (180, "6M"), (365, "1Y"), (1825,
 
 STYLE = """
 :root { --bg:#12141a; --fg:#e7e9ee; --dim:#9aa3b2; --line:#2a2f3a; --accent:#7fb2ff;
-        --bad:#ff8a80; --ok:#86e39b; --warn:#ffd479; }
+        --bad:#ff8a80; --ok:#86e39b; --warn:#ffd479;
+        /* dataviz skill's documented dark-surface categorical order (palette.md), adjacent pairs
+           validated: CVD Delta E >= 10.1, normal-vision >= 21.1. Used only by multi-series/pie
+           charts (render_pie_chart/render_multiseries_chart) -- the single-series market-history
+           line chart keeps using --accent, unchanged. */
+        --series-1:#338ced; --series-2:#e76624; --series-3:#00a888; --series-4:#d28e05;
+        --series-5:#e24d8b; --series-6:#0aac23; --series-other:#5b6474; }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 system-ui,-apple-system,
        "Segoe UI",Roboto,sans-serif; }
@@ -964,6 +1073,9 @@ code,.mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; f
 .mode-tabs a { color:var(--dim); text-decoration:none; margin-right:16px; }
 .mode-tabs a:hover { text-decoration:underline; }
 .mode-tabs span.active { color:var(--accent); font-weight:600; margin-right:16px; }
+.report-text { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px;
+                white-space:pre-wrap; background:#1b1f27; border:1px solid var(--line);
+                border-radius:4px; padding:12px 14px; max-width:110ch; overflow-x:auto; }
 table.worksheet-bucket { margin-bottom:6px; }
 table.worksheet-bucket th { font-size:13px; }
 td.indent { padding-left:26px; color:var(--dim); }
@@ -1013,12 +1125,23 @@ footer { color:var(--dim); padding:18px 20px; border-top:1px solid var(--line); 
              padding:4px 8px; font-size:12px; white-space:nowrap; pointer-events:none; }
 .chart-stats { display:flex; gap:22px; margin:4px 0 14px; font-size:13px; flex-wrap:wrap; }
 .chart-stats b { font-variant-numeric:tabular-nums; }
+.chart-legend { display:flex; gap:16px; flex-wrap:wrap; margin:8px 0 2px; font-size:12px; }
+.chart-legend span { display:inline-flex; align-items:center; gap:6px; }
+.chart-legend .swatch { width:10px; height:10px; border-radius:2px; display:inline-block; }
+.chart-legend .swatch.line { height:2px; border-radius:1px; }
+.pie-row { display:flex; gap:24px; flex-wrap:wrap; align-items:flex-start; margin:8px 0; }
+.bar-wrap, .multi-wrap { position:relative; max-width:780px; }
+.bar-wrap svg, .multi-wrap svg { width:100%; height:auto; display:block; }
+.bar-wrap rect[data-bar]:hover, .pie-row path[data-wedge]:hover { opacity:.82; cursor:default; }
+.multi-tip { text-align:left; }
+.multi-tip div, .multi-tip span { display:block; margin:1px 0; }
 """
 
 NAV = [("/", "Home"), ("/models", "Models &amp; usage"),
        ("/benchmarks", "Benchmark results"), ("/highlights", "Topic highlights"),
        ("/recommendations", "Recommendations"),
        ("/market", "Market Watch"), ("/status", "System status and health"),
+       ("/security", "Security"),
        ("/budget", "Budget"), ("/restaurants", "Restaurants"), ("/fitness", "Fitness")]
 
 
@@ -1156,6 +1279,60 @@ document.addEventListener('mousemove', function (e) {
   tip.textContent = p[2] + ': ' + p[3];
   tip.style.display = 'block';
   tip.style.left = ((p[0] / vb.width) * rect.width) + 'px';
+});
+// Security tab's 2-series day-indexed charts (dataviz skill: "one tooltip, every series" --
+// the pointer never has to land on a specific line to get a value). Same pre-computed-coordinates
+// approach as the single-series handler above, generalized: data-multichart-points carries one
+// x per day plus, per series, a y per day and the already-formatted value string; every series'
+// dot and tooltip row update together off the single nearest-x lookup.
+function hideMultiTip(wrap) {
+  var cross = wrap.querySelector('[data-mcross]'); if (cross) { cross.style.display = 'none'; }
+  wrap.querySelectorAll('[data-mdot]').forEach(function (d) { d.style.display = 'none'; });
+  var tip = wrap.querySelector('[data-mtip]'); if (tip) { tip.style.display = 'none'; }
+}
+document.addEventListener('mousemove', function (e) {
+  var wrap = e.target.closest('[data-multichart]');
+  document.querySelectorAll('[data-multichart]').forEach(function (w) {
+    if (w !== wrap) { hideMultiTip(w); }
+  });
+  if (!wrap) { return; }
+  var svg = wrap.querySelector('svg');
+  var data = JSON.parse(wrap.querySelector('[data-multichart-points]').textContent);
+  var xs = data.xs;
+  if (!xs.length) { return; }
+  var rect = svg.getBoundingClientRect();
+  var vb = svg.viewBox.baseVal;
+  var px = (e.clientX - rect.left) * (vb.width / rect.width);
+  var lo = 0, hi = xs.length - 1;
+  while (lo < hi) {
+    var mid = (lo + hi) >> 1;
+    if (xs[mid] < px) { lo = mid + 1; } else { hi = mid; }
+  }
+  if (lo > 0 && Math.abs(xs[lo - 1] - px) < Math.abs(xs[lo] - px)) { lo -= 1; }
+  var cross = wrap.querySelector('[data-mcross]');
+  cross.setAttribute('x1', xs[lo]); cross.setAttribute('x2', xs[lo]);
+  cross.style.display = 'block';
+  var dots = wrap.querySelectorAll('[data-mdot]');
+  var tip = wrap.querySelector('[data-mtip]');
+  tip.textContent = '';
+  var head = document.createElement('div');
+  head.textContent = data.labels[lo];  // dataviz skill: labels are untrusted -- textContent, never innerHTML
+  tip.appendChild(head);
+  data.series.forEach(function (s, i) {
+    dots[i].setAttribute('cx', xs[lo]); dots[i].setAttribute('cy', s.ys[lo]);
+    dots[i].style.display = 'block';
+    var row = document.createElement('span');
+    var sw = document.createElement('span');
+    sw.className = 'swatch line'; sw.style.background = s.color;
+    var b = document.createElement('b');
+    b.textContent = s.vals[lo];
+    row.appendChild(sw);
+    row.appendChild(document.createTextNode(s.label + ': '));
+    row.appendChild(b);
+    tip.appendChild(row);
+  });
+  tip.style.display = 'block';
+  tip.style.left = ((xs[lo] / vb.width) * rect.width) + 'px';
 });
 // Approximate distance on any address carrying real coordinates (Restaurants' Manage/Discovery
 // tabs, direct operator request: "in any UI showing the address, show the approximate distance
@@ -1303,7 +1480,7 @@ def page_home():
          "and AI-hardware watchlists and any tag candidate the LLM-judged scout (S38h) has "
          "proposed and is awaiting a human reply on. Read-only."),
         ("System status and health", "/status",
-         "Spark/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
+         "Spark1/Spark2/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
          "and inter-node-comms status, from hermes-fleet-health.py's daily rollup (S45). As fresh "
          "as that run's own last 06:00 pass. Read-only."),
         ("Observability (Grafana)", GRAFANA_URL,
@@ -1354,28 +1531,47 @@ def render_models():
     return table(["role", "owned by", "description", ""], rows)
 
 
+def fetch_usage_rows(start_iso, end_iso):
+    """Raw rows for [start_iso, end_iso), fetched live from the V6 dispatcher's own
+    GET /usage/rows -- the exact shape hermes_usage_log.fetch_range() already returns. There is
+    no local copy and no fallback: the dispatcher (homed13) is the only process that ever sees a
+    real chat-completions call from any caller (OpenCode, PiG, hermes-presenter, hermes-status,
+    ...), so as of 4.14.0 it is also the only place a usage log can be written, and this file and
+    that log live on two different hosts with no file between them to share. A failure here
+    raises, same as read_router_models() -- section() renders "This section is unavailable"
+    rather than a second, silently stale table."""
+    req = urllib.request.Request(
+        f"{ROUTER_URL}/usage/rows?{urllib.parse.urlencode({'start': start_iso, 'end': end_iso})}")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode())
+
+
 def read_usage_windows(days=USAGE_WINDOW_DAYS):
-    """Two trailing windows, counted in SQL. Deliberately no LLM call anywhere near this page:
-    `hermes-usage-report.py`'s own header gives the reason — a router call made to narrate usage
-    would itself be logged, skewing the exact number being reported. Plain counts need no
-    narration a human cannot read directly."""
+    """Two trailing windows, grouped in Python from raw rows fetched over fetch_usage_rows() --
+    the dispatcher has no SQL GROUP BY surface of its own, just fetch_range()'s raw rows, so the
+    grouping this used to do in SQL happens here instead. Deliberately no LLM call anywhere near
+    this page: `hermes-usage-report.py`'s own header gives the reason — a router call made to
+    narrate usage would itself be logged, skewing the exact number being reported. Plain counts
+    need no narration a human cannot read directly."""
     now = datetime.datetime.now(datetime.timezone.utc)
     cuts = [(now - datetime.timedelta(days=days)).isoformat(),
             (now - datetime.timedelta(days=2 * days)).isoformat()]
-    conn = ro_sqlite(USAGE_DB)
-    try:
-        def window(lo, hi):
-            sql = ("SELECT role, count(*) n, sum(status!='ok') bad, "
-                   "       avg(latency_ms) lat, sum(COALESCE(total_tokens,0)) tok "
-                   "FROM usage_log WHERE ts >= ?")
-            params = [lo]
-            if hi:
-                sql += " AND ts < ?"
-                params.append(hi)
-            return {r["role"]: dict(r) for r in conn.execute(sql + " GROUP BY role", params)}
-        return window(cuts[0], None), window(cuts[1], cuts[0])
-    finally:
-        conn.close()
+    rows = fetch_usage_rows(cuts[1], now.isoformat())
+
+    def window(lo, hi):
+        grouped = {}
+        for r in rows:
+            if not (lo <= r["ts"] < hi):
+                continue
+            g = grouped.setdefault(r["role"], {"n": 0, "bad": 0, "lat_sum": 0, "tok": 0})
+            g["n"] += 1
+            g["bad"] += r["status"] != "ok"
+            g["lat_sum"] += r["latency_ms"] or 0
+            g["tok"] += r["total_tokens"] or 0
+        return {role: {"n": g["n"], "bad": g["bad"],
+                        "lat": (g["lat_sum"] / g["n"]) if g["n"] else 0, "tok": g["tok"]}
+                for role, g in grouped.items()}
+    return window(cuts[0], now.isoformat()), window(cuts[1], cuts[0])
 
 
 def render_usage():
@@ -1407,9 +1603,12 @@ def page_models():
                    "every role fleet-wide. No cache and no copy of this data is kept here.",
                    render_models)
     body += section("Call volume",
-                    "Two trailing windows from the usage log, counted in SQL. No commentary, "
-                    "deliberately: a router call made to narrate usage would itself be logged "
-                    "and skew the number being reported.",
+                    "Two trailing windows, read live from the V6 dispatcher's own usage log "
+                    f'(<span class="mono">{esc(ROUTER_URL)}/usage/rows</span>) and grouped here. '
+                    "No commentary, deliberately: a router call made to narrate usage would "
+                    "itself be logged and skew the number being reported. If the dispatcher is "
+                    "unreachable this section says so plainly rather than showing a number that "
+                    "looks current but isn't.",
                     render_usage)
     return shell("Models and usage", body)
 
@@ -2273,6 +2472,294 @@ def render_history_chart(points):
             f'<script type="application/json" data-chart-points>{points_json}</script>')
 
 
+PIE_COLORS = ["var(--series-1)", "var(--series-2)", "var(--series-3)",
+              "var(--series-4)", "var(--series-5)", "var(--series-6)"]
+PIE_MAX_SLICES = 6  # past this, fold into "Other" -- dataviz skill: a pie's slices are all mutually
+                     # adjacent on screen, not just neighbor-to-neighbor like a sorted stacked bar,
+                     # so it stays inside the categorical palette's own documented slot budget.
+
+
+def render_pie_chart(slices, unit_label="queries"):
+    """slices: [(label, value), ...], already sorted descending by value. Past PIE_MAX_SLICES,
+    the remainder folds into one "Other" wedge (dataviz skill's categorical-palette cap) rather
+    than cycling colors or growing the legend without bound. Plain pie, not donut -- that's what
+    was asked for. Native per-wedge <title> is the hover layer here (dataviz skill: "the mark is
+    the hit target" on a bar/cell/wedge) -- no JS needed for a chart this simple, and every value
+    a hover would show is already in the legend beside it, so nothing is hover-only."""
+    total = sum(v for _l, v in slices)
+    if not slices or total <= 0:
+        return '<p class="empty">No block-reason data for this run.</p>'
+
+    shown = list(slices[:PIE_MAX_SLICES])
+    rest = slices[PIE_MAX_SLICES:]
+    if rest:
+        shown.append(("Other", sum(v for _l, v in rest)))
+
+    size, r = 200, 92
+    cx = cy = size / 2
+    wedges, legend = [], []
+    angle = -90.0  # start at 12 o'clock
+    for i, (label, value) in enumerate(shown):
+        is_other = bool(rest) and i == len(shown) - 1
+        color = "var(--series-other)" if is_other else PIE_COLORS[i]
+        pct = value / total * 100
+        sweep = value / total * 360
+        if len(shown) == 1:
+            wedges.append(f'<circle data-wedge cx="{cx}" cy="{cy}" r="{r}" fill="{color}">'
+                           f'<title>{esc(label)}: {value:,} {esc(unit_label)} (100.0%)</title></circle>')
+        else:
+            a0, a1 = math.radians(angle), math.radians(angle + sweep)
+            x0, y0 = cx + r * math.cos(a0), cy + r * math.sin(a0)
+            x1, y1 = cx + r * math.cos(a1), cy + r * math.sin(a1)
+            large = 1 if sweep > 180 else 0
+            d = f"M{cx},{cy} L{x0:.2f},{y0:.2f} A{r},{r} 0 {large},1 {x1:.2f},{y1:.2f} Z"
+            wedges.append(f'<path data-wedge d="{d}" fill="{color}" stroke="var(--bg)" '
+                           f'stroke-width="1.5"><title>{esc(label)}: {value:,} {esc(unit_label)} '
+                           f'({pct:.1f}%)</title></path>')
+        angle += sweep
+        legend.append(f'<span><span class="swatch" style="background:{color}"></span>'
+                       f'{esc(label)}: <b>{value:,}</b> ({pct:.1f}%)</span>')
+
+    svg = f'<svg viewBox="0 0 {size} {size}" xmlns="http://www.w3.org/2000/svg">{"".join(wedges)}</svg>'
+    return (f'<div class="pie-row"><div style="width:{size}px;flex:0 0 auto">{svg}</div>'
+            f'<div class="chart-legend" style="flex-direction:column">{"".join(legend)}</div></div>')
+
+
+def render_bar_series_chart(points, unit_label="blocked"):
+    """points: [(iso_time_str, value), ...] ascending, already bucketed server-side (e.g. hourly).
+    Bars baseline at zero (a count, not a price) -- no autoscaled minimum. Native per-bar <title>
+    plus a CSS :hover opacity change is the hover layer (dataviz skill: "the mark is the hit
+    target" on bars; no crosshair needed, each bar is its own target)."""
+    if not points:
+        return ('<p class="empty">Not enough time-bucketed history yet for this chart -- this '
+                'profile may be too new, or NextDNS has not finished bucketing this window. Check '
+                'back after a few more scheduled runs.</p>')
+
+    width, height = 760, 220
+    x0, x1 = 44, width - 10
+    y0, y1 = 10, height - 28
+    values = [v for _t, v in points]
+    vmax = max(values) or 1
+    n = len(points)
+    gap = 2
+    bw = max((x1 - x0) / n - gap, 1)
+
+    bars = []
+    for i, (t, v) in enumerate(points):
+        bx = x0 + i * (x1 - x0) / n
+        bh = (v / vmax) * (y1 - y0)
+        by = y1 - bh
+        local = when(t)
+        bars.append(f'<rect data-bar x="{bx:.1f}" y="{by:.1f}" width="{bw:.1f}" '
+                     f'height="{max(bh, 0.5):.1f}" fill="var(--accent)" rx="1">'
+                     f'<title>{esc(local)}: {v:,} {esc(unit_label)}</title></rect>')
+
+    grid_html = []
+    for k in range(3):
+        gy = y0 + (y1 - y0) * k / 2
+        gv = vmax - vmax * k / 2
+        grid_html.append(f'<line x1="{x0}" x2="{x1}" y1="{gy:.1f}" y2="{gy:.1f}" '
+                          f'stroke="var(--line)" stroke-width="1"/>')
+        grid_html.append(f'<text x="{x0 - 6}" y="{gy:.1f}" text-anchor="end" '
+                          f'dominant-baseline="middle" fill="var(--dim)" font-size="10">'
+                          f'{gv:,.0f}</text>')
+
+    tick_count = min(6, n)
+    axis_html = []
+    for t_i in range(tick_count):
+        i = 0 if tick_count <= 1 else round(t_i * (n - 1) / (tick_count - 1))
+        bx = x0 + i * (x1 - x0) / n + bw / 2
+        label = when(points[i][0])[-5:]  # "HH:MM" off the end of when()'s "YYYY-MM-DD HH:MM"
+        axis_html.append(f'<text x="{bx:.1f}" y="{height - 8}" text-anchor="middle" '
+                          f'fill="var(--dim)" font-size="10">{esc(label)}</text>')
+
+    svg = (f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg">'
+           + "".join(grid_html) + "".join(bars) + "".join(axis_html) + '</svg>')
+    return f'<div class="bar-wrap">{svg}</div>'
+
+
+STACKED_BAR_MAX_SERIES = 6  # dataviz skill's categorical-palette slot budget -- same reasoning as
+                             # PIE_MAX_SLICES above, applied by total volume across the whole
+                             # period rather than per-bucket, so a category keeps the same
+                             # color/stack position on every bar (dataviz skill: "color follows
+                             # the entity, never its rank").
+
+
+def render_stacked_bar_chart(times, reasons, unit_label="blocked"):
+    """times: [iso_time_str, ...] ascending (hourly buckets). reasons: [{"id", "name",
+    "queries": [...]}, ...] each aligned to `times`. Direct operator request: "a stacked bar
+    showing why each block of sites was blocked" -- replaces the single-series "when blocks
+    occurred" bar with one segment per reason. Stacks the top STACKED_BAR_MAX_SERIES categories by
+    total volume across the whole period (same cap/reasoning as render_pie_chart()'s own
+    PIE_MAX_SLICES), folding the remainder into one "Other" series per bucket. Stack order is
+    fixed by that same total ranking and never changes bucket to bucket, so a category's color and
+    position stay stable across the whole chart. Each segment carries a 2px surface-color stroke
+    (dataviz skill's "surface gap" spec for touching stacked segments) and its own native <title>
+    (dataviz skill: "the mark is the hit target" on bars -- no JS needed, same reasoning
+    render_bar_series_chart()/render_pie_chart() already use); the legend below carries each
+    category's own period total and share, so nothing shown on hover is hover-only."""
+    if not times or not reasons:
+        return ('<p class="empty">Not enough time-bucketed history yet for this chart -- this '
+                'profile may be too new, or NextDNS has not finished bucketing this window. Check '
+                'back after a few more scheduled runs.</p>')
+
+    n = len(times)
+    ranked = sorted(reasons, key=lambda r: -sum(r.get("queries") or [0] * n))
+    shown, rest = ranked[:STACKED_BAR_MAX_SERIES], ranked[STACKED_BAR_MAX_SERIES:]
+
+    stack = [(r.get("name") or r.get("id") or "?", PIE_COLORS[i], list(r.get("queries") or [0] * n))
+              for i, r in enumerate(shown)]
+    if rest:
+        other_vals = [sum((r.get("queries") or [0] * n)[i] for r in rest) for i in range(n)]
+        if any(other_vals):
+            stack.append(("Other", "var(--series-other)", other_vals))
+
+    bucket_totals = [sum(vals[i] for _l, _c, vals in stack) for i in range(n)]
+    if not any(bucket_totals):
+        return ('<p class="empty">Not enough time-bucketed history yet for this chart -- this '
+                'profile may be too new, or NextDNS has not finished bucketing this window. Check '
+                'back after a few more scheduled runs.</p>')
+
+    width, height = 760, 240
+    x0, x1 = 44, width - 10
+    y0, y1 = 10, height - 28
+    vmax = max(bucket_totals) or 1
+    gap = 2
+    bw = max((x1 - x0) / n - gap, 1)
+
+    bars = []
+    for i, t in enumerate(times):
+        bx = x0 + i * (x1 - x0) / n
+        local = when(t)
+        bucket_total = bucket_totals[i]
+        cum = 0
+        for label, color, vals in stack:
+            v = vals[i]
+            if v <= 0:
+                continue
+            by_bottom = y1 - (cum / vmax) * (y1 - y0)
+            by_top = y1 - ((cum + v) / vmax) * (y1 - y0)
+            seg_h = by_bottom - by_top
+            pct = (v / bucket_total * 100) if bucket_total else 0.0
+            bars.append(f'<rect data-bar x="{bx:.1f}" y="{by_top:.1f}" width="{bw:.1f}" '
+                         f'height="{max(seg_h, 0.5):.1f}" fill="{color}" stroke="var(--bg)" '
+                         f'stroke-width="2"><title>{esc(local)}: {esc(label)} — {v:,} '
+                         f'{esc(unit_label)} ({pct:.1f}% of this hour)</title></rect>')
+            cum += v
+
+    grid_html = []
+    for k in range(3):
+        gy = y0 + (y1 - y0) * k / 2
+        gv = vmax - vmax * k / 2
+        grid_html.append(f'<line x1="{x0}" x2="{x1}" y1="{gy:.1f}" y2="{gy:.1f}" '
+                          f'stroke="var(--line)" stroke-width="1"/>')
+        grid_html.append(f'<text x="{x0 - 6}" y="{gy:.1f}" text-anchor="end" '
+                          f'dominant-baseline="middle" fill="var(--dim)" font-size="10">'
+                          f'{gv:,.0f}</text>')
+
+    tick_count = min(6, n)
+    axis_html = []
+    for t_i in range(tick_count):
+        i = 0 if tick_count <= 1 else round(t_i * (n - 1) / (tick_count - 1))
+        bx = x0 + i * (x1 - x0) / n + bw / 2
+        label = when(times[i])[-5:]  # "HH:MM" off the end of when()'s "YYYY-MM-DD HH:MM"
+        axis_html.append(f'<text x="{bx:.1f}" y="{height - 8}" text-anchor="middle" '
+                          f'fill="var(--dim)" font-size="10">{esc(label)}</text>')
+
+    grand_total = sum(bucket_totals) or 1
+    legend = []
+    for label, color, vals in stack:
+        total = sum(vals)
+        pct = total / grand_total * 100
+        legend.append(f'<span><span class="swatch" style="background:{color}"></span>'
+                       f'{esc(label)}: <b>{total:,}</b> ({pct:.1f}%)</span>')
+
+    svg = (f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg">'
+           + "".join(grid_html) + "".join(bars) + "".join(axis_html) + '</svg>')
+    return (f'<div class="chart-legend">{"".join(legend)}</div>'
+            f'<div class="bar-wrap">{svg}</div>')
+
+
+def render_multiseries_chart(dates, series):
+    """dates: [iso_date, ...] ascending. series: [{"label": str, "color_var": "--series-1",
+    "values": [...]}, ...] each aligned to `dates`, same unit, one shared y-axis -- the point of
+    plotting them together is comparing them, and splitting into separate axes would defeat that
+    (dataviz skill: two charts only when the measures are of genuinely different scale/units,
+    which "count vs. count" is not). Legend is mandatory at >=2 series; hover shows every series
+    at the nearest date in one tooltip (PAGE_SCRIPT's data-multichart handler)."""
+    if not dates or not series:
+        return '<p class="empty">No history recorded for this chart yet.</p>'
+    # An all-zero series is real data (e.g. "nothing was blocked that day"), not missing data --
+    # it renders as a flat line at the baseline, same as any other value. Caught live: the first
+    # version of this guard treated all-zero the same as no-data-at-all, which mislabeled a
+    # genuinely good-news day ("1 day on file, zero blocked") as "no history recorded for this
+    # chart yet" -- actively wrong, not just unhelpful.
+
+    width, height = 760, 260
+    x0, x1 = 50, width - 10
+    y0, y1 = 10, height - 26
+    n = len(dates)
+
+    all_vals = [v for s in series for v in s["values"]]
+    vmax = max(all_vals) if any(all_vals) else 1
+    vmax_p = vmax * 1.08 or 1
+
+    def xf(i):
+        return x0 if n <= 1 else x0 + (x1 - x0) * i / (n - 1)
+
+    def yf(v):
+        return y1 - (v / vmax_p) * (y1 - y0)
+
+    grid_html = []
+    for k in range(5):
+        gy = y0 + (y1 - y0) * k / 4
+        gv = vmax_p - vmax_p * k / 4
+        grid_html.append(f'<line x1="{x0}" x2="{x1}" y1="{gy:.1f}" y2="{gy:.1f}" '
+                          f'stroke="var(--line)" stroke-width="1"/>')
+        grid_html.append(f'<text x="{x0 - 8}" y="{gy:.1f}" text-anchor="end" '
+                          f'dominant-baseline="middle" fill="var(--dim)" font-size="10">'
+                          f'{gv:,.0f}</text>')
+
+    tick_count = min(6, n)
+    axis_html = []
+    for t in range(tick_count):
+        i = 0 if tick_count <= 1 else round(t * (n - 1) / (tick_count - 1))
+        label = datetime.date.fromisoformat(dates[i]).strftime("%b %d")
+        axis_html.append(f'<text x="{xf(i):.1f}" y="{height - 6}" text-anchor="middle" '
+                          f'fill="var(--dim)" font-size="10">{esc(label)}</text>')
+
+    paths, dots, legend = [], [], []
+    for s in series:
+        path_d = "M " + " L ".join(f"{xf(i):.1f},{yf(v):.1f}" for i, v in enumerate(s["values"]))
+        color = f'var({s["color_var"]})'
+        paths.append(f'<path d="{path_d}" fill="none" stroke="{color}" stroke-width="2" '
+                      f'stroke-linecap="round" stroke-linejoin="round"/>')
+        dots.append(f'<circle data-mdot r="3" fill="{color}" style="display:none"/>')
+        legend.append(f'<span><span class="swatch line" style="background:{color}"></span>'
+                       f'{esc(s["label"])}</span>')
+
+    mchart_json = json.dumps({
+        "xs": [round(xf(i), 1) for i in range(n)],
+        "labels": [datetime.date.fromisoformat(d).strftime("%Y-%m-%d") for d in dates],
+        "series": [
+            {"label": s["label"], "color": f'var({s["color_var"]})',
+             "ys": [round(yf(v), 1) for v in s["values"]],
+             "vals": [f"{v:,}" for v in s["values"]]}
+            for s in series
+        ],
+    }).replace("</", "<\\/")
+
+    svg = (f'<svg viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg">'
+           + "".join(grid_html) + "".join(paths) + "".join(axis_html)
+           + f'<line data-mcross x1="0" x2="0" y1="{y0}" y2="{y1}" stroke="var(--dim)" '
+             f'stroke-width="1" stroke-dasharray="2,2" style="display:none"/>'
+           + "".join(dots) + '</svg>')
+    return (f'<div class="chart-legend">{"".join(legend)}</div>'
+            f'<div class="multi-wrap" data-multichart>{svg}'
+            f'<div class="chart-tip multi-tip" data-mtip></div></div>'
+            f'<script type="application/json" data-multichart-points>{mchart_json}</script>')
+
+
 def render_market_history(ticker, days):
     conn = ro_sqlite(MARKET_DB)
     try:
@@ -2602,7 +3089,7 @@ def render_embed_backlog():
 def page_system_status(query):
     body = section(
         "System status and health",
-        "Spark/Amy/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
+        "Spark1/Spark2/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
         "and inter-node-comms status (S45) — read straight from "
         "<span class=\"mono\">hermes-fleet-health.py</span>'s own daily JSON snapshot, the same "
         "data its email already carries. This page is never fresher than that snapshot's last "
@@ -3907,6 +4394,216 @@ def page_fitness(query=None):
     return shell("Fitness", body)
 
 
+# ── Security (2026-12-18, direct operator request): a read-only history viewer over the daily
+# security report scripts' own output -- hermes-pfsense-report.py, hermes-canary-probe-report.py,
+# hermes-nextdns-report.py -- each of which now writes its own run into
+# hermes_security_reports_common's shared sqlite store instead of (or alongside) only emailing
+# it. 30 days of history, matching that store's own RETENTION_DAYS, with a real HTML5 date
+# picker rather than a dropdown limited to dates that happen to have data -- picking an empty day
+# is the whole point of the "intelligent missing-data message" requirement this was built to.
+# ────────────────────────────────────────────────────────────────────────────────────────────
+
+SECURITY_UNIT_NAMES = {
+    "pfsense": "hermes-pfsense-report", "canary": "hermes-canary-probe-report",
+    "nextdns": "hermes-nextdns-report",
+}
+SECURITY_STATUS_PILL = {"ok": "r-ok", "quiet": "r-warn", "probed": "r-ok", "error": "r-bad"}
+
+
+def render_security_report(source, report_date, today_iso):
+    row = security_reports.get_report(source, report_date)
+    if row is None:
+        label = security_reports.SOURCE_LABELS[source]
+        unit = SECURITY_UNIT_NAMES[source]
+        if report_date > today_iso:
+            return '<p class="empty">That date is in the future -- nothing to show yet.</p>'
+        if not security_reports.db_exists():
+            return (f'<p class="empty">No security reports have been recorded yet -- this '
+                     f'history view started on {esc(security_reports.FIRST_TRACKED_DATE)}; '
+                     f'check back after the next scheduled run.</p>')
+        if report_date < security_reports.FIRST_TRACKED_DATE:
+            return (f'<p class="empty">No {esc(label)} report is on file for '
+                     f'{esc(report_date)} -- this history view only started recording on '
+                     f'{esc(security_reports.FIRST_TRACKED_DATE)}, so nothing from before that '
+                     f'date was ever captured.</p>')
+        return (f'<p class="empty">No {esc(label)} report was recorded for {esc(report_date)}. '
+                f'If that date is today or very recent, the scheduled job may not have run yet. '
+                f'Otherwise it most likely failed before it could log a result -- check '
+                f'<span class="mono">journalctl -u {esc(unit)}.service</span> for that date to '
+                f'see what happened.</p>')
+
+    pill_class = SECURITY_STATUS_PILL.get(row["status"], "")
+    out = [f'<p><span class="pill {pill_class}">{esc(row["status"])}</span> '
+           f'<span class="note">generated {esc(when(row["generated_at"]))}</span></p>']
+    if row["ai_analysis"]:
+        out.append(f'<div class="note"><b>AI brief:</b> {esc(row["ai_analysis"])}</div>')
+    if row["summary_text"]:
+        out.append(f'<div class="report-text">{esc(row["summary_text"])}</div>')
+    else:
+        out.append('<p class="empty">Nothing else was recorded for this run.</p>')
+
+    if source == "nextdns":
+        out.append(render_nextdns_charts(row))
+    if source == "canary":
+        out.append(render_canary_probes(row))
+
+    return "".join(out)
+
+
+def render_canary_probes(row):
+    """Direct operator correction: honeypot events from this fleet's own recognized systems
+    (Spark/HomeD13/PMWin11) used to be silently dropped before this report ever saw them
+    (hermes-canary-report.py's own IGNORED_SRCS filter) -- surfaced instead, distinctly, as
+    "probes," not folded into the generic quiet/ok text above nor into any external-IP
+    investigation. Reads the "fleet_probes" field hermes-canary-report.py 1.6.0 /
+    hermes-canary-probe-report.py 1.4.0 now carry through raw_json -- same mechanism nextdns/
+    pfsense already use for their own chart data."""
+    try:
+        payload = json.loads(row["raw_json"]) if row["raw_json"] else {}
+    except (ValueError, TypeError):
+        payload = {}
+    fleet_probes = payload.get("fleet_probes") or {}
+    if not fleet_probes:
+        return ""
+    out = ['<h3 class="mkt-sec">Verification probes (recognized systems)</h3>',
+           '<p class="note">Honeypot connections from this fleet&#39;s own systems -- e.g. '
+           'hermes-canary-verify.py&#39;s daily reachability check -- never investigated as a '
+           'threat.</p>', '<ul>']
+    for ip, events in sorted(fleet_probes.items(), key=lambda kv: -len(kv[1])):
+        out.append(f'<li><span class="mono">{esc(ip)}</span> — {len(events)} event(s)</li>')
+    out.append('</ul>')
+    return "".join(out)
+
+
+def render_nextdns_charts(row):
+    """Direct operator request: "a piechart showing reasons blocked" and "a time-series graph,
+    if data is available, on when blocked sites occurred" -- both read from this one day's own
+    raw_json, not a live API call, same read-only contract as the rest of this page. The
+    time-series chart (1.4.0 direct operator follow-up: "showing why each block ... was blocked")
+    reads the newer "reasons_series" field (hermes-nextdns-report.py 1.4.0) as a stacked bar;
+    an older row recorded before that field existed (or "blocked_series", the single-series
+    field it replaced) falls through render_stacked_bar_chart()'s own empty-data message rather
+    than crashing on a missing key."""
+    try:
+        payload = json.loads(row["raw_json"]) if row["raw_json"] else {}
+    except (ValueError, TypeError):
+        payload = {}
+    reasons = [(r.get("name") or r.get("id") or "?", r.get("queries", 0))
+               for r in payload.get("reasons", [])]
+    rs = payload.get("reasons_series") or {}
+
+    out = ['<h3 class="mkt-sec">Block reasons</h3>', render_pie_chart(reasons)]
+    out.append('<h3 class="mkt-sec">When blocks occurred, by reason</h3>')
+    out.append(render_stacked_bar_chart(rs.get("times") or [], rs.get("reasons") or []))
+    out.append(render_nextdns_domains_by_reason(payload))
+    return "".join(out)
+
+
+def render_nextdns_domains_by_reason(payload):
+    """Direct operator request: a per-category blocked-domain list, excluding the two noisy
+    categories (Ads & Trackers, Parked Domains) that hermes-nextdns-report.py (1.3.0) already
+    drops from "domains_by_reason" before it ever reaches raw_json. One collapsed-by-default
+    <details> per category -- plain HTML disclosure widgets, same element this page's own
+    mc_history_section() already uses for "Show/Hide history" -- gives the "collapsed by default,
+    expand on click, re-collapsible" behavior natively, no JS and no CSP exception needed."""
+    entries = payload.get("domains_by_reason") or []
+    out = ['<h3 class="mkt-sec">Blocked domains by category '
+           '<span class="note">(excludes Ads &amp; Trackers, Parked Domains)</span></h3>']
+    if not entries:
+        out.append('<p class="empty">No blocked domains outside Ads & Trackers / Parked Domains '
+                    'this period.</p>')
+        return "".join(out)
+    for r in entries:
+        name = esc(r.get("name") or r.get("id") or "?")
+        queries = r.get("queries", 0)
+        domains = r.get("domains") or []
+        out.append(f'<details><summary>{name} ({queries}x, {len(domains)} domain(s))</summary>')
+        if not domains:
+            out.append('<p class="empty">(domain breakdown unavailable for this run)</p>')
+        else:
+            out.append("<ul>")
+            for d in sorted(domains, key=lambda x: -x.get("queries", 0)):
+                out.append(f'<li><span class="mono">{esc(d.get("domain", ""))}</span> — '
+                            f'{d.get("queries", 0)}x</li>')
+            out.append("</ul>")
+        out.append("</details>")
+    return "".join(out)
+
+
+def render_pfsense_trend_charts():
+    """Direct operator request: "time series graphs for blocked inbound and outbound, and for
+    detected botnet connections (inbound/outbound)." Spans this source's whole retained history
+    (hermes_security_reports_common's own RETENTION_DAYS), independent of whichever single date
+    the page's own date picker has selected -- a trend is the point, not one day's snapshot."""
+    rows = security_reports.list_reports("pfsense")
+    payloads = []
+    for r in rows:
+        try:
+            payloads.append((r["report_date"], json.loads(r["raw_json"]) if r["raw_json"] else {}))
+        except (ValueError, TypeError):
+            payloads.append((r["report_date"], {}))
+    if not payloads:
+        return '<p class="empty">No pfSense history recorded yet for a trend chart.</p>'
+
+    dates = [d for d, _p in payloads]
+    blocked_in = [p.get("wan_in_blocked_total") or 0 for _d, p in payloads]
+    blocked_out = [p.get("lan_out_blocked_total") or 0 for _d, p in payloads]
+    botnet_in = [p.get("botnet_inbound_count") or 0 for _d, p in payloads]
+    botnet_out = [p.get("botnet_outbound_count") or 0 for _d, p in payloads]
+
+    out = [f'<h3 class="mkt-sec">Blocked connections ({len(dates)} day(s) on file)</h3>']
+    out.append(render_multiseries_chart(dates, [
+        {"label": "WAN inbound blocked", "color_var": "--series-1", "values": blocked_in},
+        {"label": "LAN→external blocked", "color_var": "--series-2", "values": blocked_out},
+    ]))
+    out.append(f'<h3 class="mkt-sec">Botnet/C2 detections ({len(dates)} day(s) on file)</h3>')
+    out.append(render_multiseries_chart(dates, [
+        {"label": "Inbound matches", "color_var": "--series-1", "values": botnet_in},
+        {"label": "Outbound matches", "color_var": "--series-2", "values": botnet_out},
+    ]))
+    return "".join(out)
+
+
+def page_security(query=None):
+    query = query or {}
+    source = (query.get("report") or [""])[0]
+    if source not in security_reports.SOURCES:
+        source = security_reports.SOURCES[0]
+
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    min_date = today - datetime.timedelta(days=security_reports.RETENTION_DAYS - 1)
+    raw_date = (query.get("date") or [""])[0]
+    try:
+        report_date = datetime.date.fromisoformat(raw_date).isoformat() if raw_date else today.isoformat()
+    except ValueError:
+        report_date = today.isoformat()
+
+    tabs = ['<p class="mode-tabs">']
+    for s in security_reports.SOURCES:
+        label = esc(security_reports.SOURCE_LABELS[s])
+        if s == source:
+            tabs.append(f'<span class="active">{label}</span>')
+        else:
+            tabs.append(f'<a href="/security?report={s}&date={esc(report_date)}">{label}</a>')
+    tabs.append('</p>')
+
+    picker = (
+        '<form method="get" style="display:inline">'
+        f'<input type="hidden" name="report" value="{esc(source)}">'
+        f'<input type="date" name="date" value="{esc(report_date)}" '
+        f'min="{esc(min_date.isoformat())}" max="{esc(today.isoformat())}"> '
+        '<button type="submit">Show</button></form>'
+        f' <a href="/security?report={esc(source)}&date={esc(today.isoformat())}">Today</a>'
+    )
+
+    body = ("".join(tabs) + f'<p class="note">{picker}</p>'
+            + section(f"{security_reports.SOURCE_LABELS[source]} — {esc(report_date)}", "",
+                      lambda: render_security_report(source, report_date, today.isoformat())))
+    if source == "pfsense":
+        body += section("Trends", "", render_pfsense_trend_charts)
+    return shell("Security", body)
+
+
 # ── server ────────────────────────────────────────────────────────────────────────────────────
 
 ROUTES = {
@@ -3919,6 +4616,7 @@ ROUTES = {
     "/market/history": page_market_history,
     "/market/company": page_market_company,
     "/status": page_system_status,
+    "/security": page_security,
     "/budget": page_budget,
     "/restaurants": page_restaurants,
     "/fitness": page_fitness,

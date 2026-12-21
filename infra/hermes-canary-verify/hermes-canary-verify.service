@@ -1,0 +1,10 @@
+﻿[Unit]
+Description=hermes-canary-verify - daily probe of all published OpenCanary honeypot services
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pmoney
+ExecStart=/usr/bin/python3 /home/pmoney/HermesAgentV5/tools/hermes-canary-verify.py
+TimeoutStartSec=300

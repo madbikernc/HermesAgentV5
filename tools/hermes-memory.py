@@ -1,5 +1,31 @@
 #!/usr/bin/env python3
-# Version: 1.8.0
+# Version: 1.8.1
+#
+# 1.8.1 (2026-12-18) — Found investigating a live operator report ("System status and health"
+# page's new Memory embedding backlog section was showing an error): GET /health itself was
+# timing out. `ss -ltnp` on dgx-spark showed the service's listening socket present but the
+# process pegged at its 1024-fd soft limit, 536 handles open on memory.db and 483 on
+# memory.db-wal -- a near-total leak, and the journal showed the exact fd-exhaustion cascade
+# ("embedding backend ... unreachable: <urlopen error [Errno 24] Too many open files>" followed
+# by "also failed to record the embed failure itself: unable to open database file"). Root
+# cause: every single call site in this file opens the database with `with connect() as conn:`,
+# relying on the `with` block to close the connection on exit -- but `sqlite3.Connection.__exit__`
+# only commits or rolls back the pending transaction; the stdlib docs are explicit that the
+# connection itself is never closed automatically. Every turn write, embed, search, and status
+# read this service has ever handled leaked one open connection (two fds: the main db file and
+# its -wal), for as long as the process has been up (8 days this time) -- not a bug in the new
+# embed-backlog feature specifically, just the first symptom visible from outside the process.
+# Fixed at the source rather than patching 15 call sites individually: `connect()` now returns a
+# small `_ConnCtx` wrapper whose `__exit__` does exactly what the raw connection's already did
+# (commit on success, rollback on exception) and then closes it -- every existing `with
+# connect() as conn:` call site is unaffected syntactically and now actually closes. Verified live
+# on dgx-spark: service restarted, fd count dropped to single digits, a real POST /turns + GET
+# /turns/search round-trip still works, and fd count stays flat (not climbing) across repeated
+# calls where it was climbing by two per call before this fix. No test file existed for this
+# component before now; added infra/hermes-memory/tests/test_connect_closes.py (1.0.0) asserting
+# a bounded number of open fds on the db file across many sequential connect()-as-context-manager
+# calls, so a regression back to the old behavior fails a real assertion instead of only showing
+# up as a slow fd leak in production again.
 #
 # 1.8.0 (2026-12-08) — Found while auditing the fleetops UI for stale/missing capabilities: 1.7.0
 # moved embedding to a background thread pool with no HTTP response left to carry a failure back
@@ -401,13 +427,43 @@ def _migrate_turns_conv_id(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_turns_conv ON turns(conv_id, created_at)")
 
 
+class _ConnCtx:
+    """Wraps a raw sqlite3.Connection so `with connect() as conn:` actually closes it on exit.
+    sqlite3.Connection is itself a context manager, but its __exit__ only commits or rolls back
+    the pending transaction -- per the stdlib docs, the connection is never closed automatically.
+    Every call site in this file relied on `with` to close it anyway, which leaked one open
+    connection (two fds: the db file and its -wal) per call, for the life of the process -- see
+    1.8.1's changelog for the live incident this caused. __enter__ returns the real connection
+    object unchanged, so every existing call site's `conn.execute(...)` etc. needs no change."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def __enter__(self):
+        return self._conn
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if exc_type is None:
+                self._conn.commit()
+            else:
+                self._conn.rollback()
+        finally:
+            self._conn.close()
+        return False
+
+
 def connect(readonly=False):
     """Open the memory store with the sqlite-vec extension loaded. Raises if sqlite_vec isn't
     importable — callers must run under an interpreter that has it (this service's systemd unit
     invokes /opt/hermes/venvs/rag/bin/python3, the same interpreter path hermes-rag's own
     ingestion services already use — its bin/python3 is a symlink to the system interpreter, but
     invoking it via that path is what makes Python discover the venv's pyvenv.cfg and site-packages;
-    invoking /usr/bin/python3 directly does not see sqlite_vec)."""
+    invoking /usr/bin/python3 directly does not see sqlite_vec).
+
+    Returns a _ConnCtx, not the raw connection -- every caller uses this via
+    `with connect(...) as conn:`, and the wrapper is what makes that actually close the
+    connection on exit (see _ConnCtx's own docstring)."""
     import sqlite_vec  # deferred import: gives a clear error if run under the wrong interpreter
 
     if readonly:
@@ -429,7 +485,7 @@ def connect(readonly=False):
         conn.execute(VEC_TABLE_SQL.format(dims=EMBED_DIMS))
         conn.commit()
     conn.row_factory = sqlite3.Row
-    return conn
+    return _ConnCtx(conn)
 
 
 def init_db():

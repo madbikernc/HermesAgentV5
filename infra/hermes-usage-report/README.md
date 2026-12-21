@@ -1,17 +1,22 @@
 # hermes-usage-report — recreate checklist
 
-**Version:** 1.0.1
+**Version:** 1.1.0
 
-Weekly digest of `hermes-router.py`'s per-request usage log (`tools/hermes_usage_log.py`'s SQLite
-store), emailed to The Boss — per-role (nano/super/coder/muse/omni) request volume and its trend against
-the prior week, latency percentiles, token throughput, and error rate, with idle and high-error roles
-called out explicitly. Not part of the 11-22 roadmap — a standalone weekly task, same tier as
-`hermes-model-scan.timer`.
+Weekly digest of the fleet's model-usage log, emailed to The Boss — per-role request volume and its
+trend against the prior week, latency percentiles, token throughput, and error rate, with idle and
+high-error roles called out explicitly. Not part of the 11-22 roadmap — a standalone weekly task, same
+tier as `hermes-model-scan.timer`.
 
 Built in direct response to: "propose a way for the Spark to actively monitor model usage, so I can
-make data driven decisions on the choice of models used over time" (2026-08-14). `hermes-router.py`
-(bumped to 1.2.0) is the actual data source — every request it proxies is logged there regardless of
-caller; this tool only reads that log back out.
+make data driven decisions on the choice of models used over time" (2026-08-14), originally against
+`hermes-router.py`'s own local usage log (V5). **As of 1.3.0 (2026-12-18) the data source is the V6
+dispatcher's live `GET /usage/rows` endpoint** (`infra/hermes-dispatcher/dispatcher.py` 1.1.0), not a
+local SQLite file — found broken with the identical root cause as `hermes-fleetops-ui.py`'s own Call
+Volume table (see that component's README): `hermes-router.py` is fully retired, every real V6 caller
+goes through the dispatcher on `homed13` instead, and nothing had ever taught the dispatcher to log a
+single request until this fix. **This timer is currently disabled fleet-wide** (confirmed live,
+2026-12-18) — this fix makes the script correct again if and when it's re-enabled; it does not
+re-enable it.
 
 Deliberately no LLM call in the report itself — see `tools/hermes-usage-report.py`'s own docstring:
 the content is a small set of exact counts already computed in plain code, and asking the router for a
@@ -26,42 +31,48 @@ sudo systemctl enable --now hermes-usage-report.timer
 ```
 
 Runs Monday 08:15, shortly after the 08:00 `hermes-model-scan.timer`. Adjust `OnCalendar` if a
-different day/time is wanted — nothing else depends on the specific slot.
+different day/time is wanted — nothing else depends on the specific slot. **As of 2026-12-18 this
+timer is disabled fleet-wide** — `enable --now` above is what re-enabling it looks like, a decision
+left to the operator, not done by this fix.
 
-The usage log itself has no separate install step — `hermes-router.py` 1.2.0 creates
-`~/.hermes/state/usage.db` (SQLite, WAL mode) the moment it starts, and starts writing a row per
-request from then on. **The router must actually be running 1.2.0 for any data to appear** — a `git
-pull` alone doesn't restart the already-running service:
-
-```bash
-sudo systemctl restart hermes-router.service
-```
+The usage log itself has no separate install step on this script's own side — `dispatcher.py` 1.1.0
+creates `~/.hermes/state/usage.db` on **homed13** (not wherever this script itself runs) the moment it
+starts, and starts writing a row per real proxied request from then on. The dispatcher must actually
+be running 1.1.0 or later for `GET /usage/rows` to exist at all; a 404 from that endpoint means the
+dispatcher hasn't been restarted onto the version that added it.
 
 ## Manual trigger (testing)
 
 ```bash
-sudo -u pmoney /home/pmoney/HermesAgentV5/tools/hermes-usage-report.py --dry-run
-sudo -u pmoney /home/pmoney/HermesAgentV5/tools/hermes-usage-report.py
+sudo -u pmoney ROUTER_URL=http://10.129.1.16:8080 /home/pmoney/HermesAgentV5/tools/hermes-usage-report.py --dry-run
+sudo -u pmoney ROUTER_URL=http://10.129.1.16:8080 /home/pmoney/HermesAgentV5/tools/hermes-usage-report.py
 ```
+
+`ROUTER_URL` is required on the command line here because the timer's own `Environment=` override
+(the unit file) isn't in effect for a direct manual invocation; its default
+(`http://127.0.0.1:8080`) only works for a process running on homed13 itself.
 
 `--dry-run` prints the report instead of emailing it. Safe to run repeatedly — unlike the pfSense/
 canary reports, this one has no state file to disturb; it always recomputes from two fixed trailing
-7-day windows read straight out of the SQLite log, so a rerun is idempotent by construction. Expect an
-all-zero/IDLE report until the router has been running 1.2.0 for a while and has real traffic to log.
+7-day windows fetched fresh from the dispatcher, so a rerun is idempotent by construction. Expect an
+all-zero/IDLE report until the dispatcher has been logging real traffic for a while.
 
 ## Verify
 
 ```bash
 systemctl list-timers hermes-usage-report.timer
 journalctl -u hermes-usage-report.service --no-pager
-sqlite3 ~pmoney/.hermes/state/usage.db "select role, status, latency_ms, ttfb_ms, total_tokens, ts from usage_log order by ts desc limit 20;"
+# On homed13, not wherever this script runs -- that's where the log actually lives as of 1.3.0:
+ssh homed13 "sqlite3 ~pmoney/.hermes/state/usage.db \"select role, status, latency_ms, total_tokens, ts from usage_log order by ts desc limit 20;\""
 ```
 
 ## Requires
 
-- `tools/hermes-usage-report.py`, `tools/hermes_usage_log.py`, `tools/vault-get-secret.sh` on the
-  Spark. Standard library only (`sqlite3` is stdlib) — no venv needed.
-- `hermes-router.service` running **1.2.0 or later** — earlier versions never write to the usage log.
+- `tools/hermes-usage-report.py`, `tools/vault-get-secret.sh` wherever this unit runs. Standard
+  library only — no venv needed, and as of 1.3.0 no `tools/hermes_usage_log.py` import either (that
+  module stays in the tree for V5-router historical reference only).
+- The V6 dispatcher (`infra/hermes-dispatcher/dispatcher.py`) running **1.1.0 or later** on homed13 —
+  earlier versions never write a usage log or serve `GET /usage/rows` at all.
 - Vault item `email-sintra` (already provisioned — same one `hermes-fleet-health.py` and
   `hermes-pfsense-report.py` use).
 
@@ -72,11 +83,31 @@ since `hermes-router.py`'s own `main()` creates it. On a freshly pulled checkout
 hadn't yet been restarted onto 1.2.0, running the report first hit `sqlite3.OperationalError: no such
 table: usage_log` instead of just reporting an empty week. Fixed in 1.0.1 — the report script now
 creates the schema itself too (`CREATE TABLE IF NOT EXISTS`, safe to call from both processes under
-WAL mode).
+WAL mode). Superseded by 1.3.0 below, which removes this script's local SQLite access entirely.
+
+## The V5→V6 cutover silently broke this report (found and fixed 2026-12-18)
+
+`hermes-router.py`'s full retirement during the V6 migration left this script reading a local
+`usage.db` that nothing had written to since 2026-12-15 — every run since would have reported every
+role IDLE, not because traffic had actually stopped but because the one process that used to log it
+no longer existed. Found while investigating an unrelated, direct operator question about
+`hermes-fleetops-ui.py`'s own Call Volume table, which had the identical bug (see that component's own
+README). Not currently user-visible, since this timer has been disabled the whole time — but silently
+wrong all the same, and the kind of thing that would have stayed wrong indefinitely the next time
+someone re-enabled it expecting real numbers. Fixed by pointing `fetch_range()` at the V6 dispatcher's
+new `GET /usage/rows` endpoint instead of a local SQLite file — the dispatcher is the only process
+that ever sees a real request from any caller post-cutover, so as of its own 1.1.0 it is also the only
+place a usage log can be written at all. `ROLES` was also stale (V5-era `super/coder/muse/omni/
+dispatch`) and brought in sync with the dispatcher's real current role set. Verified with a local HTTP
+stub standing in for `/usage/rows` (not yet against the live dispatcher endpoint, which ships in the
+same commit) — a `--dry-run` against it produced a correctly-grouped digest for both a real and an
+idle role. The timer stays disabled; re-enabling it is the operator's call, not implied by fixing what
+it would report if it ran.
 
 ## Revision History
 
 | Version | Date | Change |
 |---|---|---|
+| 1.1.0 | 2026-12-18 | The V5→V6 cutover silently broke this report's own data source the same way it broke `hermes-fleetops-ui.py`'s Call Volume table — `fetch_range()` now reads live from the V6 dispatcher's new `GET /usage/rows` instead of a local, long-dead SQLite file; `ROLES` synced to the dispatcher's real current role set; timer left disabled, not re-enabled. See `tools/hermes-usage-report.py` 1.3.0's own changelog for the full account. |
 | 1.0.1 | 2026-08-30 | HermesAgentV5 consolidation: Usage-example paths repointed from HermesAgentV4 to HermesAgentV5. |
 | 1.0.0 | 2026-08-14 | Initial version — written after the fact to close a real gap: every other `infra/` tool in this project ships a README with an install checklist, and this one didn't when first committed. |

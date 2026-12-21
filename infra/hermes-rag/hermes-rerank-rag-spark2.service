@@ -1,0 +1,14 @@
+[Unit]
+Description=llama.cpp server - Qwen3-Reranker-0.6B-Q8_0 on GPU (RAG query-time reranking; relocated from HomeD13 2026-12-18)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pmoney
+ExecStart=/opt/llama.cpp/start-rerank-rag-spark2.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

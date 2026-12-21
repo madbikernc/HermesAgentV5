@@ -1,7 +1,44 @@
 #!/usr/bin/env python3
-# Version: 1.13.0
+# Version: 1.15.0
 #
-# 1.13.0 (2026-12-15) — EMBED_DIMS 4096 -> 1024 and the embed endpoint story restructured,
+# 1.15.0 (2026-12-18) — found while verifying the reranker relocation (1.14.0) was actually
+# reachable via Matrix: router_chat()'s ROUTER_URL read os.environ.get("HERMES_ROUTER_URL", ...),
+# but ten of twelve fleet unit files (including hermes-retrieve.service, hermes-market-sync.service)
+# set plain ROUTER_URL instead, and hermes-rag-source-discovery.service sets neither — all three
+# callers have been silently falling through to the hardcoded "http://127.0.0.1:8080" default, the
+# dead, retired V5 hermes-router.py address, since each was built. Confirmed live: every real
+# hermes-retrieve.service task today (one real Matrix query, three injected test tasks) failed at
+# the synthesis step with "Connection refused" against 127.0.0.1:8080 — RAG search itself always
+# succeeded, only the answer-writing call was broken, deterministically, not intermittently. Traced
+# past a long detour through socket/firewall/venv theories (all ruled out live) to this exact line,
+# by tracing os.environ by hand at each stage until the module-level default won even with the
+# right value forced into the environment. Only hermes-news-digest-{daily,weekly}.service happened
+# to set HERMES_ROUTER_URL correctly and were never affected. Fixed to check both names (prefer
+# HERMES_ROUTER_URL, the two working services' own convention, then plain ROUTER_URL, the dominant
+# convention everywhere else in the fleet) rather than picking one and silently re-breaking the
+# other side — no unit file needed to change except adding the missing override to
+# hermes-rag-source-discovery.service, which had neither. Full account: CLAUDE.md.
+#
+# 1.14.0 (2026-12-18) — the reranker half of 1.13.1's relocation was left undone: embed-rag moved
+# to dgx-spark2:8111 2026-12-17, but hermes-rerank-homed13.service stayed on HomeD13's CPU path
+# (--n-gpu-layers 0, the same 2026-12-08 move 1.12.0 below describes), so reranking remained the
+# entire real cost of a RAG query (~17-18s) while embedding dropped to sub-second. Relocated the
+# reranker to dgx-spark2:8112 (GPU, same model, new host alongside the embedder — real headroom
+# there, ~20GiB available even with TensorFold TP2 resident); old HomeD13 instance stopped+
+# disabled, not deleted. RERANK_TIMEOUT restored 30 -> 15 (its pre-2026-12-08 value) now that the
+# CPU-slow path is gone — real measured full search() round trip (embed+KNN+rerank) is ~0.25-0.3s,
+# better than the original pre-12-08 ~0.7-0.8s figure, not just back to it. No logic in this file
+# changes beyond the timeout — every caller already sets HERMES_RAG_RERANK_URL itself. Full
+# account: infra/hermes-rag/README.md §3d.
+#
+# 1.13.1 (2026-12-17) — direct operator request: the 0.6B RAG embedder described in 1.13.0 below
+# relocated from HomeD13 (10.129.1.16:8094) to dgx-spark2 (10.129.1.17:8111) — HomeD13's 3060 was
+# saturated by dispatch's vLLM, dgx-spark2 had real measured headroom where dgx-spark did not. No
+# logic in this file changes (every caller sets HERMES_RAG_EMBED_URL itself; this file's own
+# fallback default was already noted below as "never correct post-move anyway") — comment-only,
+# to stop this header naming a now-stopped address. Full account: infra/hermes-rag/README.md §3c.
+#
+# 1.13.0 (2026-12-16) — EMBED_DIMS 4096 -> 1024 and the embed endpoint story restructured,
 # Task 3 of the MCP-evaluation follow-ups (direct operator instruction: "go, do it all", on the
 # two-endpoint decision). The ~44s/query-time embed on the 8B CPU backend at 10.129.1.16:8092
 # made every rag_search time out end-to-end. HomeD13 now runs TWO embed services BY DESIGN:
@@ -190,14 +227,14 @@ from pathlib import Path
 
 DB_PATH = Path(os.environ.get("HERMES_RAG_DB", "/mnt/hermes-data/rag/vectors.db"))
 EMBED_URL = os.environ.get("HERMES_RAG_EMBED_URL", "http://127.0.0.1:8092/v1/embeddings")
-# 1024 as of 2026-12-16 (0.6B-on-GPU RAG endpoint at 10.129.1.16:8094; was 1024 until the
-# 2026-09-04 8B swap made it 4096, now back -- see this file's 1.13.0 entry for the full
-# two-endpoint story). _migrate_vec_chunks_dims() below handles the live-table consequence
-# of this changing.
+# 1024 as of 2026-12-16 (0.6B-on-GPU RAG endpoint, relocated 2026-12-17 to
+# dgx-spark2:8111 -- see this file's 1.13.1 entry; was 1024 until the 2026-09-04 8B swap
+# made it 4096, now back -- see this file's 1.13.0 entry for the full two-endpoint story).
+# _migrate_vec_chunks_dims() below handles the live-table consequence of this changing.
 EMBED_DIMS = 1024
 EMBED_TIMEOUT = 30
 RERANK_URL = os.environ.get("HERMES_RAG_RERANK_URL", "http://127.0.0.1:8093/rerank")
-RERANK_TIMEOUT = 30
+RERANK_TIMEOUT = 15
 RERANK_WIDEN = 4  # candidate pool fetched before reranking = top_k * RERANK_WIDEN
 
 SCHEMA = """
@@ -444,7 +481,7 @@ def search(text: str, corpus: str = None, top_k: int = 5, min_chunk_id: int = No
     return candidates[:top_k]
 
 
-ROUTER_URL = os.environ.get("HERMES_ROUTER_URL", "http://127.0.0.1:8080")
+ROUTER_URL = os.environ.get("HERMES_ROUTER_URL") or os.environ.get("ROUTER_URL") or "http://127.0.0.1:8080"
 
 
 def router_chat(messages, model: str = "super", timeout: int = 120, retries: int = 3) -> str:

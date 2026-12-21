@@ -1,8 +1,24 @@
 #!/usr/bin/env python3
-# Version: 1.2.1
+# Version: 1.3.0
 #
-# 1.2.1 (2026-08-30) — HermesAgentV5 consolidation: VAULT_SCRIPT path repointed from
-# HermesAgentV4 to HermesAgentV5.
+# 1.3.0 (2026-12-18) — found while answering an unrelated direct operator question about
+# hermes-fleetops-ui.py's own Call Volume table ("does it reflect calls from systems like
+# OpenCode?"): this script has the identical bug. fetch_range()/init_db() read/created
+# usage_log in this host's local ~/.hermes/state/usage.db, written only by the now fully-retired
+# V5 hermes-router.py -- confirmed live, frozen since 2026-12-15, so every run since the V6
+# cutover would have reported every role IDLE regardless of real traffic. (Not currently
+# user-visible: this timer is already disabled fleet-wide, confirmed live -- a separate,
+# pre-existing fact this fix does not change.) Fixed the same way as the fleetops-ui table:
+# fetch_range() now does a live GET against the V6 dispatcher's own
+# /usage/rows?start=&end= (infra/hermes-dispatcher/dispatcher.py 1.1.0) instead of opening a
+# local sqlite file, so this script no longer imports hermes_usage_log at all -- that module, and
+# its init_db()/local DB_PATH, stay in place for hermes-router.py's own historical reference, now
+# fully retired, but this script has no more use for either. ROLES synced to the dispatcher's own
+# current ALL_ROLES (coder2/reflector/log-analyst added; nano already removed at 1.2.0,
+# core/weaver never existed in V6). New ROUTER_URL env var, same convention/default
+# hermes-fleetops-ui.py already uses, with a matching unit-file override. Left disabled, not
+# re-enabled -- that's a standing-schedule decision for the operator, not implied by fixing what
+# it would report if it ran.
 #
 # 1.2.0 — HermesAgentV5 S13: ROLES kept in sync with hermes-router.py 2.8.0's own ROLES dict —
 # nano removed (retired), dispatch added. guard/embed/asr are deliberately not added here even
@@ -49,19 +65,21 @@ Usage:
   hermes-usage-report.py --dry-run   # print instead of emailing
 """
 import argparse
+import json
+import os
 import smtplib
 import subprocess
 import sys
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from email.mime.text import MIMEText
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from hermes_usage_log import fetch_range, init_db  # noqa: E402
-
-# Kept in sync by hand with hermes-router.py's own ROLES dict — that file's
-# filename has a hyphen, so it can't be `import`ed here to share the list.
-ROLES = ["super", "coder", "muse", "omni", "dispatch"]  # V5 S13: nano retired, dispatch added
+# Kept in sync by hand with the V6 dispatcher's own ALL_ROLES set
+# (infra/hermes-dispatcher/dispatcher.py) — that file's filename has no hyphen but lives on a
+# different host entirely, so it can't be `import`ed here to share the list either.
+ROLES = ["super", "coder", "coder2", "muse", "omni", "reflector", "log-analyst", "dispatch"]
 
 PERIOD = timedelta(days=7)
 
@@ -69,6 +87,22 @@ EMAIL_TO = "notifications@canislupisnc.net"
 EMAIL_TO_NAME = "Fleet Notifications"
 
 VAULT_SCRIPT = f"{Path.home()}/HermesAgentV5/tools/vault-get-secret.sh"
+
+# V6's dispatcher (homed13), not the retired V5 hermes-router.py this script was written
+# against — same address/convention hermes-fleetops-ui.py/hermes-presenter.service/
+# hermes-status.service already use.
+ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080").rstrip("/")
+
+
+def fetch_range(start_iso, end_iso):
+    """Raw rows for [start_iso, end_iso) -- same shape hermes_usage_log.fetch_range() used to
+    return from a local sqlite read, now a live GET against the dispatcher's own /usage/rows,
+    the only place a usage log is written as of this script's 1.3.0 (see that version's
+    changelog)."""
+    req = urllib.request.Request(
+        f"{ROUTER_URL}/usage/rows?{urllib.parse.urlencode({'start': start_iso, 'end': end_iso})}")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode())
 
 IDLE_ERROR_RATE_THRESHOLD = 0.1  # 10%+ errors in a week is worth flagging
 
@@ -194,7 +228,6 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Print instead of emailing")
     args = parser.parse_args()
 
-    init_db()
     now = datetime.now(timezone.utc)
     current_start = now - PERIOD
     previous_start = now - 2 * PERIOD

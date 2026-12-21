@@ -1,7 +1,23 @@
 #!/usr/bin/env python3
-# Version: 1.4.2
+# Version: 1.4.4
 #
-# 1.4.2 (2026-12-15) — same-day follow-up to 1.4.1, Task 3 of the MCP-evaluation follow-ups
+# 1.4.4 (2026-12-18) — the reranker half of 1.4.3's embed relocation was left undone: the
+# hardcoded os.environ.setdefault() default for HERMES_RAG_RERANK_URL still pointed at
+# HomeD13's now-stopped+disabled hermes-rerank-homed13.service. Repointed to
+# http://10.129.1.17:8112/rerank, the reranker's own relocation to dgx-spark2 alongside the
+# embedder — see infra/hermes-rag/README.md §3d for the full account.
+#
+# 1.4.3 (2026-12-17) — direct operator request: relocated with every other RAG-embed caller when
+# hermes-embed-rag-homed13.service moved to dgx-spark2:8111 (HomeD13's 3060 was saturated by
+# dispatch's vLLM; dgx-spark2 had real measured headroom where dgx-spark did not — see
+# infra/hermes-rag/README.md §3c for the full account). Only this file's hardcoded
+# os.environ.setdefault() default changes, from http://10.129.1.16:8094/v1/embeddings to
+# http://10.129.1.17:8111/v1/embeddings — verified end-to-end afterward with a real
+# hermes_rag_common.embed()+search() call from this same host. Also backported 1.4.1/1.4.2 into
+# this tracked copy, which had drifted to 1.4.0 while the live file moved on without ever being
+# synced back — a pre-existing gap, not something this change caused.
+#
+# 1.4.2 (2026-12-16) — same-day follow-up to 1.4.1, Task 3 of the MCP-evaluation follow-ups
 # (~44s/query-time embed made rag_search unusable end-to-end even with the right URL). The
 # fleet now runs TWO embed endpoints on HomeD13 by design: 8092 keeps the 8B-on-CPU for
 # memory.service only (swapping it would force a ~9-15h inline re-embed of 2.16M turns), and
@@ -14,7 +30,7 @@
 # rag-ingest timers remain disabled since the 2026-12-07 blanket stop (CLAUDE.md 1.20.0);
 # not re-enabled here, out of scope.
 #
-# 1.4.1 (2026-12-15) — rag_search's live testing from a Matrix-side MCP client session failed
+# 1.4.1 (2026-12-16) — rag_search's live testing from a Matrix-side MCP client session failed
 # with the embed backend unreachable: this server is invoked over plain SSH stdio with no
 # environment, so hermes_rag_common.py's EMBED_URL/RERANK_URL defaults (127.0.0.1, per its
 # "resident llama.cpp server on this host" contract) pointed at ports that have been dead on
@@ -127,8 +143,8 @@ from pathlib import Path
 # no environment, so set the post-move URLs before hermes_rag_common binds them at import
 # (1.4.1). setdefault: an explicit HERMES_RAG_EMBED_URL/RERANK_URL from the invoking client
 # still takes precedence.
-os.environ.setdefault("HERMES_RAG_EMBED_URL", "http://10.129.1.16:8094/v1/embeddings")
-os.environ.setdefault("HERMES_RAG_RERANK_URL", "http://10.129.1.16:8093/rerank")
+os.environ.setdefault("HERMES_RAG_EMBED_URL", "http://10.129.1.17:8111/v1/embeddings")
+os.environ.setdefault("HERMES_RAG_RERANK_URL", "http://10.129.1.17:8112/rerank")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hermes_rag_common as rag  # noqa: E402
 

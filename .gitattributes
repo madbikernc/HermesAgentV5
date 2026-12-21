@@ -1,0 +1,15 @@
+# Every tools/*.py and infra/**/*.{py,sh,service,timer} file already stores as pure LF in git
+# history with zero exceptions (verified across all 363 of them, 2026-12-18) -- these run on
+# Linux hosts, several via direct shebang execution. Windows' core.autocrlf default would
+# otherwise reintroduce CRLF into the working tree on checkout regardless of what's stored,
+# diverging silently from what's committed. That's exactly what broke tools/hermes-usage-report.py
+# this same session: a CRLF shebang line failed as `/usr/bin/env: 'python3\r': No such file or
+# directory` the moment it was deployed (scp'd straight from this working tree, not via a git
+# pull on the remote, so git's own commit-time normalization never got a chance to run). This
+# pins the working tree to match what's already committed, rather than letting it drift.
+tools/*.py text eol=lf
+tools/*.sh text eol=lf
+infra/**/*.py text eol=lf
+infra/**/*.sh text eol=lf
+infra/**/*.service text eol=lf
+infra/**/*.timer text eol=lf

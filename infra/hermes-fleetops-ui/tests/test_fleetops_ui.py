@@ -1,5 +1,62 @@
 #!/usr/bin/env python3
-# Version: 3.11.0
+# Version: 3.18.0
+#
+# 3.18.0 (2026-12-21) — updated the system-status fixture to match hermes-fleet-health.py 1.11.0's
+# TARGETS change: the "Amy" identity (now removed, same AllowUsers SSH lockout CLAUDE.md 1.40.0
+# fixed for the NFS backup) replaced with "Spark2". Purely a label change in the fixture/assertion;
+# the section's rendering logic under test is untouched. See
+# infra/hermes-dual-persona-archive-12-2026/DECOMMISSION_INDEX.md.
+#
+# 3.17.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.17.0's new render_stacked_bar_chart():
+# a normal multi-reason stack (segment-per-nonzero-bucket count, legend totals/share), the empty-
+# data and all-zero-series fallback messages, top-STACKED_BAR_MAX_SERIES+"Other" folding past 6
+# reasons, and a hostile reason name escaped in both the segment tooltip and the legend. Also
+# updated the two existing NextDNS integration fixtures from the old single-series "blocked_series"
+# field to the new "reasons_series" shape ({"times": [...], "reasons": [{"id","name","queries":
+# [...]}]}) hermes-nextdns-report.py (1.4.0) now actually writes (427/427, up from 421/421).
+#
+# 3.16.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.16.0's NextDNS per-category
+# blocked-domain lists: three categories render as three collapsed-by-default <details> blocks
+# (no "open" attribute), one with a real domain list (counts included), one with an empty domains
+# list falling back to its own plain message rather than silently showing nothing, hostile
+# category/domain names escaped, and that a row with no domains_by_reason field at all still gets
+# the section's own empty message instead of a crash.
+#
+# 3.15.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.15.0's canary-probes fix: a "probed"
+# row (fleet_probes present, no external activity) renders the green "r-ok" pill plus the new
+# "Verification probes (recognized systems)" list with each IP's event count; a plain "quiet" row
+# (no raw_json at all) renders neither that heading nor a crash; and a "probed" pfSense/nextdns
+# row (the field is source-agnostic by construction, since it's read generically by source ==
+# "canary") correctly does NOT render the canary-only section.
+#
+# 3.14.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.14.0's Call Volume fix: new
+# check_usage(), the first test this table has ever had. Monkeypatches the new
+# fetch_usage_rows() (not urllib.request directly, same "mock the function, not the transport"
+# convention check_models() already uses for read_router_models()) with four synthetic rows
+# spanning both trailing windows, confirming read_usage_windows() groups/sums/averages them in
+# Python the same way the old SQL GROUP BY did, that render_usage() shows a non-ok call in the
+# bad-call color, and -- the actual point of this fix -- that an unreachable dispatcher fails
+# this section loudly via section()'s own existing degradation path rather than silently
+# rendering a stale or all-zero table that looks current.
+#
+# 3.13.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.13.0's chart additions to /security:
+# render_pie_chart()/render_bar_series_chart()/render_multiseries_chart() checked directly
+# (normal data, the PIE_MAX_SLICES "Other" fold, hostile labels escaped, and every empty/all-zero
+# edge case falling back to a plain message instead of a broken chart), then wired end to end --
+# a real NextDNS "ok" row with reasons/blocked_series in its raw_json renders both the pie and
+# bar chart on that subtab, a row with neither falls back gracefully, and two pfSense rows render
+# both 2-series trend charts on that subtab only (not on canary's).
+#
+# 3.12.0 (2026-12-18) — coverage for hermes-fleetops-ui.py 4.12.0's new /security tab:
+# check_security() monkeypatches hermes_security_reports_common.DB_PATH onto a temp file (same
+# "orig = ui.X; ui.X = tmp path; try/finally restore" shape check_system_status() already
+# established for FLEET_HEALTH_PATH), then covers a completely-missing database, a real ok/
+# quiet/error row each (including that hostile content in both the AI brief and the summary
+# text is escaped, not rendered as markup), a within-window date with no row at all (the
+# "intelligent missing-data message" the feature exists for -- names the likely cause and the
+# real systemd unit, never a raw SQL/stack-trace error), a pre-launch date (distinguished from a
+# failed run), a future date, and the assembled page's nav/route/subtabs/date-picker wiring plus
+# that this tab added no write route at all.
 #
 # 3.11.0 (2026-12-13) — coverage for hermes-fleetops-ui.py 4.11.0 (S50 Build order Phase 3's UI
 # wiring): a second fitness research request, pre-researched via mark_research_result() before
@@ -662,6 +719,45 @@ def check_models(ui):
     check("there is no V5-shaped column left to go stale",
           "checkpoint" not in html.lower() and "abliterated" not in html.lower()
           and "backend_url" not in html.lower())
+
+def check_usage(ui):
+    print(NL + "[usage: read_usage_windows()/render_usage() fetch live from the dispatcher, not "
+          "a local db -- 4.14.0, the Call Volume table that turned out not to reflect OpenCode]")
+    import datetime as _dt
+    now = _dt.datetime.now(_dt.timezone.utc)
+
+    def ago(days):
+        return (now - _dt.timedelta(days=days)).isoformat()
+
+    rows = [
+        {"ts": ago(1), "role": "coder", "status": "ok", "latency_ms": 100, "total_tokens": 50},
+        {"ts": ago(2), "role": "coder", "status": "error", "latency_ms": 200, "total_tokens": None},
+        {"ts": ago(3), "role": "super", "status": "ok", "latency_ms": 300, "total_tokens": 10},
+        {"ts": ago(10), "role": "coder", "status": "ok", "latency_ms": 400, "total_tokens": 5},
+    ]
+    ui.fetch_usage_rows = lambda start, end: rows
+    recent, prior = ui.read_usage_windows()
+    check("the recent window (last 7d) groups coder's two recent rows, not the 10-day-old third",
+          recent["coder"]["n"] == 2 and recent["coder"]["bad"] == 1, recent)
+    check("recent tokens/latency are summed/averaged across just that window's own rows",
+          recent["coder"]["tok"] == 50 and recent["coder"]["lat"] == 150, recent)
+    check("super's single recent row groups separately from coder's",
+          recent["super"]["n"] == 1 and recent["super"]["bad"] == 0, recent)
+    check("the prior window (7-14d ago) picks up only the 10-day-old row",
+          prior["coder"]["n"] == 1 and prior["coder"]["tok"] == 5
+          and "super" not in prior, prior)
+    html = ui.render_usage()
+    check("the rendered table shows both roles", "coder" in html and "super" in html, html)
+    check("a non-ok call is shown in the bad-call color", 'style="color:var(--bad)">1<' in html, html)
+
+    def boom(start, end):
+        raise ConnectionError("dispatcher unreachable")
+    ui.fetch_usage_rows = boom
+    out = ui.section("Call volume", "", ui.render_usage)
+    check("a dispatcher that can't be reached fails this section loudly -- never a stale or "
+          "silently-zero table mistaken for a live one",
+          "This section is unavailable" in out and "ConnectionError" in out, out)
+
 
 def check_escaping(ui):
     print("\n[everything rendered is escaped]")
@@ -1509,7 +1605,7 @@ def check_system_status(ui, tmp):
                     "memory": {"total": 1000, "used": 400, "pct": 40},
                     "gpus": [{"index": 0, "name": "GB10", "util_pct": "12", "temp_c": "48"}],
                     "disks": [{"path": "/", "total": 1000, "used": 500, "pct": 50}]}}}},
-            {"label": "Amy", "reachable": True, "error": None, "report": {"summary": {
+            {"label": "Spark2", "reachable": True, "error": None, "report": {"summary": {
                 "overall_status": "warn", "checks_ok": 35, "checks_warn": 2, "checks_critical": 0,
                 "checks_unknown": 1, "checks_na": 2,
                 "issues": ["Memory: 93% used", "<script>steal()</script>: hostile issue text"]},
@@ -1530,7 +1626,7 @@ def check_system_status(ui, tmp):
         html = ui.render_system_status()
         check("the fleet-wide status appears", "Degraded" in html, html[:400])
         check("every identity label appears", all(
-            label in html for label in ("Spark", "Amy", "HomeD13")), html)
+            label in html for label in ("Spark", "Spark2", "HomeD13")), html)
         check("an unreachable identity renders UNREACHABLE with its error, not a crash",
               "UNREACHABLE" in html and "connection timed out" in html, html)
         check("a reachable identity's overall_status appears", "warn" in html, html)
@@ -2327,6 +2423,282 @@ def check_fitness(ui, tmp):
                   src.index("def _redirect")].count("finally:") == 6)
 
 
+def check_security(ui, tmp):
+    print(NL + "[Security: the new /security tab over hermes_security_reports_common's history store]")
+    sr = ui.security_reports
+    orig_db_path = sr.DB_PATH
+    sr.DB_PATH = str(tmp / "security-reports.db")
+    try:
+        print(NL + "[no database on disk at all yet]")
+        html = ui.render_security_report("pfsense", "2026-12-18", "2026-12-18")
+        check("a completely missing database gets its own plain message, not a stack trace",
+              "No security reports have been recorded yet" in html, html)
+
+        print(NL + "[a real ok row, a quiet row, and an error row]")
+        sr.record_report("pfsense", "2026-12-18", "ok", "2026-12-18T06:15:00+00:00",
+                          summary_text="Total blocked: 3. <script>steal()</script>",
+                          ai_analysis="Nothing concerning. <script>steal()</script>",
+                          raw_json='{"total": 3}')
+        sr.record_report("canary", "2026-12-18", "quiet", "2026-12-18T08:00:00+00:00",
+                          summary_text="No honeypot connections detected.")
+        sr.record_report("nextdns", "2026-12-17", "error", "2026-12-17T06:45:00+00:00",
+                          summary_text="Could not fetch NextDNS analytics: timed out")
+
+        ok_html = ui.render_security_report("pfsense", "2026-12-18", "2026-12-18")
+        check("the ok row's status pill renders", 'class="pill r-ok"' in ok_html, ok_html)
+        check("the ok row's AI brief renders", "Nothing concerning" in ok_html, ok_html)
+        check("the ok row's summary text renders in the report-text block",
+              "Total blocked: 3" in ok_html and 'class="report-text"' in ok_html, ok_html)
+        check("hostile content in both the AI brief and the summary is escaped, not rendered "
+              "as markup",
+              "<script>steal()</script>" not in ok_html
+              and ok_html.count("&lt;script&gt;steal()&lt;/script&gt;") == 2, ok_html)
+
+        quiet_html = ui.render_security_report("canary", "2026-12-18", "2026-12-18")
+        check("the quiet row's status pill renders", 'class="pill r-warn"' in quiet_html, quiet_html)
+        check("the quiet row's text renders", "No honeypot connections detected" in quiet_html,
+              quiet_html)
+
+        error_html = ui.render_security_report("nextdns", "2026-12-17", "2026-12-18")
+        check("the error row's status pill renders", 'class="pill r-bad"' in error_html, error_html)
+        check("the error row's recorded failure text renders, not a generic missing-data message",
+              "Could not fetch NextDNS analytics" in error_html, error_html)
+
+        print(NL + "[a date with no row at all gets an intelligent message, not a raw DB error]")
+        # today_iso is simulated as 2026-12-20 (two days past FIRST_TRACKED_DATE) specifically so
+        # 2026-12-19 falls strictly between "feature launched" and "today" with no row of its own
+        # -- the one genuinely-missing-run case, distinct from both the pre-launch and future-date
+        # branches below.
+        missing_html = ui.render_security_report("pfsense", "2026-12-19", "2026-12-20")
+        check("a date within the tracked window but with no row names the likely cause and the "
+              "real unit to check, not an obscure error",
+              "No pfSense report was recorded for 2026-12-19" in missing_html
+              and "hermes-pfsense-report.service" in missing_html
+              and "journalctl" in missing_html, missing_html)
+        check("that message never leaks a SQL/stack-trace style error",
+              "Traceback" not in missing_html and "OperationalError" not in missing_html
+              and "sqlite3" not in missing_html, missing_html)
+
+        print(NL + "[a date before this feature's own launch is distinguished from a failed run]")
+        old_html = ui.render_security_report("pfsense", "2026-11-01", "2026-12-18")
+        check("a pre-launch date says history starts at FIRST_TRACKED_DATE, not that the job failed",
+              sr.FIRST_TRACKED_DATE in old_html and "failed" not in old_html, old_html)
+
+        print(NL + "[a future date is called out as such]")
+        future_html = ui.render_security_report("pfsense", "2026-12-25", "2026-12-18")
+        check("a future date says so plainly", "future" in future_html, future_html)
+
+        print(NL + "[the assembled page: nav, route, subtabs, date picker]")
+        page = ui.page_security({}).decode()
+        check("the page renders under its own heading", "Security" in page)
+        check("the route is wired up", ui.ROUTES.get("/security") is ui.page_security)
+        check("the nav links to it", 'href="/security"' in ui.shell("x", "").decode())
+        check("all three subtabs are named", all(
+            label in page for label in ("pfSense", "OpenCanary", "NextDNS")), page[:2000])
+        check("a date input exists for picking history", '<input type="date"' in page, page)
+
+        canary_page = ui.page_security({"report": ["canary"], "date": ["2026-12-18"]}).decode()
+        check("switching subtabs via the query string renders that source's own data",
+              "No honeypot connections detected" in canary_page, canary_page)
+        check("the active subtab is marked, not rendered as a link to itself",
+              '<span class="active">OpenCanary</span>' in canary_page, canary_page)
+
+        print(NL + "[this tab adds no write route at all]")
+        src = (TOOLS / "hermes-fleetops-ui.py").read_text(encoding="utf-8")
+        write_start = src.index("path not in (") + len("path not in (")
+        write_end = src.index("):", write_start)
+        check("/security is not among the (still fourteen) write routes -- this tab is read-only",
+              '"/security"' not in src[write_start:write_end])
+
+        print(NL + "[chart helpers: pie, bar, and 2-series trend -- direct operator request]")
+        check("a normal pie renders wedges with a legend",
+              ui.render_pie_chart([("Ads & Trackers", 500), ("Malware", 12)]).count("data-wedge") == 2)
+        many = [(f"reason{i}", 100 - i) for i in range(10)]
+        other_pie = ui.render_pie_chart(many)
+        check("past PIE_MAX_SLICES, the remainder folds into one 'Other' wedge, not 10 slices",
+              other_pie.count("data-wedge") == ui.PIE_MAX_SLICES + 1
+              and ">Other:" in other_pie, other_pie)
+        check("a hostile reason name in the pie legend/title is escaped",
+              "<script>" not in ui.render_pie_chart([("<script>x</script>", 5)])
+              and "&lt;script&gt;" in ui.render_pie_chart([("<script>x</script>", 5)]))
+        check("an empty reasons list gets a plain message, not a crash",
+              "empty" in ui.render_pie_chart([]))
+
+        bar_html = ui.render_bar_series_chart([("2026-12-18T0%d:00:00Z" % h, h) for h in range(5)])
+        check("a normal bar chart renders one bar per bucket", bar_html.count("data-bar") == 5, bar_html)
+        check("an empty time series says so plainly rather than an empty chart",
+              "Not enough time-bucketed history" in ui.render_bar_series_chart([]))
+
+        print(NL + "[the stacked-bar-by-reason chart -- direct operator follow-up: 'update the "
+              "time series graph to be a stacked bar showing why each block of sites was blocked']")
+        times4 = [f"2026-12-18T0{h}:00:00Z" for h in range(4)]
+        stacked_html = ui.render_stacked_bar_chart(
+            times4,
+            [{"id": "a", "name": "Ads & Trackers", "queries": [10, 20, 5, 0]},
+             {"id": "b", "name": "Malware", "queries": [1, 0, 2, 0]}])
+        check("a normal stacked bar renders one segment per reason per nonzero bucket "
+              "(zero-value buckets skipped)", stacked_html.count("data-bar") == 5, stacked_html)
+        check("it carries a legend with each category's own period total and share",
+              "Ads &amp; Trackers" in stacked_html and "<b>35</b>" in stacked_html
+              and "Malware" in stacked_html and "<b>3</b>" in stacked_html, stacked_html)
+        check("no times/reasons at all falls back to the same empty-chart message the single-"
+              "series bar chart uses",
+              "Not enough time-bucketed history" in ui.render_stacked_bar_chart([], []))
+        check("every series entirely zero across every bucket also falls back to the empty "
+              "message -- nothing real to stack",
+              "Not enough time-bucketed history" in ui.render_stacked_bar_chart(
+                  times4, [{"id": "a", "name": "a", "queries": [0, 0, 0, 0]}]))
+        many_reasons = [{"id": f"r{i}", "name": f"reason{i}", "queries": [10 - i, 0, 0, 0]}
+                        for i in range(8)]
+        other_html = ui.render_stacked_bar_chart(times4, many_reasons)
+        check("past STACKED_BAR_MAX_SERIES, the remainder folds into one 'Other' series rather "
+              "than an 8th stack color", ">Other:" in other_html, other_html)
+        hostile_html = ui.render_stacked_bar_chart(
+            times4, [{"id": "x", "name": "<script>x</script>", "queries": [5, 0, 0, 0]}])
+        check("a hostile reason name is escaped in both the segment tooltip and the legend",
+              "<script>x</script>" not in hostile_html
+              and "&lt;script&gt;x&lt;/script&gt;" in hostile_html, hostile_html)
+
+        multi_html = ui.render_multiseries_chart(
+            ["2026-12-16", "2026-12-17", "2026-12-18"],
+            [{"label": "<script>x</script>", "color_var": "--series-1", "values": [1, 2, 3]},
+             {"label": "series two", "color_var": "--series-2", "values": [4, 0, 1]}])
+        check("a 2-series trend chart draws one path per series", multi_html.count("<path d=") == 2,
+              multi_html)
+        check("it carries a legend for both series", multi_html.count('class="chart-legend"') >= 1
+              and "series two" in multi_html, multi_html)
+        check("a hostile series label in the legend is escaped", "<script>x</script>" not in multi_html
+              and "&lt;script&gt;x&lt;/script&gt;" in multi_html, multi_html)
+        check("no history at all gets a plain message",
+              "empty" in ui.render_multiseries_chart([], []))
+        check("an all-zero series is still real data (e.g. 'nothing was blocked that day') -- it "
+              "renders a flat line, not the no-history message. Caught live: pfSense's own first "
+              "real day on file was all zeros and this used to be mislabeled as 'no history'",
+              "<path d=" in ui.render_multiseries_chart(["2026-12-18"],
+                  [{"label": "a", "color_var": "--series-1", "values": [0]}]))
+
+        print(NL + "[the NextDNS subtab's own pie + stacked-bar charts, read from that day's "
+              "raw_json]")
+        sr.record_report(
+            "nextdns", "2026-12-18", "ok", "2026-12-18T06:45:00+00:00",
+            summary_text="Total queries: 100", ai_analysis="Low risk.",
+            raw_json=json.dumps({
+                "reasons": [{"id": "blocklist:x", "name": "Ads & Trackers", "queries": 80},
+                            {"id": "security:malware", "name": "Malware", "queries": 5}],
+                "reasons_series": {
+                    "times": ["2026-12-18T01:00:00Z", "2026-12-18T02:00:00Z"],
+                    "reasons": [
+                        {"id": "blocklist:x", "name": "Ads & Trackers", "queries": [2, 5]},
+                        {"id": "security:malware", "name": "Malware", "queries": [1, 2]},
+                    ],
+                },
+            }))
+        nextdns_html = ui.render_security_report("nextdns", "2026-12-18", "2026-12-18")
+        check("the NextDNS subtab includes a block-reasons pie chart",
+              "Block reasons" in nextdns_html and "data-wedge" in nextdns_html, nextdns_html)
+        check("the NextDNS subtab includes a when-blocks-occurred stacked bar, one segment per "
+              "reason", "When blocks occurred" in nextdns_html and "data-bar" in nextdns_html
+              and "Malware" in nextdns_html, nextdns_html)
+
+        sr.record_report("nextdns", "2026-12-16", "ok", "2026-12-16T06:45:00+00:00",
+                          summary_text="no data captured", raw_json="")
+        bare_html = ui.render_security_report("nextdns", "2026-12-16", "2026-12-18")
+        check("a NextDNS row with no reasons/series data falls back to the empty-chart messages, "
+              "not a crash", "No block-reason data" in bare_html
+              and "Not enough time-bucketed history" in bare_html, bare_html)
+        check("a NextDNS row with no domains_by_reason at all still gets the category section's "
+              "own empty message, not a crash",
+              "No blocked domains outside Ads" in bare_html, bare_html)
+
+        print(NL + "[the NextDNS subtab's per-category blocked-domain lists, direct operator "
+              "request -- collapsed by default, one <details> per non-noise category]")
+        sr.record_report(
+            "nextdns", "2026-12-18", "ok", "2026-12-18T06:45:00+00:00",
+            summary_text="Total queries: 100", ai_analysis="Low risk.",
+            raw_json=json.dumps({
+                "reasons": [{"id": "blocklist:x", "name": "Ads & Trackers", "queries": 80},
+                            {"id": "security:malware", "name": "Malware", "queries": 5}],
+                "domains_by_reason": [
+                    {"id": "high-risk-tlds", "name": "High-Risk TLDs", "queries": 27,
+                     "domains": [{"domain": "tweetfeed.live", "queries": 24},
+                                 {"domain": "api.tweetfeed.live", "queries": 3}]},
+                    {"id": "rotating-ad-domains", "name": "<script>x</script>", "queries": 5,
+                     "domains": [{"domain": "<script>evil.example</script>", "queries": 5}]},
+                    {"id": "disguised-trackers", "name": "Disguised Third-Party Trackers",
+                     "queries": 2, "domains": []},
+                ],
+            }))
+        cat_html = ui.render_security_report("nextdns", "2026-12-18", "2026-12-18")
+        check("each category renders its own collapsed-by-default <details> block (no 'open' "
+              "attribute)", cat_html.count("<details><summary>") == 3
+              and "<details open>" not in cat_html, cat_html)
+        check("the category heading names what's excluded",
+              "excludes Ads &amp; Trackers, Parked Domains" in cat_html, cat_html)
+        check("a real category's domain list renders with per-domain counts",
+              "High-Risk TLDs" in cat_html and "tweetfeed.live" in cat_html
+              and "api.tweetfeed.live" in cat_html and "24x" in cat_html, cat_html)
+        check("a category with an empty domains list (a failed per-reason lookup) says so plainly "
+              "rather than showing nothing",
+              "(domain breakdown unavailable for this run)" in cat_html, cat_html)
+        check("a hostile category name and domain are both escaped, not rendered as markup",
+              "<script>x</script>" not in cat_html and "<script>evil.example</script>" not in cat_html
+              and "&lt;script&gt;x&lt;/script&gt;" in cat_html
+              and "&lt;script&gt;evil.example&lt;/script&gt;" in cat_html, cat_html)
+        check("Ads & Trackers / Parked Domains themselves never appear as their own <details> -- "
+              "the report script already excludes them, this just confirms the UI doesn't add "
+              "them back",
+              "<summary>Ads" not in cat_html and "<summary>Parked" not in cat_html, cat_html)
+
+        print(NL + "[the pfSense subtab's own trend charts, spanning its whole retained history]")
+        sr.record_report("pfsense", "2026-12-17", "ok", "2026-12-17T06:15:00+00:00",
+                          raw_json=json.dumps({
+                              "wan_in_blocked_total": 40, "lan_out_blocked_total": 2,
+                              "botnet_inbound_count": 0, "botnet_outbound_count": 0,
+                          }))
+        sr.record_report("pfsense", "2026-12-18", "ok", "2026-12-18T06:15:00+00:00",
+                          summary_text="Total blocked: 3. <script>steal()</script>",
+                          ai_analysis="Nothing concerning. <script>steal()</script>",
+                          raw_json=json.dumps({
+                              "wan_in_blocked_total": 55, "lan_out_blocked_total": 1,
+                              "botnet_inbound_count": 1, "botnet_outbound_count": 0,
+                          }))
+        pfsense_page = ui.page_security({"report": ["pfsense"]}).decode()
+        check("the pfSense page includes both trend chart sections",
+              "Blocked connections" in pfsense_page and "Botnet" in pfsense_page, pfsense_page[:3000])
+        check("the trend section draws two multi-series charts (4 lines total)",
+              pfsense_page.count("<path d=") >= 4, pfsense_page)
+
+        canary_page_trend = ui.page_security({"report": ["canary"]}).decode()
+        check("the trend charts are pfSense-specific -- another subtab doesn't grow them",
+              "Blocked connections" not in canary_page_trend, canary_page_trend[:3000])
+
+        print(NL + "[the canary subtab's own verification-probes section, read from fleet_probes "
+              "in raw_json -- direct operator correction: these used to be silently dropped]")
+        sr.record_report(
+            "canary", "2026-12-19", "probed", "2026-12-19T08:00:00+00:00",
+            summary_text="No external honeypot connections detected.\n\nKNOWN-SYSTEM "
+                         "VERIFICATION PROBES -- since 2026-12-18 08:00 UTC (28 total, 1 "
+                         "system(s), not investigated as a threat):\n  10.129.1.10 (28 events)",
+            raw_json=json.dumps({"fleet_probes": {"10.129.1.10": [{"port": 22}] * 28,
+                                                    "<script>x</script>": [{"port": 21}]}}))
+        probed_html = ui.render_security_report("canary", "2026-12-19", "2026-12-19")
+        check("a 'probed' row renders the same green pill 'ok' uses, not a warning",
+              'class="pill r-ok"' in probed_html, probed_html)
+        check("the verification-probes section lists the real fleet IP and its event count",
+              "Verification probes" in probed_html
+              and "10.129.1.10" in probed_html and "28 event(s)" in probed_html, probed_html)
+        check("a hostile key in fleet_probes is escaped, not rendered as markup",
+              "<script>x</script>" not in probed_html
+              and "&lt;script&gt;x&lt;/script&gt;" in probed_html, probed_html)
+
+        check("the plain 'quiet' canary row from earlier (no raw_json at all) renders no "
+              "verification-probes section", "Verification probes" not in quiet_html, quiet_html)
+        check("a pfSense row is never run through the canary-only probes renderer",
+              "Verification probes" not in pfsense_page, pfsense_page[:3000])
+    finally:
+        sr.DB_PATH = orig_db_path
+
+
 def main():
     import tempfile
     ui = load("fleetopsui", "hermes-fleetops-ui.py")
@@ -2336,6 +2708,7 @@ def main():
         check_benchmark_ranking(ui, tmp)
         check_highlights(ui, tmp)
         check_models(ui)
+        check_usage(ui)
         check_escaping(ui)
         check_degradation(ui)
         check_write_surface(ui)
@@ -2354,6 +2727,7 @@ def main():
         check_rescan(ui, tmp)
         check_restaurants(ui, tmp)
         check_fitness(ui, tmp)
+        check_security(ui, tmp)
 
     print(f"\n{CHECKS[0] - len(FAILURES)}/{CHECKS[0]} checks passed")
     if FAILURES:

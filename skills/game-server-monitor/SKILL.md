@@ -1,7 +1,7 @@
 ---
 name: game-server-monitor
-description: "Check real health status for the Minecraft and Project Zomboid servers on the muncraft box (192.168.1.221) — service/process state, disk, backups, RCON. Also runs automatically once daily, emailing only when something needs attention."
-version: 1.6.0
+description: "Check real health status for the Minecraft and Project Zomboid servers on the muncraft box (192.168.1.221) — service/process state, disk, backups, RCON. Skill-invoked only; there is no standing daily schedule."
+version: 1.7.0
 author: HermesAgentV5
 license: MIT
 platforms: [linux]
@@ -14,7 +14,7 @@ prerequisites:
 
 # Game Server Monitor (muncraft box)
 
-**Version:** 1.6.0
+**Version:** 1.7.0
 
 Real health status for the Minecraft and Project Zomboid servers on
 `192.168.1.221` — confirmed live to be exactly one instance of each (`minecraft-neoforge.service`,
@@ -32,8 +32,8 @@ python3 ~/HermesAgentV5/tools/hermes-game-server-monitor.py            # real ru
 
 Credentials come from Vaultwarden (item `Zomboid Admin - muncraft`) via `tools/vault-get-secret.sh`
 — this is the real, working SSH credential for the box (user `zomboid-admin`, password auth).
-**A daily automated check also runs on its own** (06:30, `hermes-game-server-monitor.timer` — see
-`infra/hermes-game-server-monitor/`), silent when everything's healthy.
+**Skill-invoked only** — the standing daily timer this doc once described was decommissioned
+2026-12-06 (`CLAUDE.md` 1.5.0); there is no automated schedule today.
 
 ## Rules
 
@@ -88,6 +88,7 @@ Credentials come from Vaultwarden (item `Zomboid Admin - muncraft`) via `tools/v
 
 | Version | Date | Change |
 |---|---|---|
+| 1.7.0 | 2026-12-21 | Found stale while sweeping for unrelated Amy/Sintra lingering structures: corrected the frontmatter `description` and body text, which still claimed a standing daily timer (`hermes-game-server-monitor.timer`) decommissioned fleet-wide 2026-12-06 (`CLAUDE.md` 1.5.0) — confirmed no such timer/service exists on any live host today. This tool is skill-invoked only. |
 | 1.6.0 | 2026-12-05 | Botworld decommission: removed `check_minecraft_bots()` coverage and its bullet (the Firmament bot-sandbox instance and its bot fleet were stopped, archived, and the sandbox server itself deleted), dropped the bot-sandbox mention from the frontmatter `description`, and corrected the box's default-world unit name to `minecraft-neoforge.service` (the NeoForge cutover, already reflected in the underlying tool). This skill now covers only Minecraft and Zomboid. |
 | 1.5.0 | 2026-09-06 | Added `check_minecraft_bots()` -- service/process/disk/backup coverage for the new dedicated offline-mode bot instance (`MINECRAFT_BOTS_DESIGN.md`), same no-RCON shape as the Zomboid check. |
 | 1.4.1 | 2026-08-30 | HermesAgentV5 consolidation: author: field and in-body usage-example paths repointed from HermesAgentV4 to HermesAgentV5. |

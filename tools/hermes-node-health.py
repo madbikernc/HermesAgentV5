@@ -1,5 +1,62 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.7.0
+#
+# 1.7.0 (2026-12-20) — Direct operator follow-up, same "is the fleet healthy" session as 1.6.0:
+# dgx-spark's own "Queue depth" check has been reporting `unknown` ("probe command failed (exit
+# 7)") on every single run, confirmed live to be curl's own exit code for "failed to connect" --
+# `tools/hermes-queue-probe.sh` queries `hermes-broker`'s `/jobs` endpoint, and hermes-broker has
+# been deliberately `disabled`/`inactive` on dgx-spark since 2026-12-09 (CLAUDE.md 1.20.0, direct
+# operator decision, "not currently targeted for use"). This is the third instance of the exact
+# same "disabled is not broken" blind spot already fixed twice elsewhere in this project (this
+# file's own section_services()/section_tasks() timer checks at 1.4.0; hermes-fleet-health.py's
+# broker_status() at 1.10.0) -- this one code path was simply never updated to match. New
+# `queue_probe_service` config (opt-in, since queue_probe_command is entirely workload-specific
+# and most nodes don't set either): when configured, reuses the existing `_systemctl_status()`/
+# `_systemctl_enabled()` helpers already written for this exact purpose to check the probe's
+# declared dependency before running it at all, reporting `na` ("not currently targeted for
+# use") and skipping the probe outright rather than paying its up-to-60s budget for a call
+# that's certain to fail. A node with queue_probe_command set but no queue_probe_service is
+# completely unaffected -- same behavior as before, since this is additive and only consulted
+# when both keys are present. dgx-spark's own ~/.hermes/config/node-health.json (not in git) is
+# the only node with queue_probe_command configured; its own queue_probe_service added to match.
+#
+# 1.6.0 (2026-12-20) — Direct operator request, found while answering "is the fleet healthy":
+# section_tasks()'s "Failed units" check flagged every dgx-spark/dgx-spark2 report `critical`
+# over snap.firmware-updater.firmware-notifier.service — an Ubuntu snap component with no
+# Hermes involvement, perpetually failing on these headless boxes because it tries to pop a
+# desktop notification over D-Bus and there's no notification daemon in a headless user
+# session to answer it (confirmed live via its journal: `org.freedesktop.DBus.Error.
+# ServiceUnknown: org.freedesktop.Notifications`). The check had no way to distinguish
+# known-benign OS noise from a real Hermes-relevant failure, the same blind spot 1.4.0 already
+# fixed once for *disabled* units — this is the same fix for *permanently-failing, unrelated*
+# ones. New `benign_failed_units` config (regex patterns against the unit name, extracted from
+# `systemctl --failed`'s own output rather than assumed to be the first whitespace-split token,
+# since that's a bullet glyph not the unit name); DEFAULT_CONFIG ships the firmware-notifier
+# pattern as a built-in default so every current node picks it up with no per-node config
+# needed, same reasoning as DEFAULT_CONFIG's existing generic model_endpoints scan list. A
+# failed unit matching a pattern no longer counts toward the check's `critical` verdict — it's
+# reported `na` (0 real failures) or, if it coexists with a real failure, called out separately
+# in that check's own detail so it's never silently absorbed into an unrelated critical count.
+# `na` still never elevates overall_status, same `check()` contract every other classification
+# here already relies on. The firmware-notifier timer itself was also masked live on both
+# dgx-spark/dgx-spark2 the same session (outside this script's scope) so it stops generating
+# this noise at the source; this fix stands on its own regardless; a node where it reappears
+# (a new identity, a reinstalled snap) is still covered without needing that live action redone.
+#
+# 1.5.0 (2026-12-17) — Corrected a stale assumption in section_observability()'s gateway-journal
+# check, found while evaluating this file's health-check logic against the fleet's actual current
+# state (direct operator request): the comment justifying `na` for "hermes-gateway unit not
+# found" claimed hermes-gateway "was retired fleet-wide at S8" and that absence is "the expected,
+# permanent state on every current node." False as of today, confirmed live on dgx-spark:
+# hermes-gateway.service is a real, active --user unit again — the single process serving both
+# personas' Matrix chat (not a per-identity router the way the pre-S8 one was) — and it is in
+# fact the source of a real, correctly-surfaced Critical in today's fleet report (37 gateway
+# errors/1h, a genuine dispatcher connection-error spike). The unit only lives in pmoney's own
+# --user session, though, so most identities still correctly see "unit not found" -- that part of
+# the `na` classification was never wrong, only the stated reason for it. Comment corrected below;
+# no behavior change, since the existing rc==0 branch already reports real errors as `critical`
+# and already worked correctly when this was found. Also no longer true of every node, so the
+# "every current node" phrasing is dropped rather than just renamed.
 #
 # 1.4.0 (2026-12-09) — Direct operator instruction ("if the service is not currently targeted for
 # use, it should not be considered in the node health"), found live via hermes-fleetops-ui's
@@ -166,7 +223,11 @@ DEFAULT_CONFIG = {
     "cron_patterns": ["hermes", "canary", "podcast"],
     "allowed_listen_ports": None,
     "queue_probe_command": None,
+    "queue_probe_service": None,
     "expected_timers": [],
+    "benign_failed_units": [
+        r"^snap\.firmware-updater\.",
+    ],
 }
 
 
@@ -724,11 +785,29 @@ def section_tasks(cfg):
 
     # Failed systemd units — a cheap, universal signal for stalled/failing tasks
     if IS_LINUX and which("systemctl"):
+        benign_patterns = [re.compile(p) for p in cfg.get("benign_failed_units", [])]
         for scope_args, label in [([], "system"), (["--user"], "user")]:
             out, rc = run(["systemctl"] + scope_args + ["--failed", "--no-legend"])
-            n_failed = len([l for l in out.splitlines() if l.strip()]) if rc == 0 else 0
-            checks.append(check(f"Failed units ({label})", "critical" if n_failed else "ok",
-                                 f"{n_failed} failed unit(s)", out if n_failed else None))
+            lines = [l for l in out.splitlines() if l.strip()] if rc == 0 else []
+            real, benign = [], []
+            for l in lines:
+                # First whitespace-split token is a bullet glyph ("●"), not the unit name --
+                # pull the actual unit out by its known suffix instead of assuming position.
+                m = re.search(r"(\S+\.(?:service|timer|socket|mount|path|scope|target))", l)
+                unit = m.group(1) if m else l
+                (benign if any(p.search(unit) for p in benign_patterns) else real).append(l)
+            if real:
+                detail = "\n".join(real)
+                if benign:
+                    detail += f"\n\n({len(benign)} known-benign unit(s) excluded, not shown)"
+                checks.append(check(f"Failed units ({label})", "critical",
+                                     f"{len(real)} failed unit(s)", detail))
+            elif benign:
+                checks.append(check(f"Failed units ({label})", "na",
+                                     f"{len(benign)} known-benign failed unit(s) excluded (not Hermes-related)",
+                                     "\n".join(benign)))
+            else:
+                checks.append(check(f"Failed units ({label})", "ok", "0 failed unit(s)"))
     else:
         checks.append(check("Failed units", "na", "systemctl not available on this platform"))
 
@@ -765,7 +844,18 @@ def section_tasks(cfg):
     # previously-hit transient bw/Vaultwarden failure, and a single successful
     # retry alone can take ~32s — 30s was no longer enough margin.
     probe_cmd = cfg.get("queue_probe_command")
-    if probe_cmd:
+    probe_svc = cfg.get("queue_probe_service")
+    skip_reason = None
+    if probe_cmd and probe_svc:
+        status = _systemctl_status(probe_svc, "system")
+        if status != "active":
+            enabled = _systemctl_enabled(probe_svc, "system")
+            if enabled in ("disabled", "masked"):
+                skip_reason = f"{probe_svc} is {enabled} -- not currently targeted for use, probe skipped"
+
+    if skip_reason:
+        checks.append(check("Queue depth", "na", skip_reason))
+    elif probe_cmd:
         out, rc = run(probe_cmd, shell=True, timeout=60)
         if rc == 0:
             checks.append(check("Queue depth", "ok", out or "(no output)"))
@@ -806,9 +896,16 @@ def section_observability(cfg, previous_state):
             checks.append(check("Gateway errors (1h)", "critical" if n_err else "ok", str(n_err)))
             checks.append(check("Gateway warnings (1h)", "warn" if n_warn else "ok", str(n_warn)))
         else:
-            # S32 item (e): `na`, not `unknown` -- hermes-gateway was retired fleet-wide at S8
-            # (see 1.2.0's header note), so "unit not found" is the expected, permanent state
-            # on every current node, not a real gap to alert on.
+            # S32 item (e) originally justified `na` here on "hermes-gateway was retired
+            # fleet-wide at S8." That's false as of 2026-12-17 (found live, 1.5.0):
+            # hermes-gateway.service is a real --user unit again, the single process serving
+            # both personas' Matrix chat. It only lives in pmoney's own --user session, so
+            # this identity's own check only ever sees it when the script is itself running as
+            # pmoney (today, that's the "Spark" identity in hermes-fleet-health.py's TARGETS) --
+            # for every other identity, "unit not found" genuinely is still the correct,
+            # permanent `na`. When it IS visible and its journal is empty or erroring, that
+            # stays `na` only because there's nothing to count, not because the service is
+            # assumed gone.
             checks.append(check("Gateway log activity", "na", "journalctl unit not found or inaccessible"))
     else:
         checks.append(check("Gateway log activity", "na", "journalctl not available on this platform"))
