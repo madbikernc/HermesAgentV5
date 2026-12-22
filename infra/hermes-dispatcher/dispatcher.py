@@ -1,5 +1,42 @@
 #!/usr/bin/env python3
-# Version: 1.1.1
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-21) -- Relocated this whole dispatcher + its `dispatch`-role backend from homed13
+# to Spark0 (HermesAgentV7's new fourth fleet node), per direct operator instruction ("prep to move
+# dispatcher to Spark0, and off of HomeD13") followed by "Full router relocation" when asked to
+# scope it, then "prefer running locally, via vLLM or llama.cpp rather than any docker or other
+# layers" for the backend itself. homed13's old backend, Qwen3-8B-AWQ/vLLM, was ruled out outright
+# rather than just moved: its own real config.json declares max_position_embeddings: 40960 with
+# rope_scaling: null, and the operator set a hard 64k-token context-floor requirement for this role
+# -- clearing that would need YaRN extrapolation past the model's trained ceiling, a quality risk
+# the operator explicitly ruled out (zero tolerance). Replaced with `NousResearch/Hermes-4.3-36B`
+# served via llama.cpp (--ctx-size 131072, --jinja for native tool-calling, --reasoning off): its
+# real config.json (fetched, not the model card) declares max_position_embeddings: 524288 with
+# rope_scaling {"rope_type": "default"} -- a native, trained-in ceiling, no extrapolation -- and the
+# model card's own "Function Calling & Tool Use" section names the vLLM `hermes` tool-call parser
+# family this dispatcher already assumed. This exact checkpoint had already won a head-to-head
+# fleet benchmark (fleet_log_analyst, 0.750 vs the live `super` role's 0.375, deployed as
+# log-analyst 2026-11-04) -- real local evidence, not just a card claim. The GB10/Blackwell chip on
+# Spark0 is a different architecture from homed13's Ampere RTX 3060, so the old vLLM venv could not
+# simply move with it; llama.cpp's own binary (plus libggml-cuda.so.0) was instead copied wholesale
+# from Spark2 -- same chip, same driver, already a known-working build -- rather than risking a
+# fresh compile. Only two real code changes were needed here, since every address in this file bar
+# two (GLM_HEALTH_URL/GLM_CHAT_URL, RANK1_HOST) was already loopback-relative, not homed13-specific:
+# the docstring/description text below, and removing `chat_template_kwargs`/`enable_thinking` from
+# the `dispatch` forward body -- a vLLM+Qwen3-specific extension the new llama.cpp backend neither
+# needs nor necessarily understands; the same effect (no visible reasoning) is now achieved
+# server-side via llama-server's own `--reasoning off` flag instead. Verified live end-to-end on
+# Spark0 before being considered done: a real single-turn tool-calling request returned the correct
+# tool name and schema-valid JSON-string arguments, and a real multi-turn request (tool_call -> tool
+# result -> final answer) returned a coherent natural-language synthesis -- together satisfying this
+# fleet's own gap-9 tool-calling acceptance bar. The third piece of the original relocation,
+# `hermes-dispatch.service` (the Buzz `dispatch`-topic classifier, a same-named but unrelated
+# process from this router), is not yet live on Spark0 -- blocked on provisioning a real Vaultwarden
+# machine account for the new node, which in turn led to building a whole local mail system; see
+# this change's own CLAUDE.md entry for that full account. Benchmark-evaluation call: needed and
+# made -- swapping the `dispatch` role's backend model is exactly the shape gap 9 already covers
+# (tool-calling correctness), and this exact checkpoint already has Tier 1 coverage from the
+# log-analyst benchmark cited above, so no new scenario was required.
 #
 # 1.1.1 (2026-12-21) -- Pre-existing bug found while inventorying the live Spark1/Spark2 hostname
 # rename (unrelated to the rename itself, just surfaced by the same investigation): RANK1_HOST's
@@ -72,7 +109,7 @@
 # Going forward, real changes to this file get a version bump and a changelog entry here, per the
 # standing project convention -- the gap was never having a baseline to bump from, not an
 # exemption from the rule.
-"""HermesAgentV6 dispatcher - homed13.
+"""HermesAgentV6/V7 dispatcher - Spark0 (relocated from homed13, see 1.2.0).
 
 Binds 0.0.0.0:8080 (LAN-reachable; restricted to PMWin11/HomeNUC by a ufw rule, not by this
 process). OpenAI-compatible surface for the two existing external callers that were already
@@ -81,8 +118,8 @@ hitting hermes-router.py directly on the Spark side in V5 (IMPLEMENTATION_PLAN.m
 Routing (§8 item 10): the eight live V5 role names are accepted as aliases rather than requiring
 a coordinated client-side change at cutover. Seven alias onto the shared GLM-5.3-Flash backend
 (whichever of Option A/B is actually live - today, Option B/TensorFold TP2 on dgx-spark);
-`dispatch` is answered directly by this host's own local Qwen3-8B, never proxied. Anything else
-gets the same fail-closed 400 hermes-router.py already used.
+`dispatch` is answered directly by this host's own local Hermes-4.3-36B (llama.cpp), never
+proxied. Anything else gets the same fail-closed 400 hermes-router.py already used.
 
 `log-analyst` added here (Migration_Plan.md Wave 4) rather than patched in hermes-logs.py's own
 fallback logic, because its one caller already has a working 502/503 fallback-to-`super` path
@@ -244,7 +281,7 @@ async def list_models():
     data = []
     for role in sorted(ALL_ROLES):
         if role == "dispatch":
-            desc = "Answered locally on homed13 (Qwen3-8B, vLLM) - never proxied to Spark."
+            desc = "Answered locally on Spark0 (Hermes-4.3-36B, llama.cpp) - never proxied."
         else:
             desc = ("Legacy V5 role name, now an alias onto the shared GLM-5.3-Flash backend "
                     "(TensorFold TP2, dgx-spark/dgx-spark2) - distinct V5 backends per role no "
@@ -304,8 +341,10 @@ async def chat_completions(request: Request):
     # roles, falsely fed the rank0 failure counter below).
     if role == "dispatch":
         target_url = LOCAL_CHAT_URL
-        forward_body = {**body, "model": "Qwen3-8B", "stream": False}
-        forward_body.setdefault("chat_template_kwargs", {"enable_thinking": False})
+        # No chat_template_kwargs/enable_thinking here (that was a vLLM+Qwen3-specific extension
+        # for the old backend) -- the new Hermes-4.3-36B backend's reasoning is already disabled
+        # server-side via llama-server's own --reasoning off flag (see 1.2.0, start-dispatch-spark0.sh).
+        forward_body = {**body, "model": "Hermes-4.3-36B", "stream": False}
         fail_target = None
     else:
         target_url = GLM_CHAT_URL

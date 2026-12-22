@@ -1,0 +1,18 @@
+[Unit]
+Description=HermesAgentV6/V7 dispatcher - OpenAI-compatible LAN endpoint + GLM-5.3-Flash alias routing + standing health monitor (Spark0)
+After=network-online.target hermes-dispatch-llama.service
+Wants=network-online.target
+Requires=hermes-dispatch-llama.service
+
+[Service]
+Environment=MATRIX_HOMESERVER=http://10.129.1.15:6167
+Type=simple
+User=pmoney
+Group=pmoney
+WorkingDirectory=/opt/hermes-dispatch
+ExecStart=/opt/hermes-dispatch/venv/bin/python3 /opt/hermes-dispatch/dispatcher.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+[Unit]
+Description=llama.cpp server - Hermes-4.3-36B-Q8_0 (HermesAgentV7 Conductor/dispatch backend, Spark0, loopback only)
+After=network.target
+
+[Service]
+Type=simple
+User=pmoney
+Group=pmoney
+WorkingDirectory=/opt/llama.cpp
+ExecStart=/opt/llama.cpp/start-dispatch-spark0.sh
+Restart=always
+RestartSec=5
+TimeoutStartSec=300
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

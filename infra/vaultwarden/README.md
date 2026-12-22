@@ -1,6 +1,6 @@
 # Vaultwarden setup — recreate checklist
 
-**Version:** 1.1.0
+**Version:** 1.2.0
 
 Ordered steps to stand this up from scratch on a Synology NAS (or any Docker host).
 For the full narrative — why each decision was made, what was tried and abandoned,
@@ -64,6 +64,22 @@ warning — it's expected, it's your own cert):
    Keys → View API Key for its `client_id`/`client_secret`.
 4. Invite each machine account into the org, scoped to only the collections it
    needs.
+
+**If the invite link produces "Unable to accept invitation" / "Unable to accept invite. Please
+send a new one" against a fresh, valid invite**: this is a known, recurring web-vault *client* bug
+(first logged 2026-07-31, recurred 2026-12-21 for Spark0), not a real server-side rejection — the
+JWT, the org, and the database are all fine; the web UI's own JavaScript just fails to parse this
+particular URL shape sometimes. Confirm by checking this instance's own logs for the
+`/api/organizations/.../accept` call: if nothing shows up at all, the browser never even sent it.
+Fix: `tools/vault-accept-invite-fix.sh <base-url> <invite-link> <bearer-token>` replays the
+underlying API call directly — see that script's own header for exactly how to get the bearer
+token (the invited account's live session, from DevTools, never the master password). Accept and
+**confirm** (org People page) remain two separate steps either way.
+
+Also note: a self-registered or invited account's email must be verified (Vaultwarden emails a
+separate "Verify Your Email" link once SMTP is configured) before an org invite can be accepted at
+all — if accept fails and there's a verification email waiting unread, that's the real blocker, not
+the client bug above.
 
 Flip `SIGNUPS_ALLOWED` back to `false` and `docker compose up -d
 --force-recreate vaultwarden` once every account that needs to exist, exists —
@@ -186,3 +202,4 @@ Run `bw lock` afterward — nothing should stay unlocked when not actively in us
 | 1.0.0 | 2026-07-26 | Initial version, written after the full setup was built and verified end to end on both Hermes Fleet nodes. |
 | 1.0.1 | 2026-07-30 | Cross-reference fix only: pointers into `IMPLEMENTATION_PLAN.md`'s former per-phase progress logs now point at `LESSONS_LEARNED.md`, which holds that content after the 4.0.0 restructure. No procedural change. |
 | 1.1.0 | 2026-08-10 | Added §6a (per-node sudoers scoping to `vaultwarden-<node>-*` only, replacing the broader `systemd-creds decrypt *` rule) and a warning under step 5 about `/etc/hermes/vault-node-name` being a host-wide fallback, not a substitute for each long-running consumer setting `VAULT_NODE` explicitly. Both written in direct response to `LESSONS_LEARNED.md` §2j — a real cross-identity credential fetch between `amy` and `sintra` once they ended up on the same host. |
+| 1.2.0 | 2026-12-21 | Documented under step 4, surfaced while onboarding Spark0's own machine account: the "Unable to accept invitation" client bug (`HermesAgentRedo/LESSONS_LEARNED.md`, recurred 2026-12-21) now has a dedicated fix tool, `tools/vault-accept-invite-fix.sh`, rather than a one-off curl command rebuilt by hand each time; also noted that a real pending email-verification step can produce the same-looking accept failure and isn't the same bug. Full account of this onboarding, including the new local mail system it depended on, in `CLAUDE.md`'s own entry for this date. |
