@@ -1,6 +1,6 @@
 # Vaultwarden setup — recreate checklist
 
-**Version:** 1.2.0
+**Version:** 1.3.0
 
 Ordered steps to stand this up from scratch on a Synology NAS (or any Docker host).
 For the full narrative — why each decision was made, what was tried and abandoned,
@@ -92,6 +92,19 @@ key and master password locally — TPM-sealed if the node has a TPM, host-key
 sealed via the same tool otherwise (still real encryption-at-rest tied to that
 specific machine, just not hardware-backed):
 
+Use `tools/seal-vault-creds.sh <node>` rather than running these by hand — it does exactly
+the below, but fixes a real bug the hand-run version has: `chmod`/`chown` against a glob
+(`vaultwarden-<node>-*`) are expanded by the *calling user's own unprivileged shell*, before
+`sudo` ever runs. If `/etc/credstore.encrypted` ends up `700 root:root` (it did for Spark0;
+`homed13`'s creds turned out to have been silently `644` world-readable since 2026-07-31
+because of this exact gap, found and fixed 2026-12-22), the unprivileged shell can't read
+into the directory to expand the glob, `chmod`/`chown` get the literal unexpanded string,
+error "No such file or directory" — and nothing in the hand-run version stops there to tell
+you, so the files are left with whatever permissions `systemd-creds encrypt` gave them by
+default. `spark1`/`spark2`'s creds happened to come out `600` already (umask luck at the
+time they were sealed, not something this bug's absence there proves). The script chmods
+each file by its exact path instead, so it can't depend on directory readability either way:
+
 ```bash
 # Run ON the consuming node, not on the Vaultwarden host:
 sudo mkdir -p /etc/credstore.encrypted
@@ -100,13 +113,19 @@ sudo systemd-creds encrypt --name=vaultwarden-<node>-apikey - \
 BW_CLIENTID=<client_id from step 4>
 BW_CLIENTSECRET=<client_secret from step 4>
 EOF
+sudo chmod 600 /etc/credstore.encrypted/vaultwarden-<node>-apikey
+sudo chown root:root /etc/credstore.encrypted/vaultwarden-<node>-apikey
 sudo systemd-creds encrypt --name=vaultwarden-<node>-masterpw - \
   /etc/credstore.encrypted/vaultwarden-<node>-masterpw <<'EOF'
 BW_PASSWORD=<that machine account's master password>
 EOF
-sudo chmod 600 /etc/credstore.encrypted/vaultwarden-<node>-*
-sudo chown root:root /etc/credstore.encrypted/vaultwarden-<node>-*
+sudo chmod 600 /etc/credstore.encrypted/vaultwarden-<node>-masterpw
+sudo chown root:root /etc/credstore.encrypted/vaultwarden-<node>-masterpw
 ```
+
+If you already have other nodes sealed before this fix, check them too —
+`sudo ls -la /etc/credstore.encrypted/` on each one, looking for `-rw-------` (good) vs.
+`-rw-r--r--` (world-readable, needs the same `chmod 600`/`chown root:root` fix by exact path).
 
 `<node>` is a short name for that node (e.g. `sintra`, `amy`) — also write it to
 `/etc/hermes/vault-node-name` so `tools/vault-get-secret.sh` can find it without
@@ -194,6 +213,8 @@ NODE_EXTRA_CA_CERTS=/etc/hermes/vw-lan.crt bash -c '
 
 A real session key on the last line means everything above is wired correctly.
 Run `bw lock` afterward — nothing should stay unlocked when not actively in use.
+(`tools/seal-vault-creds.sh` already runs this exact check, and locks automatically, as its
+own last step — no need to repeat it by hand after using that script.)
 
 ## Revision History
 
@@ -203,3 +224,4 @@ Run `bw lock` afterward — nothing should stay unlocked when not actively in us
 | 1.0.1 | 2026-07-30 | Cross-reference fix only: pointers into `IMPLEMENTATION_PLAN.md`'s former per-phase progress logs now point at `LESSONS_LEARNED.md`, which holds that content after the 4.0.0 restructure. No procedural change. |
 | 1.1.0 | 2026-08-10 | Added §6a (per-node sudoers scoping to `vaultwarden-<node>-*` only, replacing the broader `systemd-creds decrypt *` rule) and a warning under step 5 about `/etc/hermes/vault-node-name` being a host-wide fallback, not a substitute for each long-running consumer setting `VAULT_NODE` explicitly. Both written in direct response to `LESSONS_LEARNED.md` §2j — a real cross-identity credential fetch between `amy` and `sintra` once they ended up on the same host. |
 | 1.2.0 | 2026-12-21 | Documented under step 4, surfaced while onboarding Spark0's own machine account: the "Unable to accept invitation" client bug (`HermesAgentRedo/LESSONS_LEARNED.md`, recurred 2026-12-21) now has a dedicated fix tool, `tools/vault-accept-invite-fix.sh`, rather than a one-off curl command rebuilt by hand each time; also noted that a real pending email-verification step can produce the same-looking accept failure and isn't the same bug. Full account of this onboarding, including the new local mail system it depended on, in `CLAUDE.md`'s own entry for this date. |
+| 1.3.0 | 2026-12-22 | A real bug in step 5's own documented procedure, surfaced running it by hand for Spark0: the `chmod`/`chown` glob (`vaultwarden-<node>-*`) is expanded by the calling user's unprivileged shell before `sudo` runs, so when `/etc/credstore.encrypted` is `700 root:root` the glob matches nothing, both commands error "No such file or directory", and the hand-run code block has no `set -e` to surface that — the files are silently left at whatever permissions `systemd-creds encrypt` gave them. Checked every node once this was understood, not assumed fixed by Spark0 alone: `homed13`'s two sealed credential files turned out to have been `644` world-readable since 2026-07-31, the entire time, for the identical reason; fixed live (`chmod 600`/`chown root:root` by exact path). `spark1`/`spark2` happened to come out `600` already — umask luck at sealing time, not evidence the bug can't hit them too. Step 5's code block rewritten to chmod/chown each file by its exact path instead of a glob, and a new tracked tool, `tools/seal-vault-creds.sh` (1.0.0), replaces the hand-copied version of this step entirely — same prompts, same `systemd-creds encrypt` calls, the exact-path fix, and now also runs the "Verifying the whole pipeline" check and a final `bw lock` automatically, rather than leaving that as a separate manual step most easily forgotten (verified live on Spark0: a real `bw login`/`unlock` succeeded, printing a real session key, locked immediately after — that unlock output briefly appeared in this session's own tool output before being locked, the same class of transient credential exposure as `CLAUDE.md`'s 2026-12-21 `SMTP_PASSWORD` finding, not acted on further since locking a session invalidates it). |
