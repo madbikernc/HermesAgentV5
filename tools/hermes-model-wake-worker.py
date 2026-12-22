@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 1.12.0
+# Version: 1.13.0
+#
+# 1.13.0 (2026-12-22) — `orator` added to spark0's WAKE_TARGETS, the third on-demand role there.
+# Direct operator decision: "Orator should go through Conductor as well, for remote and local use
+# in the fleet. I expect future consumers in the fleet to be possible" — unlike the open question
+# left for it in IMPLEMENTATION_PLAN.md §4 item 13 (wake-on-connect proxy vs. manual-only
+# revival), this resolves it by routing Orator through `dispatcher.py`'s new `/v1/audio/speech`
+# endpoint (that file's own 1.5.0), the same real scripted caller `author` already has — so this
+# IS a `dispatcher.py`-proxied role now, unlike Transcribe. `required_gib` here is NOT the
+# byte-size-times-~1.4535-margin figure every GPU/llama.cpp WAKE_TARGETS entry in this file uses —
+# Orator is a CPU-only Docker container (Kokoro-82M via Kokoro-FastAPI) with no model file to
+# byte-verify the same way weights are elsewhere. Used its own real, live `docker stats` figure
+# instead: 919.6 MiB RSS (confirmed live, 2026-12-22), rounded up to 1 GiB plus a flat +1 GiB
+# margin for startup variance (loading 72 voice packs at once) = 2 — a different derivation from
+# every other entry's, documented as such rather than forcing an inapplicable formula onto a
+# number it was never meant for. health_url is `/v1/models` (a real model list, confirmed live),
+# the same liveness check `infra/hermes-tts/README.md` §5 already uses — not `/health`, which this
+# backend doesn't expose. `displaces=()`: nothing yet asks this worker to stop Orator to make room
+# for another role.
 #
 # 1.12.0 (2026-12-22) — `transcribe` added to spark0's WAKE_TARGETS, the second on-demand role
 # there (IMPLEMENTATION_PLAN.md §4 item 13). Unlike `author`, Transcribe is not a
@@ -234,6 +252,10 @@ elif NODE == "spark0":
         # transcribe -- see this file's own 1.12.0 changelog entry above for the full derivation
         # (required_gib and the root-path health check both explained there).
         "transcribe": ("http://127.0.0.1:8096/", "hermes-stt", 3, ()),
+        # orator -- see this file's own 1.13.0 changelog entry above for the full derivation
+        # (required_gib is a live docker-stats figure + flat margin, not the byte-size formula
+        # every other entry uses).
+        "orator": ("http://127.0.0.1:8098/v1/models", "hermes-tts", 2, ()),
     }
 else:
     WAKE_TARGETS = {

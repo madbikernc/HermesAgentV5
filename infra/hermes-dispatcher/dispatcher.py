@@ -1,5 +1,37 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-22) -- Orator routed through this dispatcher too, direct operator decision:
+# "Orator should go through Conductor as well, for remote and local use in the fleet. I expect
+# future consumers in the fleet to be possible." This settles the open design question
+# IMPLEMENTATION_PLAN.md S4 item 13 left for Orator specifically (wake-on-connect proxy vs.
+# manual-only revival) by picking neither: a real, scripted caller now exists (this dispatcher),
+# so Orator gets the same wake-before-forward treatment `author` already has, through the one
+# surface every current and future in-fleet consumer already knows how to reach. Orator is TTS,
+# not chat-completions-shaped -- same reason `infra/hermes-tts/README.md` always called it "not a
+# hermes-router.py role" -- so this is a new, separate endpoint, `POST /v1/audio/speech`
+# (OpenAI-compatible, matching Kokoro-FastAPI's own real surface), not a branch inside
+# chat_completions(). Caller passes `model: "orator"` (validated, fail-closed on anything else,
+# same convention chat_completions() already uses for role selection) and this file translates
+# that to Kokoro-FastAPI's own expected `"model": "kokoro"` before forwarding, same
+# translate-the-role-not-the-backend-string pattern `dispatch`/`author` already use. Backend
+# response is raw audio bytes, not JSON -- proxied through with `fastapi.responses.Response` and
+# the backend's own real `Content-Type`, not JSONResponse. `ON_DEMAND_ROLES` gains `orator`,
+# reusing `wake_role()` verbatim -- no role-specific logic there, already fleet-generic.
+# `required_gib` for the new `hermes-model-wake-worker.py` WAKE_TARGETS entry is NOT the
+# byte-size-times-~1.4535-margin figure every GPU/llama.cpp role here uses -- Orator is a
+# CPU-only Docker container with no model file to byte-verify the same way; used its own real,
+# live `docker stats` figure instead (919.6 MiB RSS, confirmed live) plus a flat margin for
+# startup variance, rather than forcing an inapplicable formula onto a number it was never
+# derived for. `/health` gained `local_orator_backend` (same "cold while idle is not a fault"
+# framing `local_author_backend` already has) and `/v1/models` gained a descriptive `orator` entry
+# pointing callers at `/v1/audio/speech` instead of `/v1/chat/completions`. Deliberately does NOT
+# touch Orator's existing direct-access ufw rules (LAN + Tailscale, `infra/hermes-tts/README.md`
+# §3) -- those stay for independent/ad-hoc harnesses exactly as before; this adds a second,
+# fleet-internal path through Conductor rather than replacing the first one, per the operator's
+# own "as well." A direct caller hitting :8098 while Orator is asleep still gets connection-
+# refused, same as before this change -- only requests through this dispatcher's own
+# `/v1/audio/speech` get the automatic wake.
 #
 # 1.4.0 (2026-12-22) -- `author` becomes on-demand (IMPLEMENTATION_PLAN.md S4 item 13: direct
 # operator decision, Conductor is the only Spark0 backend that cannot be). Before this, this file
@@ -194,6 +226,11 @@ fallback logic, because its one caller already has a working 502/503 fallback-to
 that a bare 400 for an unrecognized role would bypass -- the real gap was this table never having
 heard of the role, not a bug in the caller.
 
+`orator` (1.5.0) is a second, parallel surface, `POST /v1/audio/speech` -- TTS is not
+chat-completions-shaped, so it is not a `chat_completions()` branch and not in `ALL_ROLES`. Same
+on-demand wake-before-forward treatment as `author`, through the one role-name convention
+(`model: "orator"`) every other surface here already uses.
+
 Standing health monitor (§8 item 9, Option B path): polls dgx-spark's rank-0 HTTP /health every
 60s. Rank 1 (dgx-spark2) exposes no HTTP server of its own - confirmed live, contrary to this
 plan's own text assuming otherwise - so its liveness is checked the same way stop.sh/safestart.sh
@@ -211,7 +248,7 @@ import time
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 import uvicorn
 
 sys.path.insert(0, "/home/pmoney/HermesAgentV5/tools")
@@ -226,15 +263,19 @@ LOCAL_CHAT_URL = "http://127.0.0.1:8001/v1/chat/completions"
 LOCAL_HEALTH_URL = "http://127.0.0.1:8001/health"
 AUTHOR_CHAT_URL = "http://127.0.0.1:8113/v1/chat/completions"
 AUTHOR_HEALTH_URL = "http://127.0.0.1:8113/health"
+ORATOR_SPEECH_URL = "http://127.0.0.1:8098/v1/audio/speech"
+ORATOR_HEALTH_URL = "http://127.0.0.1:8098/v1/models"
 
 GLM_ALIASES = {"super", "coder", "coder2", "muse", "omni", "reflector", "log-analyst"}
 ALL_ROLES = GLM_ALIASES | {"dispatch", "author"}
 
-# author is on-demand as of 1.4.0 (IMPLEMENTATION_PLAN.md S4 item 13) -- waking/idling it is a
+# author/orator are on-demand (IMPLEMENTATION_PLAN.md S4 item 13) -- waking/idling either is a
 # broker job (JOB_TYPE=wake), not embedded sudo logic, same principle hermes-router.py's own
 # wake_role() already established before its retirement. See tools/hermes-model-wake-worker.py,
 # which does the actual `sudo systemctl start` -- always locally, on Spark0, never from here.
-ON_DEMAND_ROLES = {"author"}
+# `orator` is not in ALL_ROLES -- that set only gates /v1/chat/completions; orator is reached via
+# the separate /v1/audio/speech endpoint below (1.5.0).
+ON_DEMAND_ROLES = {"author", "orator"}
 BROKER_URL = os.environ.get("BROKER_URL", "http://10.129.1.15:8100").rstrip("/")
 BROKER_TOKEN = os.environ.get("BROKER_TOKEN", "")
 WAKE_POLL_TIMEOUT_S = int(os.environ.get("WAKE_POLL_TIMEOUT_S", "150"))
@@ -348,8 +389,13 @@ async def health():
         author_ok = r.status_code == 200
     except Exception:
         author_ok = False
-    # author is on-demand (1.4.0) -- a cold backend between requests is the expected steady state
-    # once its own idle-sleep timer has stopped it, not a fault, so it no longer drives `status`.
+    try:
+        r = await client.get(ORATOR_HEALTH_URL, timeout=5.0)
+        orator_ok = r.status_code == 200
+    except Exception:
+        orator_ok = False
+    # author/orator are on-demand -- a cold backend between requests is the expected steady state
+    # once its own idle-sleep timer has stopped it, not a fault, so neither drives `status`.
     # dispatch stays always-resident, so it's still the one thing that can make this "degraded".
     return {
         "status": "ok" if local_ok else "degraded",
@@ -357,6 +403,10 @@ async def health():
         "local_author_backend": author_ok,
         "local_author_backend_note": (
             None if author_ok else "on-demand -- cold is expected when idle, not a fault"
+        ),
+        "local_orator_backend": orator_ok,
+        "local_orator_backend_note": (
+            None if orator_ok else "on-demand -- cold is expected when idle, not a fault"
         ),
     }
 
@@ -385,6 +435,12 @@ async def list_models():
                     "(TensorFold TP2, dgx-spark/dgx-spark2) - distinct V5 backends per role no "
                     "longer exist in V6.")
         data.append({"id": role, "object": "model", "owned_by": "hermes", "description": desc})
+    data.append({
+        "id": "orator", "object": "model", "owned_by": "hermes",
+        "description": ("Kokoro-82M via Kokoro-FastAPI (CPU, on-demand), text-to-speech. Not a "
+                         "chat-completions role -- POST /v1/audio/speech with model: \"orator\", "
+                         "not /v1/chat/completions."),
+    })
     return {"object": "list", "data": data}
 
 
@@ -530,6 +586,46 @@ async def chat_completions(request: Request):
     return JSONResponse(status_code=502, content={
         "error": f"backend for role {role!r} unreachable: {last_exc!r}"
     })
+
+
+@app.post("/v1/audio/speech")
+async def audio_speech(request: Request):
+    """Orator (1.5.0) -- TTS, OpenAI-compatible, not chat-completions-shaped (see module
+    docstring), so this is its own endpoint rather than a chat_completions() branch. Caller passes
+    `model: "orator"` like any other role name on this dispatcher; translated to Kokoro-FastAPI's
+    own expected `"model": "kokoro"` before forwarding, same pattern dispatch/author already use
+    for their own backend-specific model strings."""
+    body = await request.json()
+    role = body.get("model")
+    if role != "orator":
+        return JSONResponse(status_code=400, content={
+            "error": f"unknown model/role {role!r} for /v1/audio/speech - expected 'orator'"
+        })
+
+    try:
+        await wake_role("orator")
+    except Exception as exc:
+        return JSONResponse(status_code=503, content={
+            "error": f"'orator' is on-demand and failed to wake: {exc!r}"
+        })
+
+    forward_body = {**body, "model": "kokoro"}
+    call_start = time.monotonic()
+    try:
+        r = await client.post(ORATOR_SPEECH_URL, json=forward_body, timeout=60.0)
+        r.raise_for_status()
+        log_request(role="orator", status="ok",
+                    latency_ms=int((time.monotonic() - call_start) * 1000),
+                    prompt_chars=len(str(body.get("input", ""))))
+        return Response(content=r.content, status_code=r.status_code,
+                         media_type=r.headers.get("content-type", "audio/mpeg"))
+    except Exception as e:
+        log_request(role="orator", status="error",
+                    latency_ms=int((time.monotonic() - call_start) * 1000),
+                    error_message=str(e)[:500])
+        return JSONResponse(status_code=502, content={
+            "error": f"backend for role 'orator' unreachable: {e!r}"
+        })
 
 
 if __name__ == "__main__":

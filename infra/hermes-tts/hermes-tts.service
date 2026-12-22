@@ -1,5 +1,5 @@
 [Unit]
-Description=hermes-tts - Kokoro-82M TTS (OpenAI-compatible /v1/audio/speech) via Kokoro-FastAPI/Docker
+Description=hermes-tts - Kokoro-82M TTS (OpenAI-compatible /v1/audio/speech) via Kokoro-FastAPI/Docker - on-demand as of 2026-12-22
 Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-tts/README.md
 After=network-online.target docker.service
 Requires=docker.service
@@ -12,10 +12,19 @@ WorkingDirectory=/home/pmoney/HermesAgentV5/infra/hermes-tts
 ExecStartPre=-/usr/bin/docker compose pull
 ExecStart=/usr/bin/docker compose up
 ExecStop=/usr/bin/docker compose down
-Restart=always
+Restart=on-failure
 RestartSec=10
 StandardOutput=journal
 StandardError=journal
 
-[Install]
-WantedBy=multi-user.target
+# On-demand as of 2026-12-22 (IMPLEMENTATION_PLAN.md S4 item 13, direct operator decision: Orator
+# now routes through dispatcher.py's own /v1/audio/speech, the same real scripted caller author
+# already had). No [Install] section -- this unit is never enabled at boot and never auto-starts
+# on its own -- only hermes-model-wake-worker.py's own `sudo systemctl start` (in response to a
+# real `orator`-role wake job) should ever bring this up, matching author/transcribe's own
+# on-demand shape. Restart=on-failure (not `always`) so a crash still self-heals mid-request
+# without the unit fighting hermes-model-idle-sleep.sh's own deliberate `sudo systemctl stop` once
+# idle. ExecStartPre's `docker compose pull` is unchanged from before this conversion -- on every
+# cold start it still reaches out to ghcr.io before falling back to the cached image on failure
+# (the leading `-`); this adds some wake latency, not measured separately from the rest of a cold
+# start, and is a pre-existing behavior this conversion did not introduce.

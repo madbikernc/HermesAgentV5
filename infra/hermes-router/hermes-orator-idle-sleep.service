@@ -1,0 +1,9 @@
+[Unit]
+Description=Stop hermes-tts if it has sat idle too long (Spark0 only, triggered by hermes-orator-idle-sleep.timer)
+Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-tts/README.md
+
+[Service]
+Type=oneshot
+User=pmoney
+Group=pmoney
+ExecStart=/home/pmoney/HermesAgentV5/tools/hermes-model-idle-sleep.sh orator hermes-tts 900

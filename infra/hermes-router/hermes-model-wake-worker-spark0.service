@@ -1,5 +1,5 @@
 [Unit]
-Description=Hermes model wake worker - brings author/transcribe up on request (Spark0 only)
+Description=Hermes model wake worker - brings author/transcribe/orator up on request (Spark0 only)
 Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-dispatcher/README.md
 After=network-online.target
 Wants=network-online.target
