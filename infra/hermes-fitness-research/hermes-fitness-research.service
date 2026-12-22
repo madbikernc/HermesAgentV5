@@ -9,7 +9,7 @@ Wants=network-online.target
 Type=oneshot
 User=pmoney
 Group=pmoney
-Environment=ROUTER_URL=http://10.129.1.16:8080
+Environment=ROUTER_URL=http://10.129.1.14:8080
 Environment=FITNESS_DB=/mnt/hermes-data/fitness/fitness.db
 # TAVILY_API_KEY is fetched from Vaultwarden by the wrapper script below, never inlined here --
 # same reasoning hermes-restaurants-research.service's own comment already states for the

@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.0.2
+# Version: 1.0.3
+#
+# 1.0.3 (2026-12-22) -- the dispatch role relocated from homed13 to Spark0 (CLAUDE.md's own entry
+# for this date); this file's ROUTER_URL default was the only literal left pointing at the old
+# homed13 address (10.129.1.16:8080) -- fixed to 10.129.1.14:8080, comment above it corrected to
+# match. The two EMBED_INFO rows below are untouched -- they're unrelated embed backends that
+# genuinely still live on homed13 (8092/8094), not dispatch, and weren't part of this move.
 #
 # 1.0.2 (2026-12-16) — found live reviewing this file for the same-day RAG/memory embed split
 # (infra/hermes-rag's 1.8.0 README entry): EMBED_INFO was a single hardcoded row, written before
@@ -83,10 +89,10 @@ from pathlib import Path
 REPO_DIR = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_DIR / "tools"
 
-# dispatcher runs on homed13 post-Wave-4 (Migration_Plan.md); hermes-status.py itself still
+# dispatcher runs on Spark0 (relocated from homed13, 2026-12-22); hermes-status.py itself still
 # defaults ROUTER_URL to loopback because it runs on the Spark with an env override -- here we
 # have no env, so name the live endpoint the way hermes-retrieve.service's unit does.
-ROUTER_URL = os.environ.get("ROUTER_URL", "http://10.129.1.16:8080").rstrip("/")
+ROUTER_URL = os.environ.get("ROUTER_URL", "http://10.129.1.14:8080").rstrip("/")
 SPARK_IP = os.environ.get("SPARK_LAN_IP", "10.129.1.15")
 
 # Fixed embed rows, same shape hermes-status.py's own EMBED_INFO carries (its 1.3.0/1.4.0

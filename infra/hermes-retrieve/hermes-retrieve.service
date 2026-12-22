@@ -11,7 +11,7 @@ Environment="HERMES_RAG_RERANK_URL=http://10.129.1.17:8112/rerank"
 Type=simple
 User=pmoney
 Group=pmoney
-Environment="ROUTER_URL=http://10.129.1.16:8080"
+Environment="ROUTER_URL=http://10.129.1.14:8080"
 ExecStart=/home/pmoney/HermesAgentV5/tools/hermes-retrieve-wrapper.sh
 Restart=always
 RestartSec=10

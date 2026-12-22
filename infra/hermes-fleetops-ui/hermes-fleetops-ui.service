@@ -22,7 +22,7 @@ Environment=FLEETOPS_UI_PORT=8104
 # V6's dispatcher (homed13), not the retired V5 hermes-router.py this variable was named for --
 # backs the Models & usage page's live /v1/models read and Market Watch's dispatch-role company
 # summaries. Same address hermes-presenter.service/hermes-status.service already use.
-Environment=ROUTER_URL=http://10.129.1.16:8080
+Environment=ROUTER_URL=http://10.129.1.14:8080
 # hermes-memory.service binds its real LAN address (10.129.1.15), not loopback -- MEMORY_URL's own
 # default of 127.0.0.1:8102 only ever worked for a process running on the same host told to use
 # the loopback alias, which this one isn't. Same address hermes-presenter.service/

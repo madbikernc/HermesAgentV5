@@ -1,6 +1,6 @@
 # hermes-presenter — recreate checklist
 
-**Version:** 2.0.0
+**Version:** 2.1.0
 
 The fleet's one interactive voice (HermesAgentV5 S7, `../../HermesAgentV5/IMPLEMENTATION_PLAN.md`;
 target architecture §6). Owns the Matrix connection so the dispatch pipeline doesn't have to —
@@ -47,8 +47,8 @@ sudo systemctl enable --now hermes-presenter
 No inbound port — long-polls Matrix `/sync`, calls Buzz/hermes-memory/the dispatcher outbound
 only. No ufw rule.
 
-**`ROUTER_URL` must be set** (this unit carries `Environment="ROUTER_URL=http://10.129.1.16:8080"`,
-HomeD13's V6 dispatcher) or the styling pass (§3 below) silently falls back to raw text on every
+**`ROUTER_URL` must be set** (this unit carries `Environment="ROUTER_URL=http://10.129.1.14:8080"`,
+Spark0's V6/V7 dispatcher — relocated from HomeD13 2026-12-22) or the styling pass (§3 below) silently falls back to raw text on every
 reply, forever, with no error visible anywhere a human would look — found live 2026-12-08, missing
 from this unit the entire time between the styling pass being built (1.1.0) and that date, because
 `style_reply()`'s own fail-open design means a wrong `ROUTER_URL` produces no symptom a user or
@@ -133,7 +133,7 @@ summarized here:
 | `POLL_SECONDS` | `5` | how often outstanding tasks are checked |
 | `TASK_TIMEOUT_SECONDS` / `PROBE_TASK_TIMEOUT_SECONDS` | `300` / `2100` | generic vs. `probe`-topic fallback window |
 | `DEBUG_ATTRIBUTION` | `0` | `1` prefixes replies with `[dispatch→<topic>] ` |
-| `ROUTER_URL` | `http://127.0.0.1:8080` (**stale — see §2 above, override it**) | the live V6 dispatcher: `http://10.129.1.16:8080` |
+| `ROUTER_URL` | `http://127.0.0.1:8080` (**stale — see §2 above, override it**) | the live V6/V7 dispatcher: `http://10.129.1.14:8080` (Spark0, since 2026-12-22) |
 | `STYLE_ENABLED` | `1` | `0` disables styling entirely, instant rollback |
 | `STYLE_MODEL` | `dispatch` | must stay a confirmed-stock role |
 | `STYLE_TIMEOUT_SECONDS` / `STYLE_MIN_LEN` / `STYLE_MAX_CHARS` | `25` / `40` / `4000` | |
@@ -179,3 +179,4 @@ curl -s -X POST http://10.129.1.15:8102/tasks -H "Authorization: Bearer $MT" \
 | 1.0.0 | 2026-08-29 | Initial version — S7: `hermes-presenter.py` built and deployed, Matrix account provisioned, verified end to end with a manually-completed task. |
 | 1.1.0 | 2026-12-08 | Found live while reviewing a round of user test messages in the new "Fleet Tools" room: this unit had no `ROUTER_URL` override, so `style_reply()`'s styling pass had been silently failing against the retired V5 router's old address and falling back to raw text since the V6 migration, unnoticed because the fallback is fail-open by design. Added `Environment="ROUTER_URL=http://10.129.1.16:8080"`, matching `hermes-status.service`'s already-correct override for the same real dispatcher endpoint. Deployed and restarted live on `dgx-spark`; the endpoint itself verified directly with a real chat-completion request. |
 | 2.0.0 | 2026-12-08 | Direct operator request ("update the hermes-presenter README") — full rewrite. This file had tracked only the 1.0.0/S7 scaffold for three months while the code grew a styling pass, conversation continuity, a websearch fallback, `/help`, bot-sender filtering, and the Fleet/Fleet Tools room split, none of it reflected here. Rewritten against the code's own version header (the authoritative source) rather than assumption: rooms/accounts, the full dispatch-to-delivery flow including every `check_outstanding()` terminal state (and the `blocked` branch's dead-code status, confirmed live — nothing on `dgx-spark` or `homed13` writes that state anymore since HermesGuard's removal), conversation continuity, control phrases, the websearch fallback, the styling pass and its insulation contract, a condensed config table, and updated verify steps reflecting that real specialists are staffed today. Also corrected a wrong assumption surfaced while writing this: `hermes-dispatch.py`'s Buzz-topic classifier is not dead — the `dgx-spark` copy is a disabled leftover, but a live copy was ported to `homed13` as part of the V6 migration and is what actually classifies every message presenter dispatches today. |
+| 2.1.0 | 2026-12-22 | Dispatcher relocated from HomeD13 to Spark0, direct operator instruction — this unit's `ROUTER_URL` override corrected from `http://10.129.1.16:8080` to `http://10.129.1.14:8080`; §2 and the config table updated to match. Full account in `CLAUDE.md`'s entry for this date. Note the `hermes-dispatch.py` classifier correction in the row above is unaffected — that's `homed13`'s own copy serving a different topic, not touched by this move. |

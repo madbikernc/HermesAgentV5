@@ -1,12 +1,26 @@
 # hermes-dispatcher — recreate checklist
 
-**Version:** 1.0.0
+**Version:** 1.1.0
 
-HermesAgentV6's dispatcher: an OpenAI-compatible LAN endpoint on `homed13`, standing in for V5's
-retired `hermes-router.py`. Not to be confused with `../hermes-dispatch/`, V5's `dispatch` Buzz-topic
+HermesAgentV6/V7's dispatcher: an OpenAI-compatible LAN endpoint, standing in for V5's retired
+`hermes-router.py`. Not to be confused with `../hermes-dispatch/`, V5's `dispatch` Buzz-topic
 classifier — same word, two unrelated systems (one predates V6 entirely).
 
-## 0. Components
+**Live host as of 2026-12-22: Spark0** (`10.129.1.14:8080`) — relocated from HomeD13
+(`10.129.1.16:8080`), full account in `CLAUDE.md`'s entries for 2026-12-21/22. HomeD13's old trio
+(`hermes-dispatcher.service`/`hermes-dispatch-vllm.service`) is stopped+disabled, not deleted, kept
+as a rollback path. §0a below is the current, live Spark0 setup; §0 (HomeD13) is now historical/
+rollback reference only.
+
+## 0a. Components (current — Spark0)
+
+| Component | Host | What it is |
+|---|---|---|
+| `dispatcher.py` | Spark0 | The dispatcher itself — `0.0.0.0:8080`, OpenAI-compatible, aliases seven legacy V5 role names onto the shared GLM-5.3-Flash backend, answers `dispatch` directly from this host's own local llama.cpp (Hermes-4.3-36B, native 128K+ context, no YaRN — see `CLAUDE.md` 1.46.0 for why this replaced HomeD13's old Qwen3-8B/vLLM backend). Standing health monitor polls GLM's rank-0 `/health` every 60s, escalates via `hermes_alert_common` after 2 consecutive failures. |
+| `hermes-dispatcher.service` (tracked here as `hermes-dispatcher-spark0.service`) | Spark0 | Its systemd unit. `Environment=MATRIX_HOMESERVER=http://10.129.1.15:6167` is required — `hermes_alert_common.py`'s loopback default (`127.0.0.1:6167`) only resolves on `spark1`, the node actually running `continuwuity`. |
+| `hermes-dispatch-llama.service` | Spark0 | The `dispatch` role's own backend — llama.cpp, Hermes-4.3-36B-Q8_0, `--ctx-size 131072 --jinja --reasoning off`. Reasoning suppressed server-side via the flag, not via a `chat_template_kwargs` request field (that was a vLLM+Qwen3-specific extension the old backend needed). |
+
+## 0. Components (historical — HomeD13, pre-2026-12-22)
 
 | Component | Host | What it is |
 |---|---|---|
@@ -29,7 +43,7 @@ rebuild from whatever `requirements.txt` the live checkout has at deploy time, n
 ## 2. Verify
 
 ```bash
-curl -s http://10.129.1.16:8080/v1/chat/completions -H 'Content-Type: application/json' \
+curl -s http://10.129.1.14:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"super","messages":[{"role":"user","content":"Say OK and nothing else."}],"max_tokens":10}'
 ```
 
@@ -47,3 +61,4 @@ Expect a real completion routed through to GLM-5.3-Flash (`model` in the respons
 | Version | Date | Change |
 |---|---|---|
 | 1.0.0 | 2026-12-08 | Initial check-in, direct operator request — closes a gap flagged twice before (`Migration_Plan.md` 1.16.0, 1.19.0: this component had no git-tracked source anywhere in V5 or V6). `dispatcher.py`, `hermes-dispatcher.service`, and `hermes-dispatch-vllm.service` added as deployed, already carrying several live fixes made before this directory existed (see `dispatcher.py`'s own 1.0.0 changelog comment for the full list). |
+| 1.1.0 | 2026-12-22 | Direct operator instruction to move "the Hermes instance" from HomeD13 to Spark0 — this closes the final cutover step `CLAUDE.md` 1.46.0 had deliberately left open pending its own go-ahead. All ~18 live fleet callers (systemd units on spark1, PiG/OpenCode on PMWin11, the Matrix gateway's config on spark1) repointed from `10.129.1.16:8080` to `10.129.1.14:8080`; full account in `CLAUDE.md`'s entry for this date. Added §0a describing the current live Spark0 setup; §0 (HomeD13) kept as historical/rollback reference rather than deleted, since the old trio is stopped+disabled, not removed. Verify example in §2 updated to the new address. |

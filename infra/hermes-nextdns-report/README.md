@@ -1,6 +1,6 @@
 # hermes-nextdns-report — recreate checklist
 
-**Version:** 1.2.0
+**Version:** 1.2.1
 
 Daily digest of the fleet's NextDNS profile activity (`tools/hermes-nextdns-report.py`), emailed to
 The Boss. Pulls real analytics from NextDNS's own API since the last successful run, splits block
@@ -48,9 +48,9 @@ time is wanted — nothing else depends on the specific hour.
 ## Manual trigger (testing)
 
 ```bash
-sudo -u pmoney ROUTER_URL=http://10.129.1.16:8080/v1/chat/completions \
+sudo -u pmoney ROUTER_URL=http://10.129.1.14:8080/v1/chat/completions \
   /usr/bin/python3 /home/pmoney/HermesAgentV5/tools/hermes-nextdns-report.py --dry-run
-sudo -u pmoney ROUTER_URL=http://10.129.1.16:8080/v1/chat/completions \
+sudo -u pmoney ROUTER_URL=http://10.129.1.14:8080/v1/chat/completions \
   /usr/bin/python3 /home/pmoney/HermesAgentV5/tools/hermes-nextdns-report.py
 ```
 
@@ -147,3 +147,4 @@ zero SECURITY BLOCKS, correctly reported as Low risk).
 | 1.0.0 | 2026-12-18 | Initial version. Built in direct response to "setup a service to query and report on NextDNS activity in the same vein" as the existing OpenCanary/pfSense report services. Verified live against the real NextDNS API and real dispatcher (see above) before being considered done. |
 | 1.1.0 | 2026-12-18 | Direct operator request: per-category blocked-domain lists, excluding Ads & Trackers / Parked Domains (`hermes-nextdns-report.py` 1.3.0, `hermes-fleetops-ui.py` 4.16.0). Replaced the "Known limitation" section (its claim that NextDNS's domains endpoint has no per-reason filter was wrong, verified live) with the real mechanism and its own excluded-category list. Also documents a separately-found, pre-existing, unfixed bug: this profile's reason ids are never `security:`-prefixed, so SECURITY BLOCKS has likely never fired. |
 | 1.2.0 | 2026-12-18 | Direct operator follow-up: the "when blocks occurred" time series is now a stacked bar by block reason (`hermes-nextdns-report.py` 1.4.0 `fetch_reasons_series()` / `/analytics/reasons;series`, `hermes-fleetops-ui.py` 4.17.0 `render_stacked_bar_chart()`). Replaces `fetch_status_series()`/`blocked_series` outright. Verified live end to end with a real (non-dry-run) run and a real fetch of the rendered `/security?report=nextdns` page. |
+| 1.2.1 | 2026-12-22 | Patch only: the `--dry-run` example commands' `ROUTER_URL` updated from `10.129.1.16:8080` (HomeD13) to `10.129.1.14:8080` (Spark0), matching the dispatcher relocation in `CLAUDE.md`'s entry for this date. No behavior change — the script itself reads `ROUTER_URL` from the environment either way. |

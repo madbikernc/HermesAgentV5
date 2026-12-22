@@ -1,6 +1,6 @@
 # hermes-usage-report — recreate checklist
 
-**Version:** 1.1.0
+**Version:** 1.1.1
 
 Weekly digest of the fleet's model-usage log, emailed to The Boss — per-role request volume and its
 trend against the prior week, latency percentiles, token throughput, and error rate, with idle and
@@ -44,8 +44,8 @@ dispatcher hasn't been restarted onto the version that added it.
 ## Manual trigger (testing)
 
 ```bash
-sudo -u pmoney ROUTER_URL=http://10.129.1.16:8080 /home/pmoney/HermesAgentV5/tools/hermes-usage-report.py --dry-run
-sudo -u pmoney ROUTER_URL=http://10.129.1.16:8080 /home/pmoney/HermesAgentV5/tools/hermes-usage-report.py
+sudo -u pmoney ROUTER_URL=http://10.129.1.14:8080 /home/pmoney/HermesAgentV5/tools/hermes-usage-report.py --dry-run
+sudo -u pmoney ROUTER_URL=http://10.129.1.14:8080 /home/pmoney/HermesAgentV5/tools/hermes-usage-report.py
 ```
 
 `ROUTER_URL` is required on the command line here because the timer's own `Environment=` override
@@ -109,5 +109,6 @@ it would report if it ran.
 | Version | Date | Change |
 |---|---|---|
 | 1.1.0 | 2026-12-18 | The V5→V6 cutover silently broke this report's own data source the same way it broke `hermes-fleetops-ui.py`'s Call Volume table — `fetch_range()` now reads live from the V6 dispatcher's new `GET /usage/rows` instead of a local, long-dead SQLite file; `ROLES` synced to the dispatcher's real current role set; timer left disabled, not re-enabled. See `tools/hermes-usage-report.py` 1.3.0's own changelog for the full account. |
+| 1.1.1 | 2026-12-22 | Patch only: the `--dry-run`/real-run example commands' `ROUTER_URL` updated from `10.129.1.16:8080` (HomeD13) to `10.129.1.14:8080` (Spark0), matching the dispatcher relocation in `CLAUDE.md`'s entry for this date. Timer remains disabled, unchanged by this edit. |
 | 1.0.1 | 2026-08-30 | HermesAgentV5 consolidation: Usage-example paths repointed from HermesAgentV4 to HermesAgentV5. |
 | 1.0.0 | 2026-08-14 | Initial version — written after the fact to close a real gap: every other `infra/` tool in this project ships a README with an install checklist, and this one didn't when first committed. |
