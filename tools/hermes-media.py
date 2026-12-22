@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-22) — Found while finishing Observer (IMPLEMENTATION_PLAN.md S4 item 13): this
+# agent's own evaluate_image() had been silently broken since Conductor's relocation to Spark0
+# (dispatcher.py 1.2.0, 2026-12-21). ROUTER_URL's default (127.0.0.1:8080) assumed co-residency
+# with the old spark-2 `omni` backend, per this file's own 1.1.0-era comment -- true once, false
+# the moment the router/dispatcher moved off that node. Every evaluation call since then hit a
+# real connection refusal on spark-2 (confirmed live: nothing listens on 127.0.0.1:8080 there),
+# caught by this function's own deliberate fail-open exception handler -- quiet, not loud, so the
+# generate->evaluate->regenerate loop had been silently skipping evaluation and shipping every
+# image unevaluated for about a day, not a crash anyone would have noticed. Fixed: ROUTER_URL now
+# defaults to Spark0's real LAN address (http://10.129.1.14:8080), and evaluate_image()'s request
+# body uses model: "observer" (the real vision-capable checkpoint's new, correctly-named role),
+# not model: "omni" (which is now a different thing entirely -- dispatcher.py's own legacy
+# text-only GLM alias; sending it there would have gotten a GLM-5.3-Flash text answer, not a
+# vision judgement, and likely garbage PASS/FAIL parsing). New ufw rule on Spark0 allows
+# 10.129.1.17 (spark-2, where this agent actually runs) on port 8080 -- it wasn't there before,
+# since this cross-node call never used to need to leave spark-2 at all. See
+# infra/hermes-observer/README.md §5 for the full account.
 #
 # 1.4.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
 # screen()/log_guard_verdict() and the GUARD_URL/GUARD_TOKEN config are gone; process_media_request()
@@ -90,9 +108,11 @@
 #   POLL_SECONDS    default 5
 #   JOB_POLL_SECONDS default 15 — how often an in-flight broker job's status is checked
 #   CLAIMANT        default "hermes-media"
-#   ROUTER_URL      default http://127.0.0.1:8080 — this agent and `omni` are co-resident on
-#                    Forge (spark-2), so the local router instance resolves `omni` to its own
-#                    127.0.0.1:8091, no cross-node hop
+#   ROUTER_URL      default http://10.129.1.14:8080 — Conductor's own dispatcher, Spark0. Was
+#                    127.0.0.1:8080 (this agent and the old `omni` backend were co-resident on
+#                    Forge/spark-2) until 1.5.0 -- Observer (the real vision-capable checkpoint
+#                    `omni` renamed to on relocating to Spark0) is a cross-node call now, same as
+#                    every other router-proxied call this fleet makes
 #   EVAL_ENABLED    default "1" — set "0" to skip evaluation entirely (revert to 1.0.0 behavior)
 #   EVAL_TIMEOUT_SECONDS default 60 — confirmed live a real evaluation takes ~3s; generous margin
 #   MAX_REGENERATE_ATTEMPTS default 1 — bounded, never loop more than one regeneration
@@ -121,7 +141,7 @@ BROKER_TOKEN = os.environ.get("BROKER_TOKEN", "")
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "5"))
 JOB_POLL_SECONDS = int(os.environ.get("JOB_POLL_SECONDS", "15"))
 CLAIMANT = os.environ.get("CLAIMANT", "hermes-media")
-ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080").rstrip("/")
+ROUTER_URL = os.environ.get("ROUTER_URL", "http://10.129.1.14:8080").rstrip("/")
 EVAL_ENABLED = os.environ.get("EVAL_ENABLED", "1") == "1"
 EVAL_TIMEOUT_SECONDS = int(os.environ.get("EVAL_TIMEOUT_SECONDS", "60"))
 MAX_REGENERATE_ATTEMPTS = int(os.environ.get("MAX_REGENERATE_ATTEMPTS", "1"))
@@ -304,15 +324,18 @@ def fetch_artifact_bytes(job_id):
 
 
 def evaluate_image(image_bytes, content_type, prompt):
-    """Target §9.2's generate->evaluate->regenerate loop, the co-resident half: a direct call to
-    `omni` via the local router, not a Buzz round-trip (this loop is synchronous by design, same
-    reasoning hermes-dispatch.py calling `super`/`coder` directly already established). Returns
-    (passed: bool, reason: str). Confirmed live before this was written: a real image + this exact
-    image_url data-URI shape gets a real, accurate description back from omni in ~3s."""
+    """Target §9.2's generate->evaluate->regenerate loop: a direct call to `observer` (the real
+    vision-capable checkpoint formerly called `omni`, now on Spark0 -- see
+    infra/hermes-observer/README.md) via the router, not a Buzz round-trip (this loop is
+    synchronous by design, same reasoning hermes-dispatch.py calling `super`/`coder` directly
+    already established). No longer co-resident as of 1.5.0 -- this is a real cross-node call to
+    Spark0 now. Returns (passed: bool, reason: str). Confirmed live before trusting this again: a
+    real image + this exact image_url data-URI shape gets a real, accurate description back from
+    observer through the dispatcher."""
     b64 = base64.b64encode(image_bytes).decode("ascii")
     mime = content_type if content_type.startswith("image/") else "image/png"
     body = {
-        "model": "omni",
+        "model": "observer",
         "messages": [
             {"role": "system", "content": EVAL_SYSTEM_PROMPT},
             {"role": "user", "content": [

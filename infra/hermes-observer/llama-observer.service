@@ -1,0 +1,24 @@
+[Unit]
+Description=llama.cpp server - NVIDIA-Nemotron-3.5-Bolt-74B-A9B (Observer, vision-judge backend, Spark0, on-demand, relocated from spark-2's omni 2026-12-22)
+After=network.target
+
+[Service]
+Type=simple
+User=pmoney
+Group=pmoney
+ExecStart=/opt/llama.cpp/start-observer.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=300
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+
+# On-demand (IMPLEMENTATION_PLAN.md S4 item 13): no [Install] section, so this unit is never
+# enabled at boot and never auto-starts on its own -- only hermes-model-wake-worker.py's own
+# `sudo systemctl start` (in response to a real `observer`-role wake job) should ever bring this
+# up, matching author/orator/transcribe's own on-demand shape on Spark0. Restart=on-failure (not
+# `always`) so a crash still self-heals mid-request without the unit fighting
+# hermes-model-idle-sleep.sh's own deliberate `sudo systemctl stop` once idle.

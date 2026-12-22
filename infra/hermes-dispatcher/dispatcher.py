@@ -1,5 +1,26 @@
 #!/usr/bin/env python3
-# Version: 1.5.0
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-22) -- Observer, the vision/multimodal judge (IMPLEMENTATION_PLAN.md S4 item 13,
+# S2.1), finished: relocated here from `omni` on spark2 (`NVIDIA-Nemotron-3.5-Bolt-74B-A9B` +
+# mmproj, the real checkpoint, not to be confused with `omni` in GLM_ALIASES below, which is a
+# different, text-only legacy alias onto the shared TP2 GLM-5.3-Flash backend -- the two have
+# always meant different things and this change makes that collision worse, not better, by
+# introducing a *third*, correctly-named role for the same real model: `observer`). On-demand,
+# proxied through this dispatcher exactly like `author` -- a new `chat_completions()` branch,
+# `OBSERVER_CHAT_URL`/`OBSERVER_HEALTH_URL` (loopback :8114, a new port -- :8111/:8112/:8113/:8098
+# were all already taken on Spark0), `/health` gained `local_observer_backend`/`_note`,
+# `list_models()` describes it. The real open technical question IMPLEMENTATION_PLAN.md S4 item 13
+# left unanswered -- whether this file's text-only wiring can proxy a multimodal request through to
+# a backend's `mmproj` at all -- turned out to need no new code: `chat_completions()` already
+# forwards the caller's `messages` field completely unmodified (only `model`/`stream` are
+# overridden), so an OpenAI-shaped vision content array (`image_url` data-URI blocks) was already
+# passing through untouched; confirmed live with a real image before trusting this, not assumed
+# from reading the function. `ON_DEMAND_ROLES` gains `observer`, reusing `wake_role()` verbatim --
+# the broker-side `required_gib`/`displaces` logic lives in `hermes-model-wake-worker.py`
+# (1.14.0), not here. `omni`'s own real backend (the physical model files, `llama-omni.service`,
+# the spark-2 WAKE_TARGETS entry) is retired/relocated, not duplicated -- this role now lives only
+# on Spark0 as `observer`; see that file's own changelog and `infra/hermes-observer/README.md`.
 #
 # 1.5.0 (2026-12-22) -- Orator routed through this dispatcher too, direct operator decision:
 # "Orator should go through Conductor as well, for remote and local use in the fleet. I expect
@@ -265,17 +286,24 @@ AUTHOR_CHAT_URL = "http://127.0.0.1:8113/v1/chat/completions"
 AUTHOR_HEALTH_URL = "http://127.0.0.1:8113/health"
 ORATOR_SPEECH_URL = "http://127.0.0.1:8098/v1/audio/speech"
 ORATOR_HEALTH_URL = "http://127.0.0.1:8098/v1/models"
+OBSERVER_CHAT_URL = "http://127.0.0.1:8114/v1/chat/completions"
+OBSERVER_HEALTH_URL = "http://127.0.0.1:8114/health"
 
+# `omni` here is a *different thing* from `observer` below -- a legacy V5 role name now aliased
+# onto the shared text-only GLM-5.3-Flash TP2 backend (see list_models()'s own description), not
+# the real vision-capable Nemotron checkpoint, which is `observer` as of 1.6.0. Kept rather than
+# repointed or removed -- out of scope for this change, flagged plainly rather than silently left
+# confusing.
 GLM_ALIASES = {"super", "coder", "coder2", "muse", "omni", "reflector", "log-analyst"}
-ALL_ROLES = GLM_ALIASES | {"dispatch", "author"}
+ALL_ROLES = GLM_ALIASES | {"dispatch", "author", "observer"}
 
-# author/orator are on-demand (IMPLEMENTATION_PLAN.md S4 item 13) -- waking/idling either is a
-# broker job (JOB_TYPE=wake), not embedded sudo logic, same principle hermes-router.py's own
-# wake_role() already established before its retirement. See tools/hermes-model-wake-worker.py,
+# author/orator/observer are on-demand (IMPLEMENTATION_PLAN.md S4 item 13) -- waking/idling any of
+# them is a broker job (JOB_TYPE=wake), not embedded sudo logic, same principle hermes-router.py's
+# own wake_role() already established before its retirement. See tools/hermes-model-wake-worker.py,
 # which does the actual `sudo systemctl start` -- always locally, on Spark0, never from here.
 # `orator` is not in ALL_ROLES -- that set only gates /v1/chat/completions; orator is reached via
 # the separate /v1/audio/speech endpoint below (1.5.0).
-ON_DEMAND_ROLES = {"author", "orator"}
+ON_DEMAND_ROLES = {"author", "orator", "observer"}
 BROKER_URL = os.environ.get("BROKER_URL", "http://10.129.1.15:8100").rstrip("/")
 BROKER_TOKEN = os.environ.get("BROKER_TOKEN", "")
 WAKE_POLL_TIMEOUT_S = int(os.environ.get("WAKE_POLL_TIMEOUT_S", "150"))
@@ -394,9 +422,15 @@ async def health():
         orator_ok = r.status_code == 200
     except Exception:
         orator_ok = False
-    # author/orator are on-demand -- a cold backend between requests is the expected steady state
-    # once its own idle-sleep timer has stopped it, not a fault, so neither drives `status`.
-    # dispatch stays always-resident, so it's still the one thing that can make this "degraded".
+    try:
+        r = await client.get(OBSERVER_HEALTH_URL, timeout=5.0)
+        observer_ok = r.status_code == 200
+    except Exception:
+        observer_ok = False
+    # author/orator/observer are on-demand -- a cold backend between requests is the expected
+    # steady state once its own idle-sleep timer has stopped it, not a fault, so none drives
+    # `status`. dispatch stays always-resident, so it's still the one thing that can make this
+    # "degraded".
     return {
         "status": "ok" if local_ok else "degraded",
         "local_dispatch_backend": local_ok,
@@ -407,6 +441,10 @@ async def health():
         "local_orator_backend": orator_ok,
         "local_orator_backend_note": (
             None if orator_ok else "on-demand -- cold is expected when idle, not a fault"
+        ),
+        "local_observer_backend": observer_ok,
+        "local_observer_backend_note": (
+            None if observer_ok else "on-demand -- cold is expected when idle, not a fault"
         ),
     }
 
@@ -430,6 +468,11 @@ async def list_models():
         elif role == "author":
             desc = ("Answered locally on Spark0 (Huihui-GLM-4.7-Flash-abliterated, llama.cpp) - "
                     "never proxied. Creative/evaluation + general-purpose abliterated, one seat.")
+        elif role == "observer":
+            desc = ("Answered locally on Spark0 (NVIDIA-Nemotron-3.5-Bolt-74B-A9B + mmproj, "
+                    "llama.cpp, on-demand) - never proxied elsewhere. Vision/multimodal judge; "
+                    "accepts OpenAI-shaped image_url content blocks in `messages`, not just text. "
+                    "Not the same model as the legacy `omni` alias below, which is text-only.")
         else:
             desc = ("Legacy V5 role name, now an alias onto the shared GLM-5.3-Flash backend "
                     "(TensorFold TP2, dgx-spark/dgx-spark2) - distinct V5 backends per role no "
@@ -537,6 +580,13 @@ async def chat_completions(request: Request):
     elif role == "author":
         target_url = AUTHOR_CHAT_URL
         forward_body = {**body, "model": "Huihui-GLM-4.7-Flash-abliterated", "stream": False}
+        fail_target = None
+    elif role == "observer":
+        target_url = OBSERVER_CHAT_URL
+        # `messages` is carried through untouched by the {**body, ...} spread below -- an OpenAI-
+        # shaped image_url content block in there reaches the backend exactly as the caller sent
+        # it, no special-casing needed here for multimodal vs. text-only requests.
+        forward_body = {**body, "model": "NVIDIA-Nemotron-3.5-Bolt-74B-A9B", "stream": False}
         fail_target = None
     else:
         target_url = GLM_CHAT_URL

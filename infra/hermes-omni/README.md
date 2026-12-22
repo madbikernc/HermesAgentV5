@@ -1,15 +1,23 @@
 # hermes-omni — recreate checklist
 
-**Version:** 2.0.0
+**Version:** 3.0.0
 
-> **⚠ SUPERSEDED (2026-12-22) — describes a retired standalone backend, kept for historical/
-> recreate reference only, not current fact.** `omni` is now an alias on `hermes-dispatcher.py`
-> (Spark0, `10.129.1.14:8080`) to the shared GLM-5.3-Flash TensorFold TP2 backend — confirmed live
-> at `--context 131072 --max-tokens 32768`, not the dedicated `llama-omni.service`/port-8091
-> NVIDIA-Nemotron-3.5-Bolt-74B-A9B deployment below. That service is confirmed inactive live (SSH
-> to `dgx-spark`/`spark1`, 2026-12-22), no listener on 8091. `fleet_vision_judge`'s own real
-> routing was not independently re-verified by this pass. **Current source of truth:
-> `infra/hermes-dispatcher/README.md`.**
+> **⚠ RETIRED FOR REAL (2026-12-22) — the 2.0.0 banner below was itself wrong about why, even
+> though its underlying observation (the service was inactive) was correct; corrected here rather
+> than quietly built on top of.** `llama-omni.service`/port 8091 being inactive at 2.0.0's own
+> check was this role's normal on-demand steady state (§2a below, since 1.1.0/2026-11-19), not
+> evidence it had been superseded by `hermes-dispatcher.py`'s `omni` GLM alias — those are, and
+> always have been, two different things: `omni` in `dispatcher.py`'s `GLM_ALIASES` is a
+> text-only legacy name onto the shared TP2 backend; this file describes the real, separate,
+> vision-capable `NVIDIA-Nemotron-3.5-Bolt-74B-A9B` + mmproj checkpoint, confirmed still genuinely
+> on-demand and callable on spark-2 right up until this version. As of 2026-12-22 it really is
+> retired, though: this checkpoint relocated to Spark0 as **Observer** (not duplicated — the
+> physical model files, systemd unit, and WAKE_TARGETS entry all moved), routed through
+> `hermes-dispatcher.py`'s own `/v1/chat/completions` with `model: "observer"` (a correctly-named
+> third role, distinct from both the GLM alias and this file's own history). Full account:
+> `infra/hermes-observer/README.md`, `IMPLEMENTATION_PLAN.md` §4 item 13. **Kept in place,
+> unarchived, for historical/recreate reference**, same pattern `infra/hermes-tts/README.md`
+> already established. **Current source of truth: `infra/hermes-observer/README.md`.**
 
 `omni` — **NVIDIA-Nemotron-3.5-Bolt-74B-A9B (stock)** as of IMPLEMENTATION_PLAN.md S44
 (2026-10-27). Previously gemma-4-26B-A4B-it (Google, stock) — replaced after S39's dedicated
@@ -109,6 +117,7 @@ hit, now that this role isn't guaranteed resident.
 
 | Version | Date | Change |
 |---|---|---|
-| 2.0.0 | 2026-12-22 | Direct operator sweep for stale fleet-model awareness: added a superseded banner — `llama-omni.service`/port 8091 confirmed inactive live via SSH, `omni` now aliases `hermes-dispatcher.py`'s shared GLM-5.3-Flash TensorFold TP2 backend (131072 ctx / 32768 out, confirmed live). `fleet_vision_judge`'s own real routing not independently re-verified this pass. Kept in place as a recreate/historical reference, not archived. Major bump — scope changes from current to historical. |
+| 3.0.0 | 2026-12-22 | Corrects 2.0.0's own wrong conclusion, found while actually relocating this role for real: the service being inactive was this role's normal on-demand steady state (§2a, since 1.1.0), not evidence it had been superseded by the unrelated `dispatcher.py` GLM alias of the same name — confirmed live on spark-2 that `llama-omni.service`/port 8091 and its WAKE_TARGETS entry were both still genuinely real and callable right up until this version. Now actually retired, for real: relocated to Spark0 as **Observer**, model files moved not duplicated, routed through `hermes-dispatcher.py`'s `/v1/chat/completions` with `model: "observer"`. See `infra/hermes-observer/README.md`. Major bump — reverses 2.0.0's own claim. |
+| 2.0.0 | 2026-12-22 | Direct operator sweep for stale fleet-model awareness: added a superseded banner — `llama-omni.service`/port 8091 confirmed inactive live via SSH, `omni` now aliases `hermes-dispatcher.py`'s shared GLM-5.3-Flash TensorFold TP2 backend (131072 ctx / 32768 out, confirmed live). `fleet_vision_judge`'s own real routing not independently re-verified this pass. Kept in place as a recreate/historical reference, not archived. Major bump — scope changes from current to historical. **Superseded by 3.0.0**: the "superseded" conclusion itself was wrong — inactive meant idle (on-demand), not retired. |
 | 1.1.0 | 2026-11-19 | Demoted `omni` resident -> on-demand (direct operator request, S39 self-repair coding-capability follow-up): spark-2 had no free headroom for a 45.9GiB `coder` candidate while every backend stayed pinned resident/undisplaceable. Added §2a (wake-worker `WAKE_TARGETS` entry, idle-sleep timer install) and a verify step for the wake/sleep round trip. `llama-omni.service` lost its `[Install]` section and `Restart=always` -> `on-failure`, matching `llama-coder2.service`/`llama-muse.service`. |
 | 1.0.0 | 2026-10-27 | Initial version — S44's `omni` model swap (gemma-4-26B-A4B-it to NVIDIA-Nemotron-3.5-Bolt-74B-A9B), closing S35's tracking gap for this role opportunistically and fixing the live unit's stale `Description=` in the same change. |

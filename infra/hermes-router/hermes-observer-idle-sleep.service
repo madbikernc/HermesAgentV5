@@ -1,0 +1,9 @@
+[Unit]
+Description=Stop llama-observer if it has sat idle too long (Spark0 only, triggered by hermes-observer-idle-sleep.timer)
+Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-observer/README.md
+
+[Service]
+Type=oneshot
+User=pmoney
+Group=pmoney
+ExecStart=/home/pmoney/HermesAgentV5/tools/hermes-model-idle-sleep.sh observer llama-observer 900

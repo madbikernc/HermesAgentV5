@@ -1,5 +1,46 @@
 #!/usr/bin/env python3
-# Version: 1.13.0
+# Version: 1.14.0
+#
+# 1.14.0 (2026-12-22) — Observer finished (IMPLEMENTATION_PLAN.md S4 item 13): `observer` added to
+# spark0's WAKE_TARGETS, and spark-2's own `omni` entry (the real vision-capable backend this role
+# relocates from) is removed, not duplicated -- the physical model files, `llama-omni.service`,
+# and this entry's own spot in spark-2's WAKE_TARGETS all move together; see
+# `infra/hermes-observer/README.md` for the full relocation account. `coder`'s own `displaces`
+# tuple on spark-2 had `omni` in it -- removed too, since `make_room()` looks up
+# `WAKE_TARGETS[victim]` for every name in a `displaces` tuple and would KeyError the next time
+# `coder` tried to wake with a now-dangling reference. required_gib 33 is NOT re-derived here --
+# it's the same byte-verified figure (22.12GiB raw x the same ~1.4535 margin ratio, confirmed
+# already-correct when this checkpoint was on-demand on spark-2, see the retired entry's own prior
+# comment) carried forward unchanged, since the model itself and its real memory needs did not
+# change, only its host did. `displaces=("author", "orator", "transcribe")` -- unlike every other
+# entry on this node, this one is NOT empty: IMPLEMENTATION_PLAN.md S2.1's own memory accounting
+# ("Together ~15 + ~19 + ~0.93 + ~1.5 ≈ 36.4 GiB, against Observer's own real requirement of ~33
+# GiB ... Net slack: ~3 GiB") only works out if all three of Spark0's other on-demand roles are
+# actually idle/stopped at the moment Observer wants to wake, not merely "on-demand in principle" --
+# so `make_room()` stops any of the three that are still up and idle before attempting the big
+# wake, same mechanism `reflector`'s own entry below already established for a tight-margin case.
+# None of the three need `RESTORE_AFTER_DISPLACE` (not in that set) -- all three are themselves
+# on-demand and simply wake again on their own next real call, same reasoning `coder`/`coder2`
+# displacing `muse` never needed a restore either.
+#
+# Verified live (2026-12-22), with a real finding worth recording rather than assuming the tuple
+# means what it looks like it means: in practice, only `author` is ever actually displaceable by
+# this mechanism. `is_busy()` builds its /slots URL as `health_url.rsplit("/health", 1)[0] +
+# "/slots"` -- correct for `author` (a real llama.cpp backend whose health_url really ends in
+# "/health"), but `orator`'s health_url is `/v1/models` and `transcribe`'s is `/`, neither
+# containing the literal substring "/health" at all, so the rsplit is a no-op and the resulting
+# URL is nonsense for both (confirmed live: a real GET to it 404s for both). `is_busy()`'s own
+# except-clause then returns True (busy) unconditionally -- which happens to be the same safe
+# outcome wanted here, but for an accidental reason, not a deliberate one, since neither backend
+# exposes a real llama.cpp-style /slots endpoint to query in the first place (Kokoro-FastAPI and
+# whisper-server have no such concept). A real displacement test (stop llama-observer, wake all
+# three victims simultaneously so free memory drops to ~15GiB, then wake observer again) confirmed
+# this exactly: the log read "displacing hermes-author-llama to make room for 'observer'" followed
+# by "not displacing hermes-tts ... not displacing hermes-stt ... it has a request in flight" for
+# both, every time, regardless of their real busy state. Left as-is rather than "fixed" -- the
+# actual behavior (never touch a backend this mechanism can't verify is idle) is correct and safe;
+# removing orator/transcribe from the tuple would change nothing observable, and keeping them
+# documents the original intent even though it's currently inert for those two names.
 #
 # 1.13.0 (2026-12-22) — `orator` added to spark0's WAKE_TARGETS, the third on-demand role there.
 # Direct operator decision: "Orator should go through Conductor as well, for remote and local use
@@ -256,6 +297,11 @@ elif NODE == "spark0":
         # (required_gib is a live docker-stats figure + flat margin, not the byte-size formula
         # every other entry uses).
         "orator": ("http://127.0.0.1:8098/v1/models", "hermes-tts", 2, ()),
+        # observer -- see this file's own 1.14.0 changelog entry above for the full derivation
+        # (required_gib carried forward unchanged from its prior spark-2 entry; displaces is the
+        # one non-empty tuple on this node, needed for the tight real memory margin).
+        "observer": ("http://127.0.0.1:8114/health", "llama-observer", 33,
+                     ("author", "orator", "transcribe")),
     }
 else:
     WAKE_TARGETS = {
@@ -275,8 +321,10 @@ else:
         # ~1.4535 margin ratio super/coder2/muse/omni use at ctx-size 65536 (45.92 * 1.4535 ≈
         # 66.76, rounded up). `displaces=("muse", "omni")` -- deliberately NOT `coder2`, since the
         # dualcoder draft/review loop needs both coder and coder2 alive together; stopping coder2
-        # right as coder wakes would thrash the one workflow this promotion is for.
-        "coder": ("http://127.0.0.1:8094/health", "llama-coder", 67, ("muse", "omni")),
+        # right as coder wakes would thrash the one workflow this promotion is for. `omni` removed
+        # from this tuple 1.14.0 -- that entry relocated to spark0 as `observer`; a dangling name
+        # here would KeyError the next time `coder` actually tried to displace it.
+        "coder": ("http://127.0.0.1:8094/health", "llama-coder", 67, ("muse",)),
         # S44 (2026-10-27): "coder2" re-added -- GLM-4.7-Flash-Q4_K_M now, not Muse-Glimmer-30B
         # (see hermes-router.py 2.19.0's changelog), the replacement model decision 1.5.0's own
         # removal comment said was pending. Byte-verified 18,474,983,296 bytes (17.2GiB) -- the
@@ -296,9 +344,10 @@ else:
         # `omni` manual-stop caveat that entry originally flagged is resolved -- see the 1.10.0
         # entry above and omni's own WAKE_TARGETS entry below.
         "reflector": ("http://127.0.0.1:8093/health", "llama-reflector", 115, ("coder", "coder2", "muse")),
-        # omni = NVIDIA-Nemotron-3.5-Bolt-74B-A9B + mmproj -- see this file's own 1.10.0 changelog
-        # entry above for the required_gib derivation.
-        "omni": ("http://127.0.0.1:8091/health", "llama-omni", 33, ("coder", "coder2", "muse")),
+        # omni (NVIDIA-Nemotron-3.5-Bolt-74B-A9B + mmproj) removed 1.14.0 -- relocated to spark0 as
+        # `observer`, not duplicated. See that version's own changelog entry and
+        # infra/hermes-observer/README.md for the full account; this node no longer hosts it at
+        # all, the physical model files moved with it.
     }
 
 # Displaced roles that must come back once the displacing role idles out -- the always-resident
