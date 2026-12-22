@@ -31,9 +31,11 @@
 # full 150s WAKE_POLL_TIMEOUT_S, body naming the real RuntimeError, not a bare connection failure.
 # Once the worker was running, a repeat request completed in ~6.6s (wake job submit -> broker
 # claim -> already-healthy check -> report done -> real completion), and `dispatch`/`coder`
-# (unaffected roles) still round-tripped correctly afterward -- no regression. The genuine
-# cold-start path (Author actually stopped, then a request waking it from nothing) has NOT been
-# exercised yet as of this entry -- only the already-warm wake path has a real end-to-end result.
+# (unaffected roles) still round-tripped correctly afterward -- no regression. Genuine cold-start
+# verified too: `sudo systemctl stop hermes-author-llama` first (confirmed inactive), then a real
+# request -- wake-worker log shows "not healthy -- 34.0GiB free, starting", `systemctl start`,
+# ~16s model load, job reported done, and the HTTP response came back with cache_n:0 (a real cold
+# load, not a cached warm one). Both paths now have a real end-to-end result.
 # Benchmark-evaluation call: not needed -- an on-demand/liveness mechanism change for an existing,
 # already-evaluated role; no new model role or tool-calling surface touched.
 #
