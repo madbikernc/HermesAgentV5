@@ -1,0 +1,18 @@
+[Unit]
+Description=whisper.cpp server - large-v3-turbo (HermesAgentV7 Transcribe backend, Spark0)
+After=network.target
+
+[Service]
+Type=simple
+User=pmoney
+Group=pmoney
+WorkingDirectory=/opt/whisper.cpp/src
+ExecStart=/opt/whisper.cpp/start-stt-spark0.sh
+Restart=always
+RestartSec=5
+TimeoutStartSec=120
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
