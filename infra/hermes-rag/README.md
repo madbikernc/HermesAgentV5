@@ -1,6 +1,6 @@
 # hermes-rag — recreate checklist
 
-**Version:** 1.10.0
+**Version:** 1.11.0
 
 Ordered steps to stand up Phase 30's RAG infrastructure (`IMPLEMENTATION_PLAN.md` §7) from scratch: the
 shared vector store, both embedding backends, all four corpus ingesters, the query tool, hourly source
@@ -25,9 +25,11 @@ LUKS container.
 | `hermes-embed-homed13.service` | HomeD13 | The **only** embedding backend as of 2026-12-08 — `0.0.0.0:8092`, CPU-only. Serves both the original bulk-ingestion worker below and, since 2026-12-08, every live query-time reader that used to hit the Spark's own instance (see §3b for why and the real latency cost) |
 | `hermes-embed-worker.service` | HomeD13 | Pulls `embed`-typed jobs from the broker, calls the HomeD13 backend above, reports back — originally the only consumer of `hermes-embed-homed13.service`, no longer true as of 2026-12-08 |
 | `hermes-rerank-homed13.service` | HomeD13 | **Disabled 2026-12-18** (not deleted — see §3d). Was the RAG reranker 2026-12-08 to 2026-12-18, `0.0.0.0:8093`, CPU-only, Qwen3-Reranker-0.6B-Q8_0 |
-| `hermes-embed-rag-spark2.service` | dgx-spark2 | **The real RAG query-time embedder as of 2026-12-17** — `0.0.0.0:8111`, GPU, Qwen3-Embedding-0.6B-Q8_0. Relocated from `hermes-embed-rag-homed13.service`, below, which is stopped+disabled (not deleted); see §3c |
+| `hermes-embed-rag-spark0.service` | Spark0 | **The real RAG query-time embedder as of 2026-12-22** — `0.0.0.0:8111`, GPU, Qwen3-Embedding-0.6B-Q8_0. Relocated from `hermes-embed-rag-spark2.service`, below, which is stopped+disabled (not deleted); see §3f |
+| `hermes-embed-rag-spark2.service` | Spark2 | **Disabled 2026-12-22** (not deleted — see §3f). Was the RAG query-time embedder 2026-12-17 to 2026-12-22, `0.0.0.0:8111`, GPU, Qwen3-Embedding-0.6B-Q8_0. Before that, see `hermes-embed-rag-homed13.service` below (disabled 2026-12-17) |
 | `hermes-embed-rag-homed13.service` | HomeD13 | **Disabled 2026-12-17** (not deleted — see §3c). Was the RAG query-time embedder 2026-12-16 to 2026-12-17, `0.0.0.0:8094`, GPU, Qwen3-Embedding-0.6B-Q8_0 |
-| `hermes-rerank-rag-spark2.service` | dgx-spark2 | **The real RAG reranker as of 2026-12-18** — `0.0.0.0:8112`, GPU, Qwen3-Reranker-0.6B-Q8_0. Relocated from `hermes-rerank-homed13.service`, above, which is stopped+disabled (not deleted); see §3d |
+| `hermes-rerank-rag-spark0.service` | Spark0 | **The real RAG reranker as of 2026-12-22** — `0.0.0.0:8112`, GPU, Qwen3-Reranker-0.6B-Q8_0. Relocated from `hermes-rerank-rag-spark2.service`, below, which is stopped+disabled (not deleted); see §3f |
+| `hermes-rerank-rag-spark2.service` | Spark2 | **Disabled 2026-12-22** (not deleted — see §3f). Was the RAG reranker 2026-12-18 to 2026-12-22, `0.0.0.0:8112`, GPU, Qwen3-Reranker-0.6B-Q8_0. Before that, see `hermes-rerank-homed13.service` above (disabled 2026-12-18) |
 | `hermes-rag-ingest-podcasts.{service,timer}` | Spark | 30c — podcast-archive corpus, broker-routed bulk embedding to HomeD13 |
 | `hermes-rag-ingest-ops.{service,timer}` | Spark | 30e — ops corpus (`hermes-node-health.py`'s own latest snapshot per identity) |
 | `hermes-rag-ingest-kb.{service,timer}` | Spark | 30f — personal-KB corpus, `RAGDocs` NAS share |
@@ -317,6 +319,54 @@ a change beyond the already-correct ones: `hermes-rag-source-discovery.service` 
 answer (citing actual indexed content) published in 3 seconds, where every attempt before the fix
 failed after the full ~35s retry/backoff window. Full account: `CLAUDE.md`.
 
+## 3f. 2026-12-22 — embed/rerank relocated again, Spark2 -> Spark0
+
+Direct operator request, following an audit that found Spark2 was still carrying the embed/rerank
+pair as its one remaining non-TP2 tenant — `HermesAgentV7/IMPLEMENTATION_PLAN.md` §2.2 calls
+evacuating every non-TP2 role off Spark1/Spark2 a "required tightening step," and Spark0 (live
+since 2026-12-21/22, now hosting Conductor) was the natural destination, not a new candidate host.
+
+Checked live before moving anything, per this project's own standing discipline: Spark0's GB10
+unified memory had Conductor (Hermes-4.3-36B) using ~69GiB with GPU utilization at 0%, real
+headroom for two 0.6B models; ports 8111/8112 were free there; the same llama.cpp build already
+running Conductor (`/opt/llama.cpp/build/bin/llama-server`) is the same GB10/Blackwell family as
+Spark2's, so no fresh compile was needed. One real finding from this check: **Spark0's `ufw` is
+`inactive`** — no firewall enforced on that host at all, unlike every other node in the fleet
+(Spark1/Spark2/HomeD13 all run `ufw` active with explicit rules). This isn't something this change
+caused, but it means no new firewall rule was added for 8111/8112 on Spark0 because there's
+currently nothing to add a rule to — flagged for the operator as a separate finding, not fixed
+here, since enabling `ufw` on Spark0 is a broader decision than this one relocation.
+
+Both model files (`Qwen3-Embedding-0.6B-Q8_0.gguf`, `Qwen3-Reranker-0.6B-Q8_0.gguf`) copied
+directly Spark2→Spark0 (`scp -3`, no intermediate hop) and checksum-verified byte-for-byte
+identical before use. Same exact `llama-server` flags as Spark2's own start scripts — only the
+host changed. New `hermes-embed-rag-spark0.service`/`hermes-rerank-rag-spark0.service` (mirroring
+the Spark2 units exactly) deployed, enabled, and verified via direct `curl` against both endpoints
+before any caller was touched, then again from Spark1 (the real caller host) to confirm the
+network path itself works, not just that the process answers on loopback.
+
+Five callers repointed from `10.129.1.17` to `10.129.1.14` (same ports, 8111/8112):
+`hermes-retrieve.service`, `hermes-feed-reader.service`, both
+`hermes-news-digest-{daily,weekly}.service`, and `tools/hermes-rag-mcp.py`'s own hardcoded
+`os.environ.setdefault()` — the last of these deployed live directly to Spark1's checkout rather
+than left for the next `git pull`, since it has no systemd unit and is invoked ad hoc per MCP
+session, not as a running daemon. `hermes-retrieve.service` (the one long-running `Type=simple`
+daemon in the group) was actually restarted; the three `Type=oneshot` timer-triggered scripts were
+left un-restarted — `daemon-reload` alone is enough for their next scheduled firing, restarting
+them would have re-run today's work early. Verified end-to-end with a real
+`hermes_rag_common.embed()`+`search()` call from Spark1 against the new Spark0 backends (not a
+health check): embedding returned the expected 1024-dim vector, and `search()` returned real,
+relevant indexed results. `RERANK_TIMEOUT`/`EMBED_TIMEOUT` left unchanged (15s/30s) — Spark0 is
+the same hardware class as Spark2, confirmed via `nvidia-smi`, not assumed.
+
+Spark2's old `hermes-embed-rag-spark2.service`/`hermes-rerank-rag-spark2.service` stopped and
+disabled, not deleted — model files and units left in place as rollback, same pattern as every
+prior move in this chain. `tools/hermes_rag_common.py` (1.16.0, comment-only) and
+`tools/hermes-rag-mcp.py` (1.4.5) updated to match; `infra/hermes-rag/start-embed-rag-spark0.sh`,
+`hermes-embed-rag-spark0.service`, `start-rerank-rag-spark0.sh`, and
+`hermes-rerank-rag-spark0.service` are new tracked files mirroring the live deploy. Full account:
+`CLAUDE.md`.
+
 ## 4. Ingesters (four corpora, one pattern each)
 
 Each ingester is a `Type=oneshot` service plus a daily catch-up `.timer`. Install both together per corpus:
@@ -525,6 +575,7 @@ ssh <host-alias> /opt/hermes/venvs/rag/bin/python3 /home/pmoney/HermesAgentV5/to
 
 | Version | Date | Change |
 |---|---|---|
+| 1.11.0 | 2026-12-22 | New §3f: embed/rerank relocated again, Spark2 → Spark0, the last non-TP2 tenant evacuated off either Spark node per `HermesAgentV7/IMPLEMENTATION_PLAN.md` §2.2. Same models, same flags, new host — real headroom confirmed on Spark0 (Conductor using ~69GiB, 0% GPU util) before moving. Components table updated; a real, pre-existing finding surfaced (not fixed): Spark0's own `ufw` is `inactive` fleet-wide, unlike every other node. Five callers repointed and verified end-to-end with a real `embed()`+`search()` call from Spark1; Spark2's old services stopped+disabled, not deleted. Full account: `CLAUDE.md`. |
 | 1.10.0 | 2026-12-18 | New §3e: found and fixed the real blocker to RAG-via-Matrix — `router_chat()` read `HERMES_ROUTER_URL`, but `hermes-retrieve.service`/`hermes-market-sync.service` set plain `ROUTER_URL` and `hermes-rag-source-discovery.service` set neither, so all three had always fallen through to the dead `127.0.0.1:8080` default. Fixed to check both names; verified live with a real published answer. Full account: `CLAUDE.md`. |
 | 1.9.0 | 2026-12-18 | Finished the relocation §1.8.0/§3c left half-done: the reranker (`hermes-rerank-homed13.service`, CPU-only on HomeD13 since §3b/2026-12-08) stayed behind when the embedder moved to `dgx-spark2:8111`, leaving reranking as the entire real latency cost of a RAG query (~17-18s) even after embedding dropped to sub-second. New §3d: relocated to `dgx-spark2:8112` (GPU, same model, same host as the embedder), old HomeD13 instance stopped+disabled (not deleted), every caller's `HERMES_RAG_RERANK_URL` repointed, `hermes_rag_common.py`'s `RERANK_TIMEOUT` restored 30→15. Real measured full `search()` round trip: ~18.6s → ~0.25-0.3s, better than the original pre-§3b ~0.7-0.8s figure. Components table updated; also flags (not fixes) that §9's injection-screening description is stale against `hermes-rag-mcp.py`'s own 1.4.0 changelog. |
 | 1.8.0 | 2026-12-17 | Direct operator request: documented the RAG-dedicated GPU embedder this file had never recorded (`hermes-embed-rag-homed13.service`, introduced 2026-12-16 to stop RAG `search()` calls timing out against the CPU-only memory backend) and its same-day relocation to `dgx-spark2:8111` — HomeD13's 3060 was saturated by dispatch's vLLM, `dgx-spark2` had real measured headroom where `dgx-spark` did not. New §3c; components table updated; old HomeD13 service stopped+disabled (not deleted); every caller's `HERMES_RAG_EMBED_URL`/MCP-server `setdefault` repointed and verified end-to-end (real `embed()`+`search()` call from `dgx-spark`, 1024-dim output confirmed unchanged). |

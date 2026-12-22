@@ -1,6 +1,6 @@
 # hermes-broker — recreate checklist
 
-**Version:** 1.2.0
+**Version:** 1.3.0
 
 Ordered steps to stand up the fleet's execution plane (Stage 1 of the migration in
 `IMPLEMENTATION_PLAN.md` §6). For *why* this exists rather than agent-to-agent Matrix delegation or the
@@ -183,3 +183,4 @@ Then confirm from raw output, not from status alone:
 | 1.0.0 | 2026-07-31 | Initial version, written after the broker and worker were built, deployed, and verified end to end on both nodes — including the four failure-path tests and the root-owned-LUKS-mount permission bug found during bring-up. |
 | 1.1.0 | 2026-07-31 | §4 marked done and annotated with the two things that cost failed attempts: admin command namespaces are plural and nested (`users`/`rooms moderation`), and commands must go to the server's own `#admins:` room, not one merely named "admin". |
 | 1.2.0 | 2026-08-09 | Stage 6 (video generation): documented the second `hermes-render-worker-video.service` instance (same code, `JOB_TYPE=video`) and the `video` payload shape. No broker code changed — `type` was already opaque and video MIME delivery already worked. Verified end to end through the real broker: a real `.webm` generated, checksummed, and delivered to `FleetOps`. Full account in `IMPLEMENTATION_PLAN.md` §6 Stage 6. |
+| 1.3.0 | 2026-12-22 | Direct operator request: re-enabled this service (Spark1) and both render workers (HomeD13), disabled since 2026-12-07/09, alongside the rest of the fleet image-gen pipeline (`comfyui-homed13.service`, `hermes-media.service`). LUKS mount was already active (shared with RAG's own `vectors.db`) so no manual unlock was needed this time. Verified live with a real render job end to end via §2's own documented procedure — claim, job, render, delivery, completion turn all confirmed, not just process status. Full account: `CLAUDE.md`. |

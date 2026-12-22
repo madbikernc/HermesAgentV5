@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 1.15.0
+# Version: 1.16.0
+#
+# 1.16.0 (2026-12-22) — both the embedder and reranker relocated again, Spark2 -> Spark0, to
+# evacuate the last non-TP2 tenants off Spark1/Spark2 per HermesAgentV7's own tightening plan
+# (§2.2). Same models (Qwen3-Embedding-0.6B-Q8_0, Qwen3-Reranker-0.6B-Q8_0), same flags, new
+# host — Spark0 had real confirmed headroom (Conductor using 69GiB of unified memory, GPU 0%
+# utilized) and the same GB10/Blackwell llama.cpp build already running Conductor. No logic in
+# this file changes — every caller sets its own HERMES_RAG_EMBED_URL/HERMES_RAG_RERANK_URL, and
+# RERANK_TIMEOUT/EMBED_TIMEOUT need no adjustment since Spark0 is the same hardware class as
+# Spark2 (confirmed via nvidia-smi, not assumed). Comment-only. Full account:
+# infra/hermes-rag/README.md §3f.
 #
 # 1.15.0 (2026-12-18) — found while verifying the reranker relocation (1.14.0) was actually
 # reachable via Matrix: router_chat()'s ROUTER_URL read os.environ.get("HERMES_ROUTER_URL", ...),

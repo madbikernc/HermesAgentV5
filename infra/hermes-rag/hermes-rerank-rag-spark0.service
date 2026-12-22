@@ -1,0 +1,13 @@
+[Unit]
+Description=Hermes RAG reranker (Qwen3-Reranker-0.6B, GPU) - relocated from Spark2 2026-12-22
+After=network.target
+
+[Service]
+Type=simple
+User=pmoney
+ExecStart=/opt/llama.cpp/start-rerank-rag-spark0.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

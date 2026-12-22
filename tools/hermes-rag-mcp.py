@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.4.4
+# Version: 1.4.5
+#
+# 1.4.5 (2026-12-22) — both embed and rerank relocated again, Spark2 -> Spark0, as part of
+# evacuating the last non-TP2 tenants off Spark1/Spark2 per HermesAgentV7's own tightening
+# plan. Same models, same flags, new host: os.environ.setdefault() defaults for both
+# HERMES_RAG_EMBED_URL and HERMES_RAG_RERANK_URL now point at http://10.129.1.14 (Spark0)
+# instead of http://10.129.1.17 (Spark2). See infra/hermes-rag/README.md §3f for the full
+# account. Verified end-to-end afterward with a real hermes_rag_common.embed()+search() call.
 #
 # 1.4.4 (2026-12-18) — the reranker half of 1.4.3's embed relocation was left undone: the
 # hardcoded os.environ.setdefault() default for HERMES_RAG_RERANK_URL still pointed at
@@ -143,8 +150,8 @@ from pathlib import Path
 # no environment, so set the post-move URLs before hermes_rag_common binds them at import
 # (1.4.1). setdefault: an explicit HERMES_RAG_EMBED_URL/RERANK_URL from the invoking client
 # still takes precedence.
-os.environ.setdefault("HERMES_RAG_EMBED_URL", "http://10.129.1.17:8111/v1/embeddings")
-os.environ.setdefault("HERMES_RAG_RERANK_URL", "http://10.129.1.17:8112/rerank")
+os.environ.setdefault("HERMES_RAG_EMBED_URL", "http://10.129.1.14:8111/v1/embeddings")
+os.environ.setdefault("HERMES_RAG_RERANK_URL", "http://10.129.1.14:8112/rerank")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hermes_rag_common as rag  # noqa: E402
 

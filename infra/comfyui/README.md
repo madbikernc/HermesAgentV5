@@ -1,6 +1,6 @@
 # ComfyUI setup — recreate checklist
 
-**Version:** 2.2.0
+**Version:** 2.3.0
 
 Ordered steps to stand up HomeD13's image-generation stack (originally Phase 9). For the full narrative —
 why ComfyUI/SDXL over the alternatives, the reasoning behind the firewall approach — see
@@ -14,6 +14,16 @@ no longer runs a reasoning model (`llama-amy-core` was removed in Stage 3a) — 
 GPU consumer now, so there is nothing to swap with. The checkpoint stays resident permanently instead, per
 step 6 below. Full detail in `IMPLEMENTATION_PLAN.md` §6 Stage 3g and `LESSONS_LEARNED.md` §3b (kept there
 as history — the bug it describes was real and is not being erased, just no longer operative).
+
+**Update, 2026-12-22:** that statement stopped being true for a stretch and is true again now, for a
+different reason than Stage 3a gave it. HomeD13's GPU later gained a second real tenant — the V5
+dispatcher's vLLM backend (`CLAUDE.md` 1.46.0/1.49.0's own HomeD13→Spark0 relocation) — and
+`comfyui-homed13.service` was disabled to free resources for it rather than left to actually
+contend. With that backend fully relocated off HomeD13, comfyui (plus `hermes-render-worker`/
+`hermes-render-worker-video`, `hermes-broker` on Spark1, and `hermes-media` on Spark2) was
+re-enabled and verified live end-to-end with a real render job, start to finish, through the full
+Buzz→broker→HomeD13 pipeline. See `CLAUDE.md`'s revision history for this date for the full
+account.
 
 ## 1. Install ComfyUI
 
@@ -182,3 +192,4 @@ curl -s -X POST http://<homed13-LAN-IP>:8188/free -H "Content-Type: application/
 | 2.0.0 | 2026-07-31 | **Reversal.** Migration Stage 3 removed the reasoning model this node used to share the GPU with, so the VRAM dual-mode swap section is no longer operative — marked as history rather than left to be found wrong later (§7 standing rule). Added §4: the checkpoint now stays resident, warmed at startup by the new `comfyui-warmup.sh` via `ExecStartPost`. |
 | 2.1.0 | 2026-08-09 | Added §7: Stage 6 video generation (Wan2.1 T2V 1.3B), native ComfyUI support, exact model filenames/sizes verified against a live Hugging Face listing, node graph verified against the live `/object_info` schema. Real finding: the resident SDXL checkpoint does not coexist with the video model on this 12GB card — ComfyUI's own internal model manager evicts it automatically (no manual coordination needed), confirmed from real `nvidia-smi` and journal output, not assumed. Real generation time recorded: 3m33s direct, 3m55s through the full broker round-trip. |
 | 2.2.0 | 2026-08-10 | Direct question ("what is the longest video that can be made") answered with real measurement, not assumption: 33/65/121-frame runs took ~4/~9/~24 min — an accelerating cost curve, not linear. 121 frames (1415s) exceeded the original 1200s `JOB_TIMEOUT`, a real bug that would have silently killed a legitimate ~5s generation through the real pipeline — raised to 1800s with matching poll-budget increases in `hermes-generate-video.sh` and `hermes-render-request.sh`. Documented 121 frames (~5s) as the confirmed practical maximum. |
+| 2.3.0 | 2026-12-22 | Direct operator request: re-enabled `comfyui-homed13.service` (disabled since 2026-12-15 to free HomeD13's GPU for the V5 dispatcher's vLLM backend, which has since fully relocated to Spark0) plus the rest of the fleet image-gen pipeline it depends on (`hermes-broker` on Spark1, `hermes-render-worker`/`hermes-render-worker-video` on HomeD13, `hermes-media` on Spark2). Verified live end-to-end with a real render job submitted through the actual Buzz `media` topic, not a health check — claimed, rendered, delivered, completion turn recorded, real PNG artifact confirmed on disk, full round trip in ~15s. Added a note above correcting the "only GPU consumer" claim's staleness window. |
