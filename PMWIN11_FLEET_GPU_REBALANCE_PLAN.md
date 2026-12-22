@@ -1,10 +1,22 @@
 # PMWin11 / HomeD13 GPU rebalance — candidate plan
 
-**Version:** 2.0.0
+**Version:** 2.1.0
 
-**Status: candidate plan, not yet approved for execution.** No hardware has been moved, no OS has been
-reinstalled, and no fleet config has been touched. Everything below is written so execution can start
-without re-deriving any of it.
+**Status: candidate plan, deferred, condition for revisiting now met — not killed, not resumed.**
+No hardware has been moved, no OS has been reinstalled, and no fleet config has been touched.
+`HermesAgentV7/IMPLEMENTATION_PLAN.md` (1.0.0/2.0.0) deferred this plan's own larger PMWin11
+redeploy on 2026-12-19, "until after Spark0 is implemented and promoted (live, carrying real
+traffic)" — that condition is now satisfied (Spark0 live since 2026-12-21/22, confirmed serving
+real `dispatch`/role traffic, `HermesAgentV5/CLAUDE.md` 1.46.0–1.51.0). **§3.4 specifically is
+moot**: the dispatcher's 64k-context requirement was actually resolved by moving `dispatch` to
+Spark0 running `NousResearch/Hermes-4.3-36B` via llama.cpp (131072 ctx), not by this section's own
+`Hermes-3-Llama-3.1-8B-AWQ`-on-PMWin11-via-vLLM proposal. The rest of this plan (§3.1–§3.3, §3.5:
+the three-GPU PMWin11 layout, HomeD13 vacate-and-repurpose) was never executed and remains a real
+open candidate — the operator has not killed it, and OpenCode/ARTEX ended up on HomeNUC instead of
+a vacated HomeD13 via a separate decision (`HermesAgentV7/IMPLEMENTATION_PLAN.md` 2.14.0/2.15.0),
+which weakens but doesn't formally retire this plan's own HomeD13-repurpose rationale. Needs an
+explicit operator call — resume, rescope, or retire — not assumed here. Everything below is left
+unedited except this notice, so execution (or a decision not to) can start without re-deriving it.
 
 ## 1. Problem statement
 
@@ -239,4 +251,5 @@ most consequential of the three to actually run, since dispatch sits in front of
 | Version | Date | Change |
 |---|---|---|
 | 1.0.0 | 2026-12-18 | Initial candidate plan, compiled from a multi-turn design conversation: HomeD13's VRAM-headroom problem confirmed live (dispatch's vLLM, 9069/12288 MiB, 2860 MiB free); Anvil and Kiln/ComfyUI resumption ruled out of scope; landed on a three-GPU PMWin11 layout (existing 5060 Ti = dispatch, new 5060 Ti = abliterated-muse variant, relocated 3060 = RAG + new `asr` role) with HomeD13 repurposed as an OpenCode/ARTEX host. Muse-variant candidate chosen from three real, disk-verified file sizes, not estimates. |
+| 2.1.0 | 2026-12-22 | Direct operator sweep for stale fleet-model awareness: added a status notice — the 2026-12-19 deferral condition ("after Spark0 is implemented and promoted") is now met, §3.4's dispatcher-model-swap proposal is moot (resolved differently, via Spark0/Hermes-4.3-36B/llama.cpp, not this plan's PMWin11/Hermes-3-Llama-3.1-8B-AWQ/vLLM proposal), and the rest of the plan remains a real, undecided open candidate — flagged for an explicit operator call, not resolved here. Minor bump — a status update, no prior content rewritten. |
 | 2.0.0 | 2026-12-19 | Direct operator requirement: dispatch needs a 64k-token context floor "or it risks malfunction" — not optional, and open to swapping the underlying model if needed. Live-checked why the current `Qwen3-8B-AWQ` can't just take a flag bump: its real `config.json` declares a 40,960-token native ceiling with no rope scaling configured, so reaching 64k on it would mean YaRN extrapolation past the trained window — an inference-time stretch this plan rules out given the operator's zero-tolerance framing. New §3.4 resolves it instead with a model swap to `Hermes-3-Llama-3.1-8B-AWQ`, verified via both models' real, directly-fetched `config.json` (not model cards): it declares `max_position_embeddings: 131072` with Llama 3.1's own trained-in `rope_type: "llama3"` scaling, identical in the AWQ quant — a genuine 2x-margin floor with no extrapolation risk, recommended at `--max-model-len 65536 --kv-cache-dtype fp8` for comfortable concurrency headroom on the plan's dedicated 16GB card. This reverses §3.1's original dispatch row (which assumed the model stays Qwen3-8B-AWQ), hence the major bump. Three new open items added (§6 #7-9: real file-size/weight verification, a dispatch-role smoke test, and a long-context quality eval) — the config fields prove the window exists, not that output quality holds at 64k. Benchmark-evaluation call extended to cover the dispatcher swap, likely reusing the existing tool-calling gap (`FLEET_BENCHMARK_DESIGN.md` gap 9) rather than needing a new one. |

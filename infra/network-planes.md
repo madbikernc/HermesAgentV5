@@ -1,6 +1,13 @@
 # Network plane separation — `spark` ↔ `spark-2`
 
-**Version:** 1.3.0
+**Version:** 1.4.0
+
+**Note (2026-12-22):** the control-plane row below lists per-role backends (`super`/`dispatch`/
+`log-analyst`/`coder`/`coder2`/`muse`/`omni`) as of 2026-11-04 — since then, all seven consolidated
+onto the shared GLM-5.3-Flash TensorFold TP2 backend plus a new standalone `dispatch`/`author`
+pair on **Spark0** (`10.129.1.14`), a fourth node this document predates. The physical-plane
+findings (bond/RDMA split, firewall posture) are unaffected and still accurate; only the specific
+role list in the table below is dated. Current role/backend state: `infra/hermes-dispatcher/README.md`.
 
 HermesAgentV5's S4 and S18 (`../../HermesAgentV5/IMPLEMENTATION_PLAN.md`). Three physically separate
 links exist between the Spark nodes, and they carry different kinds of traffic on purpose:
@@ -136,3 +143,4 @@ deliberate, auditable exception list.
 | 1.1.0 | 2026-09-01 | Direct request: benchmarked the fabric for the first time since S4 (real ~4.4x SSH-throughput speedup over the LAN) and added `spark2-fabric`/`spark-fabric` SSH config aliases on each node so the already-existing, already-working S1 keys can actually be used over `bond-fabric0` without remembering the raw `10.129.9.x` addresses. No script uses them yet. |
 | 1.2.0 | 2026-09-24 | S18: new **RDMA plane** (`10.129.10.0/30`, the previously unused unbonded ConnectX-7 `f1` port on each node, MTU 9000). Documents why RoCE cannot ride `bond-fabric0` at all — bond enslavement collapses both ports' MACs/GIDs into one while `balance-rr` sprays a queue pair across both wires, giving `ccnt=0` (zero completions at zero load), which is what S1 saw from NCCL in 2026-08-29 and misattributed to missing PFC/ECN. Fixed with hardware already cabled and idle; `bond-fabric0` untouched, so every existing SSH/rsync path is unaffected. RoCE went 0 → ~13.0 GB/s, persisted as a NetworkManager `roce-f1` profile (not hand-edited netplan — these nodes render netplan from NM). One peer-scoped ufw rule per node rather than a port list, since NCCL bootstrap uses dynamic ports and this `/30` is a direct two-node cable. Records the known ceiling: NCCL collectives reach only ~1.4 GB/s on this plane because GPUDirect RDMA is unavailable on GB10, so it suits bulk host-memory transfer but not tensor-parallel inference. |
 | 1.3.0 | 2026-11-04 | Model-assumption sweep: Control-plane row lists the current proxied roles (super/dispatch/log-analyst/coder/coder2/muse/omni), nano marked retired. S4 evidence sections left as recorded. |
+| 1.4.0 | 2026-12-22 | Direct operator sweep for stale fleet-model awareness: added a dated-content note — the control-plane row's role list predates the Spark0 node and the GLM-5.3-Flash TensorFold TP2 consolidation; physical-plane findings (bond/RDMA/firewall) are unaffected and left as recorded, only the role list itself is stale. Minor bump — a clarifying note added, nothing prior invalidated. |

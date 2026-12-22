@@ -1,6 +1,15 @@
 # hermes-omni — recreate checklist
 
-**Version:** 1.1.0
+**Version:** 2.0.0
+
+> **⚠ SUPERSEDED (2026-12-22) — describes a retired standalone backend, kept for historical/
+> recreate reference only, not current fact.** `omni` is now an alias on `hermes-dispatcher.py`
+> (Spark0, `10.129.1.14:8080`) to the shared GLM-5.3-Flash TensorFold TP2 backend — confirmed live
+> at `--context 131072 --max-tokens 32768`, not the dedicated `llama-omni.service`/port-8091
+> NVIDIA-Nemotron-3.5-Bolt-74B-A9B deployment below. That service is confirmed inactive live (SSH
+> to `dgx-spark`/`spark1`, 2026-12-22), no listener on 8091. `fleet_vision_judge`'s own real
+> routing was not independently re-verified by this pass. **Current source of truth:
+> `infra/hermes-dispatcher/README.md`.**
 
 `omni` — **NVIDIA-Nemotron-3.5-Bolt-74B-A9B (stock)** as of IMPLEMENTATION_PLAN.md S44
 (2026-10-27). Previously gemma-4-26B-A4B-it (Google, stock) — replaced after S39's dedicated
@@ -100,5 +109,6 @@ hit, now that this role isn't guaranteed resident.
 
 | Version | Date | Change |
 |---|---|---|
+| 2.0.0 | 2026-12-22 | Direct operator sweep for stale fleet-model awareness: added a superseded banner — `llama-omni.service`/port 8091 confirmed inactive live via SSH, `omni` now aliases `hermes-dispatcher.py`'s shared GLM-5.3-Flash TensorFold TP2 backend (131072 ctx / 32768 out, confirmed live). `fleet_vision_judge`'s own real routing not independently re-verified this pass. Kept in place as a recreate/historical reference, not archived. Major bump — scope changes from current to historical. |
 | 1.1.0 | 2026-11-19 | Demoted `omni` resident -> on-demand (direct operator request, S39 self-repair coding-capability follow-up): spark-2 had no free headroom for a 45.9GiB `coder` candidate while every backend stayed pinned resident/undisplaceable. Added §2a (wake-worker `WAKE_TARGETS` entry, idle-sleep timer install) and a verify step for the wake/sleep round trip. `llama-omni.service` lost its `[Install]` section and `Restart=always` -> `on-failure`, matching `llama-coder2.service`/`llama-muse.service`. |
 | 1.0.0 | 2026-10-27 | Initial version — S44's `omni` model swap (gemma-4-26B-A4B-it to NVIDIA-Nemotron-3.5-Bolt-74B-A9B), closing S35's tracking gap for this role opportunistically and fixing the live unit's stale `Description=` in the same change. |

@@ -1,6 +1,17 @@
 # hermes-reflector — recreate checklist
 
-**Version:** 1.0.0
+**Version:** 2.0.0
+
+> **⚠ SUPERSEDED (2026-12-22) — describes a retired standalone backend, kept for historical/
+> recreate reference only, not current fact.** `reflector`'s *dispatcher-facing* role (for `/v1/models`
+> visibility and any future router-path use) is now an alias on `hermes-dispatcher.py` (Spark0,
+> `10.129.1.14:8080`) to the shared GLM-5.3-Flash TensorFold TP2 backend — confirmed live at
+> `--context 131072 --max-tokens 32768`, not the dedicated `llama-reflector.service`/port-8093
+> deployment below. That service is confirmed inactive live (SSH to `dgx-spark`/`spark1`,
+> 2026-12-22). **The GEPA harness's own direct-`--endpoint` calling convention, documented below,
+> may still be accurate separately from the dispatcher-role question — not independently
+> re-verified by this pass.** Current source of truth for the dispatcher-facing role:
+> `infra/hermes-dispatcher/README.md`.
 
 `reflector` — **GLM-5.3-Flash-Q2-DGX-Spark (stock)** as of HermesAgentV6
 `IMPLEMENTATION_PLAN.md`'s GLM-5.3-Flash Paradigm A, Phase 2 (2026-11-16). Port 8093, `spark-2`
@@ -119,4 +130,5 @@ systemctl is-active llama-reflector   # expect "inactive"
 
 | Version | Date | Change |
 |---|---|---|
+| 2.0.0 | 2026-12-22 | Direct operator sweep for stale fleet-model awareness: added a superseded banner — `llama-reflector.service`/port 8093 confirmed inactive live via SSH (no listener on spark2 at all), `reflector`'s dispatcher-facing role now aliases `hermes-dispatcher.py`'s shared GLM-5.3-Flash TensorFold TP2 backend (131072 ctx / 32768 out, confirmed live). The GEPA harness's own direct-`--endpoint` calling convention, described below, was not independently re-verified this pass — flagged, not asserted either way. Kept in place as a recreate/historical reference, not archived. Major bump — scope changes from current to historical. |
 | 1.0.0 | 2026-11-16 | Initial version — HermesAgentV6 `IMPLEMENTATION_PLAN.md` GLM-5.3-Flash Paradigm A, Phase 2: new on-demand `reflector` role on `spark-2`, port 8093. `reasoning_effort` mechanism resolved live against the real checkpoint (per-request JSON override on `/v1/chat/completions`, not a CLI/chat-template-kwargs hack) before any systemd unit existed. `omni`'s manual-stop requirement and idle-sleep's real limitation (harness calls by direct endpoint, `.last_used` never populated) stated plainly, not left implicit. |

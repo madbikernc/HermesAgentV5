@@ -1,6 +1,16 @@
 # hermes-muse — recreate checklist
 
-**Version:** 1.2.0
+**Version:** 2.0.0
+
+> **⚠ SUPERSEDED (2026-12-22) — describes a retired standalone backend, kept for historical/
+> recreate reference only, not current fact.** `muse` is now an alias on `hermes-dispatcher.py`
+> (Spark0, `10.129.1.14:8080`) to the shared GLM-5.3-Flash TensorFold TP2 backend — confirmed live
+> at `--context 131072 --max-tokens 32768`, not the dedicated `llama-muse.service`/port-8090
+> NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-Reasoning deployment below. That service is confirmed
+> inactive live (SSH to `dgx-spark`/`spark1`, 2026-12-22), no listener on 8090. The Minecraft bot
+> fleet's own in-character chat (this role's one live downstream consumer, per the text below) was
+> not independently re-verified as still pointing here or already repointed to the dispatcher —
+> flagged, not assumed. **Current source of truth: `infra/hermes-dispatcher/README.md`.**
 
 `muse` — **NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-Reasoning (stock, text-only load)** as of
 IMPLEMENTATION_PLAN.md S44 (2026-10-27). Previously Huihui-Qwen3.6-35B-A3B-abliterated (huihui-ai)
@@ -108,6 +118,7 @@ not just that the unit *starts*, but that `/v1/chat/completions` actually succee
 
 | Version | Date | Change |
 |---|---|---|
+| 2.0.0 | 2026-12-22 | Direct operator sweep for stale fleet-model awareness: added a superseded banner — `llama-muse.service`/port 8090 confirmed inactive live via SSH, `muse` now aliases `hermes-dispatcher.py`'s shared GLM-5.3-Flash TensorFold TP2 backend (131072 ctx / 32768 out, confirmed live). The Minecraft bot fleet's own real routing (this role's one live downstream consumer) was not independently re-verified this pass — flagged for a follow-up check, not assumed either way. Kept in place as a recreate/historical reference, not archived. Major bump — scope changes from current to historical. |
 | 1.2.0 | 2026-11-16 | Demoted `muse` resident -> on-demand (HermesAgentV6 `IMPLEMENTATION_PLAN.md` §6.1/§9.1), triggered by real memory pressure measured on `spark-2` (118Gi/121Gi used, swap maxed). Added §2a (wake-worker `WAKE_TARGETS` entry, idle-sleep timer install) and a verify step for the wake/sleep round trip. `llama-muse.service` lost its `[Install]` section and `Restart=always` -> `on-failure`, matching `llama-coder2.service`/`llama-log-analyst.service`. |
 | 1.0.0 | 2026-10-27 | Initial version — S44's `muse` model swap (Huihui-Qwen3.6-35B-A3B-abliterated to NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-Reasoning), closing S35's tracking gap for this role opportunistically. |
 | 1.0.1 | 2026-10-27 | Live-verified fix: `--reasoning off` added after a real test call showed the correct answer landing entirely in `reasoning_content` while `content` itself came back truncated. Not yet re-verified against `fleet_muse_contract` with reasoning off. |
