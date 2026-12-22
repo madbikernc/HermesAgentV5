@@ -1,5 +1,38 @@
 #!/usr/bin/env python3
-# Version: 4.17.1
+# Version: 4.18.0
+#
+# 4.18.0 (2026-12-22) — Direct operator request: /status to show each node, CPU/RAM/disk over
+# time, models loaded/active at time of eval, and details on failed health checks. Three new
+# sections added to page_system_status(): "CPU / RAM / disk over time" (render_fleet_health_history,
+# three render_multiseries_chart()s -- CPU load %, memory %, root disk % -- one line per node,
+# reading hermes-fleet-health.py's new history.db, 1.14.0 there); "Models loaded/active"
+# (render_fleet_models_loaded, straight from the services/model_endpoints checks
+# hermes-node-health.py already runs every day -- no new live probe); "Failed health checks"
+# (render_fleet_failed_checks, every critical/warn/unknown check across every section and node,
+# not just the critical+warn subset summary['issues'] shows). Deliberately daily-granularity, not
+# continuous -- this page's own intro text already defers to Grafana for live minute-by-minute
+# host metrics; this fills the native, no-second-auth-realm gap next to it instead of duplicating
+# it. Found and fixed a real, separately pre-existing bug while building this, caught by actually
+# running it against live data: the existing render_system_status() read
+# `report.get("sections", {}).get("compute", {})`, but hermes-node-health.py's build_report()
+# returns every section (compute, services, ...) as a top-level key of `report` itself, sibling to
+# `summary` -- there is no "sections" wrapper, so that lookup had always returned {}, leaving this
+# page's "compute / issues" column silently blank since whenever it was written. New
+# `_report_sections()`/`_report_failed_checks()` centralize the correct lookup; the existing table
+# now reads real CPU/mem/disk figures for the first time. Also split that table's old
+# "compute / issues" column into just "compute" -- the detailed per-check issue list moved to the
+# new dedicated Failed health checks section instead of being duplicated inline. Needed real data
+# to build/verify against, so the same session also populated `~/.hermes/config/node-health.json`
+# on all four nodes (not in git, per hermes-node-health.py's own convention) with the real current
+# model_endpoints/services roster -- Spark0 had no config at all before this (every check ran on
+# generic DEFAULT_CONFIG scan ports, matching nothing real there); Spark1's config still described
+# "V6 architecture, dispatcher on HomeD13," stale since Conductor's 2026-12-21/22 move to Spark0.
+# That population surfaced a second real pre-existing gap, fixed at the source
+# (hermes-node-health.py 1.9.0/1.9.1, not patched around here): Spark0's four on-demand roles
+# (Author/Orator/Transcribe/Observer) read `critical`/`unknown` whenever a real run caught them
+# asleep, their normal steady state -- a new opt-in `on_demand`/`model_name` config flag fixes
+# this without touching behavior for any other node's services. Benchmark-evaluation call: not
+# needed -- an observability/UI feature, no model-role capability touched.
 #
 # 4.17.1 (2026-12-21) — Direct operator report ("fleetops UI still shows spark instead of
 # spark1"): the actual per-node labels on /status come straight from hermes-fleet-health.py's own
@@ -2962,6 +2995,31 @@ def render_compute_summary(compute):
     return esc(", ".join(bits)) if bits else '<span class="empty">—</span>'
 
 
+def _report_sections(report):
+    """hermes-node-health.py's build_report() returns each section (identity/services/compute/
+    network/storage/security/tasks/observability) as a top-level key of `report` itself, sibling
+    to `summary` -- there is no "sections" wrapper key. Found live (hermes-fleet-health.py 1.14.0):
+    this file used to call `report.get("sections", {})` here, which always returned {} against a
+    real report and left this page's "compute / issues" column silently blank since whenever it
+    was written -- nobody noticed because an empty result renders as a harmless-looking "—", not
+    an error. Centralized the fix in one place rather than re-deriving it at each call site."""
+    return {k: v for k, v in report.items() if k != "summary" and isinstance(v, dict)}
+
+
+def _report_failed_checks(report):
+    """Every check across every section whose status is critical/warn/unknown -- broader than
+    summary['issues'] (critical+warn only, drops a real `unknown` probe failure entirely). Same
+    filter hermes-fleet-health.py's own _identity_failed_checks() applies when writing history.db;
+    duplicated here in full rather than imported, since this file already reads the live snapshot
+    directly and a short, obvious filter isn't worth a cross-file import for."""
+    out = []
+    for section_name, sec in _report_sections(report).items():
+        for c in sec.get("checks", []):
+            if c.get("status") in ("critical", "warn", "unknown"):
+                out.append({"section": section_name, **c})
+    return out
+
+
 def render_system_status():
     fleet = read_fleet_health()
     status = fleet.get("fleet_status", "Unknown")
@@ -2987,20 +3045,18 @@ def render_system_status():
             rows.append([esc(label), '<b style="color:var(--bad)">UNREACHABLE</b>',
                          esc(r.get("error") or ""), ""])
             continue
-        summ = (r.get("report") or {}).get("summary", {})
-        compute = (r.get("report") or {}).get("sections", {}).get("compute", {})
+        report = r.get("report") or {}
+        summ = report.get("summary", {})
+        compute = report.get("compute", {})
         ident_status = summ.get("overall_status", "?")
         counts = (f"{summ.get('checks_ok', 0)} ok / {summ.get('checks_warn', 0)} warn / "
                   f"{summ.get('checks_critical', 0)} critical / "
                   f"{summ.get('checks_unknown', 0)} unknown / {summ.get('checks_na', 0)} n/a")
-        detail = render_compute_summary(compute)
-        if summ.get("issues"):
-            detail += "<br>" + "; ".join(esc(i) for i in summ["issues"])
         rows.append([esc(label),
                      f'<b style="color:{STATUS_COLOR.get(ident_status, "var(--dim)")}">'
                      f'{esc(ident_status)}</b>',
-                     counts, detail])
-    out.append(table(["identity", "status", "checks", "compute / issues"], rows))
+                     counts, render_compute_summary(compute)])
+    out.append(table(["identity", "status", "checks", "compute"], rows))
 
     b = fleet.get("broker", {})
     out.append("<h3>Broker</h3>")
@@ -3020,6 +3076,151 @@ def render_system_status():
     out.append(table(["check", "status", "detail"], comms_rows))
 
     return "".join(out)
+
+
+FLEET_HEALTH_HISTORY_DB = os.environ.get(
+    "FLEET_HEALTH_HISTORY_DB", str(Path.home() / ".hermes" / "state" / "fleet-health" / "history.db"))
+# This page's own history is written once daily (hermes-fleet-health.timer, 06:00) -- a window
+# longer than this just shows a flatter, emptier chart with no more information in it. For true
+# minute-by-minute history, this page's own intro text already points at Grafana instead.
+FLEET_HEALTH_HISTORY_WINDOW_DAYS = 90
+NODE_SERIES_COLORS = ["--series-1", "--series-2", "--series-3", "--series-4", "--series-5", "--series-6"]
+
+
+def read_fleet_health_history(days=FLEET_HEALTH_HISTORY_WINDOW_DAYS):
+    """One row per node per hermes-fleet-health.py run (daily) -- grouped by the date portion of
+    each run's own shared timestamp, so every node's series share one x-axis even on a day a node
+    was unreachable (no row at all that day) or an older row predates a field this file now reads
+    (NULL): both read as 0.0 here, same "an all-zero value is real data, not a gap" convention
+    render_multiseries_chart's own docstring already states -- the chart below says so in its own
+    caption rather than leaving a reader to guess why a line dips to the baseline."""
+    cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).isoformat()
+    conn = ro_sqlite(FLEET_HEALTH_HISTORY_DB)
+    try:
+        rows = conn.execute(
+            "SELECT ts, node, cpu_load_1m, ncpu, mem_pct, disk_root_pct FROM node_metrics "
+            "WHERE ts >= ? ORDER BY ts", (cutoff,)).fetchall()
+    finally:
+        conn.close()
+
+    by_date = {}
+    nodes_seen = []
+    for r in rows:
+        date_str = str(r["ts"])[:10]
+        by_date.setdefault(date_str, {})[r["node"]] = r
+        if r["node"] not in nodes_seen:
+            nodes_seen.append(r["node"])
+    dates = sorted(by_date.keys())
+
+    def cpu_pct(row):
+        if row is None or row["cpu_load_1m"] is None or not row["ncpu"]:
+            return 0.0
+        return round(row["cpu_load_1m"] / row["ncpu"] * 100, 1)
+
+    def series_for(fn):
+        return [{"node": n, "values": [fn(by_date[d].get(n)) for d in dates]} for n in nodes_seen]
+
+    return {
+        "dates": dates,
+        "cpu": series_for(cpu_pct),
+        "mem": series_for(lambda row: row["mem_pct"] if row and row["mem_pct"] is not None else 0.0),
+        "disk": series_for(lambda row: row["disk_root_pct"] if row and row["disk_root_pct"] is not None else 0.0),
+    }
+
+
+def render_fleet_health_history():
+    hist = read_fleet_health_history()
+    if not hist["dates"]:
+        return ('<p class="empty">No history recorded yet — this chart gains one point per node '
+                'on each future daily run (hermes-fleet-health.py 1.14.0, shipped 2026-12-22).</p>')
+
+    def build_series(metric_rows):
+        return [{"label": row["node"], "color_var": NODE_SERIES_COLORS[i % len(NODE_SERIES_COLORS)],
+                  "values": row["values"]} for i, row in enumerate(metric_rows)]
+
+    n = len(hist["dates"])
+    out = [f'<p class="note">{n} day{"" if n == 1 else "s"} on file so far, one point per node per '
+           'day — a flat 0% means no reading was recorded that day, not necessarily that usage was '
+           'literally zero.</p>']
+    out.append("<h3>CPU load (% of each node's own core count)</h3>")
+    out.append(render_multiseries_chart(hist["dates"], build_series(hist["cpu"])))
+    out.append("<h3>Memory used (%)</h3>")
+    out.append(render_multiseries_chart(hist["dates"], build_series(hist["mem"])))
+    out.append("<h3>Disk used, root filesystem (%)</h3>")
+    out.append(render_multiseries_chart(hist["dates"], build_series(hist["disk"])))
+    return "".join(out)
+
+
+def render_fleet_models_loaded():
+    """Models loaded/active as of the last daily eval -- straight from hermes-node-health.py's
+    own services/model_endpoints checks (already run every time hermes-fleet-health.py builds its
+    report), not a separate live probe of its own. An on-demand backend reading "asleep" here is
+    its normal steady state (HermesAgentV7 S4 item 13's whole design), not a fault -- that
+    distinction is this table's main point, same reasoning as hermes-node-health.py 1.9.0's own
+    on_demand fix."""
+    fleet = read_fleet_health()
+    ts = fleet.get("timestamp")
+    out = [f'<p class="note">As evaluated at {esc(when(ts))} — this page\'s own last daily '
+           'snapshot, not a live probe.</p>']
+    rows = []
+    for r in fleet.get("identities", []):
+        if not r.get("reachable"):
+            continue
+        label = r.get("label", "?")
+        services = (r.get("report") or {}).get("services", {})
+        for m in services.get("loaded_models", []):
+            rows.append([esc(label), esc(m.get("endpoint", "?")), str(m.get("port", "?")),
+                         '<b style="color:var(--ok)">loaded</b>', esc(m.get("model", ""))])
+        for ep in services.get("endpoints_not_reachable", []):
+            if ep.get("on_demand"):
+                rows.append([esc(label), esc(ep.get("endpoint", "?")), str(ep.get("port", "?")),
+                             '<span style="color:var(--dim)">asleep (on-demand)</span>', ""])
+            # A non-on-demand unreachable model_endpoint is a real unknown/critical check,
+            # already surfaced in the failed-checks table below -- not duplicated here.
+        for s in services.get("services", []):
+            if not s.get("model_name"):
+                continue
+            if s.get("status") == "active":
+                rows.append([esc(label), esc(s.get("name", "?")), "",
+                             '<b style="color:var(--ok)">active</b>', esc(s["model_name"])])
+            elif s.get("on_demand"):
+                rows.append([esc(label), esc(s.get("name", "?")), "",
+                             '<span style="color:var(--dim)">asleep (on-demand)</span>',
+                             esc(s["model_name"])])
+            else:
+                rows.append([esc(label), esc(s.get("name", "?")), "",
+                             '<b style="color:var(--bad)">down</b>', esc(s["model_name"])])
+    rows.sort(key=lambda row: (row[0], row[1]))
+    out.append(table(["node", "endpoint / service", "port", "status", "model"], rows))
+    return "".join(out)
+
+
+CHECK_STATUS_COLOR = {"critical": "var(--bad)", "warn": "var(--warn)", "unknown": "var(--warn)"}
+
+
+def render_fleet_failed_checks():
+    """Every check that didn't come back clean across the whole fleet, as of the last daily run
+    -- every section, not just the critical+warn-only summary['issues'] the email digest shows.
+    Grouped by node so a reader sees at a glance which identity each failure belongs to."""
+    fleet = read_fleet_health()
+    rows = []
+    for r in fleet.get("identities", []):
+        label = r.get("label", "?")
+        if not r.get("reachable"):
+            rows.append([esc(label), "—", '<b style="color:var(--bad)">UNREACHABLE</b>', "",
+                         esc(r.get("error") or "")])
+            continue
+        for c in _report_failed_checks(r.get("report") or {}):
+            rows.append([esc(label), esc(c.get("section", "?")),
+                         f'<b style="color:{CHECK_STATUS_COLOR.get(c["status"], "var(--dim)")}">'
+                         f'{esc(c["status"])}</b>',
+                         esc(c.get("name", "?")), esc(c.get("value") or ""),
+                         ])
+            if c.get("detail"):
+                rows[-1][-1] += f' — {esc(c["detail"])}'
+    if not rows:
+        return '<p class="empty">Nothing failed on the last run — every reachable identity is clean.</p>'
+    return table(["node", "section", "status", "check", "value / detail"], rows)
 
 
 def render_presenter_health():
@@ -3089,13 +3290,29 @@ def render_embed_backlog():
 def page_system_status(query):
     body = section(
         "System status and health",
-        "Spark1/Spark2/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
+        "Spark0/Spark1/Spark2/HomeD13 compute health (CPU, memory, GPU, disk), plus broker "
         "and inter-node-comms status (S45) — read straight from "
         "<span class=\"mono\">hermes-fleet-health.py</span>'s own daily JSON snapshot, the same "
         "data its email already carries. This page is never fresher than that snapshot's last "
         "run. Read-only. For live, minute-by-minute host CPU/memory/disk and dispatcher "
         f"request rate/latency between runs, see <a href=\"{esc(GRAFANA_URL)}\">Grafana</a>.",
         render_system_status)
+    body += section(
+        "CPU / RAM / disk over time",
+        "One point per node per day, from hermes-fleet-health.py's own history db (shipped "
+        "2026-12-22) — coarser than Grafana's continuous collection, but native to this page "
+        "with no second auth realm to visit.",
+        render_fleet_health_history)
+    body += section(
+        "Models loaded/active",
+        "What each node's own model backends were actually serving as of the last daily eval — "
+        "an on-demand role reading \"asleep\" is its normal steady state, not a fault.",
+        render_fleet_models_loaded)
+    body += section(
+        "Failed health checks",
+        "Every check that did not come back clean on the last run, across every section and "
+        "every node — not just the critical+warn subset the daily email shows.",
+        render_fleet_failed_checks)
     body += section(
         "Matrix presenter health", "",
         render_presenter_health)

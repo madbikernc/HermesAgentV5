@@ -1,5 +1,26 @@
 #!/usr/bin/env python3
-# Version: 3.18.0
+# Version: 3.19.0
+#
+# 3.19.0 (2026-12-22) — coverage for hermes-fleetops-ui.py 4.18.0's three new /status sections.
+# Fixed a real bug this same session surfaced in this suite's own fixture, not just the
+# production code: check_system_status()'s "Spark" identity nested its compute data under a
+# "sections" wrapper key that hermes-node-health.py's real report shape never has (compute is a
+# top-level key, sibling to "summary") -- the fixture had been matching production's own bug
+# rather than reality, so the existing "compute figures are surfaced" assertion was passing for
+# the wrong reason. Fixture corrected to the real shape; also extended with a "services" block
+# (checks/services/loaded_models/endpoints_not_reachable) the old fixture never carried at all.
+# New coverage: render_fleet_models_loaded() (a loaded llama.cpp-style endpoint shows its model
+# file; an on-demand model_endpoint/service correctly reads "asleep (on-demand)" rather than a
+# failure); render_fleet_failed_checks() (a real critical check from a non-compute section, an
+# `unknown` check -- broader than summary['issues'], which drops those -- an unreachable identity,
+# and a hostile check name/detail escaped -- moved here from the old per-identity-issues
+# assertion against render_system_status() itself, since that detail now lives in this dedicated
+# section instead of being duplicated inline); read_fleet_health_history()/
+# render_fleet_health_history() (two real rows grouped into two distinct dates, CPU load
+# correctly normalized against each row's own ncpu, a NULL compute figure reading as 0.0 rather
+# than crashing, the missing-db case degrading its own section via page_system_status() rather
+# than raising -- same established pattern the missing-FLEET_HEALTH_PATH-snapshot test already
+# uses, not a new self-guard inside the render function).
 #
 # 3.18.0 (2026-12-21) — updated the system-status fixture to match hermes-fleet-health.py 1.11.0's
 # TARGETS change: the "Amy" identity (now removed, same AllowUsers SSH lockout CLAUDE.md 1.40.0
@@ -1597,19 +1618,47 @@ def check_system_status(ui, tmp):
         "timestamp": "2026-10-27T06:00:03+00:00",
         "fleet_status": "Degraded",
         "identities": [
-            {"label": "Spark", "reachable": True, "error": None, "report": {"summary": {
-                "overall_status": "ok", "checks_ok": 40, "checks_warn": 0, "checks_critical": 0,
-                "checks_unknown": 0, "checks_na": 3, "issues": []},
-                "sections": {"compute": {
+            {"label": "Spark", "reachable": True, "error": None, "report": {
+                "summary": {
+                    "overall_status": "ok", "checks_ok": 40, "checks_warn": 0, "checks_critical": 0,
+                    "checks_unknown": 0, "checks_na": 3, "issues": []},
+                # hermes-node-health.py's build_report() returns every section (compute,
+                # services, ...) as a top-level key of the report itself, sibling to "summary" --
+                # there is no "sections" wrapper. This fixture used to nest "compute" under one,
+                # which matched a real bug in render_system_status()'s own lookup (fixed
+                # hermes-fleetops-ui.py 4.18.0) rather than the real shape -- fixed here to match
+                # reality, not the bug.
+                "compute": {
                     "load": {"1m": "0.42", "5m": "0.38", "15m": "0.30", "ncpu": 20},
                     "memory": {"total": 1000, "used": 400, "pct": 40},
                     "gpus": [{"index": 0, "name": "GB10", "util_pct": "12", "temp_c": "48"}],
-                    "disks": [{"path": "/", "total": 1000, "used": 500, "pct": 50}]}}}},
-            {"label": "Spark2", "reachable": True, "error": None, "report": {"summary": {
-                "overall_status": "warn", "checks_ok": 35, "checks_warn": 2, "checks_critical": 0,
-                "checks_unknown": 1, "checks_na": 2,
-                "issues": ["Memory: 93% used", "<script>steal()</script>: hostile issue text"]},
-                "sections": {"compute": {}}}},
+                    "disks": [{"path": "/", "total": 1000, "used": 500, "pct": 50}]},
+                "services": {
+                    "checks": [
+                        {"name": "Service: hermes-broker (system)", "status": "critical",
+                         "value": "inactive", "detail": None},
+                        {"name": "Model endpoint: <script>steal()</script>:9999", "status": "unknown",
+                         "value": "not reachable", "detail": "<script>steal()</script> hostile detail"},
+                    ],
+                    "services": [
+                        {"name": "hermes-broker", "status": "inactive", "on_demand": False,
+                         "model_name": None},
+                        {"name": "hermes-author-llama", "status": "inactive", "on_demand": True,
+                         "model_name": None},
+                        {"name": "hermes-tts", "status": "active", "on_demand": True,
+                         "model_name": "Kokoro-82M"},
+                    ],
+                    "loaded_models": [
+                        {"endpoint": "Conductor", "port": 8001, "model": "hermes-4.3-36b"}],
+                    "endpoints_not_reachable": [
+                        {"endpoint": "Author", "port": 8113, "on_demand": True}],
+                }}},
+            {"label": "Spark2", "reachable": True, "error": None, "report": {
+                "summary": {
+                    "overall_status": "warn", "checks_ok": 35, "checks_warn": 2, "checks_critical": 0,
+                    "checks_unknown": 1, "checks_na": 2,
+                    "issues": ["Memory: 93% used", "<script>steal()</script>: hostile issue text"]},
+                "compute": {}}},
             {"label": "HomeD13", "reachable": False, "error": "ssh: connection timed out",
              "report": None},
         ],
@@ -1630,12 +1679,34 @@ def check_system_status(ui, tmp):
         check("an unreachable identity renders UNREACHABLE with its error, not a crash",
               "UNREACHABLE" in html and "connection timed out" in html, html)
         check("a reachable identity's overall_status appears", "warn" in html, html)
-        check("compute figures from section_compute()'s shape are surfaced",
-              "GPU0" in html and "mem 40%" in html, html)
-        check("a hostile issue string is escaped, not rendered as markup",
-              "<script>steal()</script>" not in html and "&lt;script&gt;" in html, html)
+        check("compute figures from section_compute()'s shape are surfaced (top-level keys, not "
+              "nested under a \"sections\" wrapper that never existed -- hermes-fleetops-ui.py "
+              "4.18.0's own fix)", "GPU0" in html and "mem 40%" in html, html)
         check("broker figures appear", "120" in html and "6" in html, html)
         check("inter-node comms render OK/FAIL", "FAIL" in html and "not mounted" in html, html)
+
+        print(NL + "[models loaded/active: hermes-fleetops-ui.py 4.18.0]")
+        models_html = ui.render_fleet_models_loaded()
+        check("an eval timestamp is shown", "2026-10-27" in models_html, models_html[:400])
+        check("a loaded llama.cpp-style model endpoint shows the model file",
+              "hermes-4.3-36b" in models_html, models_html)
+        check("an on-demand model_endpoint asleep reads 'asleep (on-demand)', not a failure",
+              "Author" in models_html and "asleep (on-demand)" in models_html, models_html)
+        check("an on-demand service's model_name surfaces when active",
+              "hermes-tts" in models_html and "Kokoro-82M" in models_html, models_html)
+
+        print(NL + "[failed health checks: hermes-fleetops-ui.py 4.18.0]")
+        failed_html = ui.render_fleet_failed_checks()
+        check("a real critical check from a non-compute section appears",
+              "hermes-broker" in failed_html and "critical" in failed_html, failed_html)
+        check("an unknown check (not just critical/warn) appears -- broader than "
+              "summary['issues'], which is critical+warn only",
+              "Model endpoint" in failed_html, failed_html)
+        check("a hostile check name/detail is escaped, not rendered as markup",
+              "<script>steal()</script>" not in failed_html
+              and "&lt;script&gt;" in failed_html, failed_html)
+        check("an unreachable identity renders UNREACHABLE here too, with its error",
+              "UNREACHABLE" in failed_html and "connection timed out" in failed_html, failed_html)
 
         print(NL + "[a disabled (not targeted for use) broker does not read as UNREACHABLE]")
         disabled_broker_fleet = dict(
@@ -1654,6 +1725,55 @@ def check_system_status(ui, tmp):
         check("the page renders under its own heading", "System status and health" in page)
         check("the route is wired up", ui.ROUTES.get("/status") is ui.page_system_status)
         check("the nav links to it", 'href="/status"' in ui.shell("x", "").decode())
+
+        print(NL + "[CPU/RAM/disk over time: hermes-fleetops-ui.py 4.18.0, reads history.db]")
+        history_db = tmp / "fleet-health-history.db"
+        orig_hdb = ui.FLEET_HEALTH_HISTORY_DB
+        ui.FLEET_HEALTH_HISTORY_DB = str(history_db)
+        try:
+            # ro_sqlite() raises on a missing file by design (its own docstring: "A missing file
+            # raises rather than silently creating one") -- render_fleet_health_history() relies
+            # on page_system_status()'s section() wrapper to turn that into a graceful "This
+            # section is unavailable," the same pattern the missing-FLEET_HEALTH_PATH-snapshot
+            # test below already uses, not a self-guard inside the render function itself.
+            page_no_db = ui.page_system_status({}).decode()
+            check("no history db at all degrades its own section, not the whole page",
+                  "This section is unavailable" in page_no_db, page_no_db[:600])
+
+            conn = sqlite3.connect(str(history_db))
+            conn.execute("""
+                CREATE TABLE node_metrics (
+                    ts TEXT, node TEXT, reachable INTEGER, overall_status TEXT,
+                    cpu_load_1m REAL, ncpu INTEGER, mem_pct REAL, disk_root_pct REAL,
+                    gpu_util_pct REAL, gpu_temp_c REAL, checks_ok INTEGER, checks_warn INTEGER,
+                    checks_critical INTEGER, checks_unknown INTEGER, checks_na INTEGER,
+                    failed_checks TEXT, loaded_models TEXT, services TEXT)""")
+            check("an existing but empty history db degrades gracefully, not a crash",
+                  "No history recorded" in ui.render_fleet_health_history())
+            conn.executemany(
+                "INSERT INTO node_metrics (ts, node, reachable, cpu_load_1m, ncpu, mem_pct, "
+                "disk_root_pct) VALUES (?, ?, 1, ?, 20, ?, ?)",
+                [("2026-12-21T06:00:00+00:00", "Spark0", 2.0, 60.0, 10.0),
+                 ("2026-12-22T06:00:00+00:00", "Spark0", 4.0, 70.0, 12.0),
+                 ("2026-12-22T06:00:00+00:00", "Spark1", None, None, None)])
+            conn.commit()
+            conn.close()
+
+            hist = ui.read_fleet_health_history()
+            check("two distinct days are grouped correctly",
+                  hist["dates"] == ["2026-12-21", "2026-12-22"], hist)
+            check("CPU load is normalized to a % of that row's own ncpu (4.0/20 = 20%)",
+                  hist["cpu"][0]["values"][1] == 20.0, hist)
+            check("a NULL compute figure (Spark1's own row) reads as 0.0, not a crash",
+                  any(s["node"] == "Spark1" and s["values"] == [0.0, 0.0] for s in hist["mem"]),
+                  hist)
+
+            history_html = ui.render_fleet_health_history()
+            check("the chart section mentions both nodes and renders real chart markup",
+                  "Spark0" in history_html and "Spark1" in history_html
+                  and "<svg" in history_html, history_html[:400])
+        finally:
+            ui.FLEET_HEALTH_HISTORY_DB = orig_hdb
 
         print(NL + "[a stale snapshot says so]")
         stale_fleet = dict(healthy_fleet, timestamp="2026-01-01T00:00:00+00:00")

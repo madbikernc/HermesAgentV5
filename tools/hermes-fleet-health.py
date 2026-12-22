@@ -1,5 +1,40 @@
 #!/usr/bin/env python3
-# Version: 1.13.0
+# Version: 1.14.0
+#
+# 1.14.0 (2026-12-22) — Direct operator request: fleetops-ui's /status page is to show each node's
+# CPU/RAM/disk "over time," not just the latest snapshot -- but this script only ever wrote one
+# last-report.json, overwritten on every run, so no history existed anywhere to chart. Added
+# append_history(fleet), called from main() right after the existing snapshot write: appends one
+# row per identity per run to a new sqlite db (FLEET_HEALTH_HISTORY_DB, same directory family as
+# the snapshot) with that identity's timestamp, reachability, overall_status, the compute figures
+# section_compute() already collects (CPU load, memory %, first GPU's util/temp if present, root
+# disk %), and three JSON blobs carrying the full detail fleetops-ui's own 1.14.0 needs: every
+# non-ok/non-na check (name/status/value/detail, not just the summary's critical+warn-only `issues`
+# list, so a real `unknown` probe failure is no longer invisible to this history), the services
+# section's `loaded_models`, and its `services` list -- all already present in the report this
+# script already builds every run, just never persisted past the next overwrite. Wrapped in
+# try/except around the whole append: a history-write bug must never take down the real daily
+# digest email, which is this file's actual job and has run unbroken since Phase 14. Deliberately
+# did NOT change this file's own cadence (still once daily, 6am, per hermes-fleet-health.timer) or
+# its unconditional daily email -- increasing frequency would mean four more SSH hops and a
+# node-health run per node every few minutes for the rest of the fleet's life, for the same reason
+# fleetops-ui's own page text already points elsewhere ("For live, minute-by-minute host CPU/
+# memory/disk... see Grafana") -- Prometheus/node_exporter already does continuous collection
+# (`infra/firmament-observability/`); this fills in the one thing that pipeline doesn't also do,
+# a native same-page daily-granularity view with no second auth realm to visit, not a duplicate of
+# it. No retention trim added: at 4 identities x 1 run/day this is ~1,460 rows/year, not worth the
+# code to prune. Found and fixed a real, separately pre-existing bug while building this, caught
+# by actually running it against live data rather than trusting the existing code's own shape:
+# hermes-node-health.py's build_report() returns each section (compute, services, ...) as a
+# top-level key of its report, sibling to `summary` -- there is no "sections" wrapper. Both this
+# file's own first draft of append_history() and the existing hermes-fleetops-ui.py
+# render_system_status() had been written against a `.get("sections", {})` lookup that always
+# returns {} against a real report -- fixed here (see _identity_failed_checks()'s own docstring)
+# and in fleetops-ui's matching changelog entry. Caught because the first real run populated every
+# compute column with None/empty instead of the real CPU/mem/disk figures the raw JSON plainly
+# had -- would have shipped silently wrong otherwise, exactly like the UI's own long-standing
+# blank "compute / issues" column this same bug already caused there. Benchmark-evaluation call:
+# not needed -- an observability/history feature, no model-role capability touched.
 #
 # 1.13.0 (2026-12-21) — Direct operator instruction: prep/bring-up of HermesAgentV7's new Spark0
 # unit (physically acquired and powered on this same day). Added a "Spark0" TARGETS entry, same
@@ -186,6 +221,7 @@ import argparse
 import json
 import os
 import smtplib
+import sqlite3
 import subprocess
 import sys
 import time
@@ -208,6 +244,12 @@ EMAIL_TO_NAME = "Fleet Notifications"
 # report. Same directory family as hermes-fleetops-ui.py's own USAGE_DB default.
 FLEET_HEALTH_SNAPSHOT_PATH = os.environ.get(
     "FLEET_HEALTH_SNAPSHOT_PATH", str(Path.home() / ".hermes" / "state" / "fleet-health" / "last-report.json"))
+# 1.14.0: one row per identity per run -- fleetops-ui's /status page reads this directly (plain
+# read-only sqlite, same access pattern it already uses for every other *.db it reports on) to
+# chart CPU/RAM/disk over time and to show the full failed-check/loaded-model detail a given run
+# actually saw, not just today's single overwritten snapshot.
+FLEET_HEALTH_HISTORY_DB = os.environ.get(
+    "FLEET_HEALTH_HISTORY_DB", str(Path.home() / ".hermes" / "state" / "fleet-health" / "history.db"))
 
 # Reserved separately from exit code 1 (Python's own default on an uncaught exception) so a
 # Critical *report* -- the aggregator ran fine, the fleet itself is unhealthy -- never looks like
@@ -398,6 +440,107 @@ def build_report():
     }
 
 
+def _identity_failed_checks(report):
+    """Every check across every section whose status is critical/warn/unknown -- deliberately
+    broader than build_summary()'s own `issues` list, which is critical+warn only and drops
+    `unknown` (a real probe failure, not routine `na`) entirely. fleetops-ui's /status page wants
+    to show a reader every check that didn't come back clean, not just the two tiers that already
+    drive overall_status.
+
+    hermes-node-health.py's build_report() returns each section (identity/services/compute/
+    network/storage/security/tasks/observability) as a top-level key of `report` itself, sibling
+    to `summary` -- there is no "sections" wrapper key. Found live while building this: the
+    existing hermes-fleetops-ui.py render_system_status() already called
+    `report.get("sections", {})`, which has always returned {} against a real report, silently
+    leaving its "compute / issues" column blank since whenever that was written -- fixed there too
+    (fleetops-ui's own changelog), not just avoided here."""
+    out = []
+    for section_name, sec in report.items():
+        if section_name == "summary" or not isinstance(sec, dict):
+            continue
+        for c in sec.get("checks", []):
+            if c.get("status") in ("critical", "warn", "unknown"):
+                out.append({"section": section_name, **c})
+    return out
+
+
+def append_history(fleet):
+    """Best-effort: a history-write failure must never break the real daily digest email below
+    it in main(). See 1.14.0's own changelog for why this is daily-granularity, not continuous."""
+    try:
+        db_path = Path(FLEET_HEALTH_HISTORY_DB)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path), timeout=15)
+        try:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS node_metrics (
+                    ts TEXT NOT NULL,
+                    node TEXT NOT NULL,
+                    reachable INTEGER NOT NULL,
+                    overall_status TEXT,
+                    cpu_load_1m REAL,
+                    ncpu INTEGER,
+                    mem_pct REAL,
+                    disk_root_pct REAL,
+                    gpu_util_pct REAL,
+                    gpu_temp_c REAL,
+                    checks_ok INTEGER,
+                    checks_warn INTEGER,
+                    checks_critical INTEGER,
+                    checks_unknown INTEGER,
+                    checks_na INTEGER,
+                    failed_checks TEXT,
+                    loaded_models TEXT,
+                    services TEXT
+                )
+            """)
+            ts = fleet["timestamp"]
+            for r in fleet.get("identities", []):
+                label = r.get("label", "?")
+                if not r.get("reachable"):
+                    conn.execute(
+                        "INSERT INTO node_metrics (ts, node, reachable, overall_status) "
+                        "VALUES (?, ?, 0, 'Unreachable')", (ts, label))
+                    continue
+                report = r.get("report") or {}
+                summ = report.get("summary", {})
+                compute = report.get("compute", {})
+                services = report.get("services", {})
+                load = compute.get("load") or {}
+                mem = compute.get("memory") or {}
+                gpus = compute.get("gpus") or []
+                gpu0 = gpus[0] if gpus else {}
+                root_disk = next((d for d in compute.get("disks", []) if d.get("path") == "/"), None)
+                conn.execute(
+                    "INSERT INTO node_metrics (ts, node, reachable, overall_status, cpu_load_1m, "
+                    "ncpu, mem_pct, disk_root_pct, gpu_util_pct, gpu_temp_c, checks_ok, "
+                    "checks_warn, checks_critical, checks_unknown, checks_na, failed_checks, "
+                    "loaded_models, services) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                    "?, ?, ?)",
+                    (ts, label, summ.get("overall_status"),
+                     _float_or_none(load.get("1m")), load.get("ncpu"),
+                     mem.get("pct"), root_disk.get("pct") if root_disk else None,
+                     _float_or_none(gpu0.get("util_pct")), _float_or_none(gpu0.get("temp_c")),
+                     summ.get("checks_ok", 0), summ.get("checks_warn", 0),
+                     summ.get("checks_critical", 0), summ.get("checks_unknown", 0),
+                     summ.get("checks_na", 0),
+                     json.dumps(_identity_failed_checks(report)),
+                     json.dumps(services.get("loaded_models", [])),
+                     json.dumps(services.get("services", []))))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        print(f"WARNING: could not append to history db: {e}", file=sys.stderr)
+
+
+def _float_or_none(v):
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def render_text(fleet):
     lines = []
     lines.append(f"Hermes Fleet Health Report — {fleet['timestamp']}")
@@ -469,6 +612,7 @@ def main():
     snapshot_path = Path(FLEET_HEALTH_SNAPSHOT_PATH)
     snapshot_path.parent.mkdir(parents=True, exist_ok=True)
     snapshot_path.write_text(json.dumps(fleet, indent=2))
+    append_history(fleet)
 
     if args.format == "json":
         print(json.dumps(fleet, indent=2))

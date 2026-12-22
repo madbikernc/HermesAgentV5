@@ -1,5 +1,37 @@
 #!/usr/bin/env python3
-# Version: 1.8.0
+# Version: 1.9.1
+#
+# 1.9.1 (2026-12-22) — Same work as 1.9.0: added an opt-in `model_name` passthrough on a
+# `services` config entry, for fleetops-ui's new "models loaded/active" table. Needed because
+# Orator (Kokoro-FastAPI) and Transcribe (whisper-server) are genuinely model backends but have no
+# OpenAI-style `/v1/models` endpoint at all, so they can never appear via `model_endpoints` the way
+# every llama.cpp/TensorFold role does -- without this tag, fleetops-ui would have had to guess
+# which `services` entries are "a model" from the name string, or skip these two entirely. Set
+# live on Spark0's own config for `hermes-tts`/`hermes-stt`; no other node has a model-bearing
+# service without its own model_endpoints entry today.
+#
+# 1.9.0 (2026-12-22) — Found live while populating Spark0/Spark1/Spark2/HomeD13's own
+# node-health.json configs for fleetops-ui's new /status history+model-detail feature: every one
+# of Spark0's four on-demand roles (Author/Orator/Transcribe/Observer, HermesAgentV7 S4 item 13)
+# reported `critical` in section_services() and `unknown` in section_services()'s model_endpoints
+# loop whenever a real run happened to catch them asleep -- their normal steady state, not a
+# fault. Root cause: the on-demand systemd pattern this fleet deliberately uses for all four (no
+# [Install] section, started only by hermes-model-wake-worker.py, stopped only by an idle-sleep
+# timer) makes `systemctl is-enabled` report `static`, a third state this file's services check
+# never distinguished from "should be running" -- the same class of blind spot 1.4.0 already fixed
+# once for disabled/masked units, now showing up through a different systemd mechanism. Did NOT
+# reclassify every `static`+inactive unit fleet-wide as `na` -- `static` also covers ordinary
+# always-on units with no [Install] section for unrelated reasons, where inactive genuinely would
+# mean broken, and a blanket rule would quietly stop detecting that. Instead: a new, opt-in
+# `on_demand: true` key on an individual `services`/`model_endpoints` config entry (same "additive,
+# narrow, config-driven" shape `queue_probe_service` already established) -- only an entry a node's
+# own node-health.json explicitly marks this way is treated as "na, asleep is normal" rather than
+# critical/unknown when not currently active/reachable; every other service and endpoint, on every
+# other node, is completely unaffected. Set live on Spark0's own config for exactly the four roles
+# this applies to. Verified live: a fresh run against Spark0 with all four asleep (their actual
+# state at the time) reports `na` for all four, 0 critical/0 unknown from this cause, where before
+# this fix the same real state reported 4 critical + 2 unknown. Benchmark-evaluation call: not
+# needed -- a health-check false-positive fix, no model-role capability changed.
 #
 # 1.8.0 (2026-12-22) — Found live while unrelated work (OpenCode/Artex build-out) prompted a fresh
 # hermes-fleet-health.service run: Spark0 reported Critical over a single failed user unit,
@@ -406,14 +438,29 @@ def section_services(cfg, quick=False):
 
     for svc in cfg.get("services", []):
         name, scope = svc["name"], svc.get("scope", "system")
+        on_demand = svc.get("on_demand", False)
+        # Passed through verbatim, checked at nothing here -- fleetops-ui's own "models
+        # loaded/active" table (1.14.0) uses this to pick out the services that ARE a model
+        # backend but have no OpenAI-style /v1/models endpoint to probe (Kokoro-FastAPI TTS,
+        # whisper-server STT), without guessing from the service name or double-counting the
+        # llama.cpp/TensorFold backends that already show up via model_endpoints below.
+        model_name = svc.get("model_name")
         status = _systemctl_status(name, scope)
         enabled = None if status in ("active", "unsupported") else _systemctl_enabled(name, scope)
-        services_seen.append({"name": name, "scope": scope, "status": status, "enabled": enabled})
+        services_seen.append({"name": name, "scope": scope, "status": status, "enabled": enabled,
+                               "on_demand": on_demand, "model_name": model_name})
         if status == "unsupported":
             checks.append(check(f"Service: {name} ({scope})", "na", status, "systemctl not available on this platform"))
         elif enabled in ("disabled", "masked"):
             checks.append(check(f"Service: {name} ({scope})", "na", status,
                                  f"{enabled} -- not currently targeted for use"))
+        elif on_demand and status != "active":
+            # 1.9.0: this entry's own config says it's one of this fleet's on-demand roles (no
+            # [Install] section, which is why `enabled` reads `static` rather than disabled/masked
+            # above) -- asleep is its normal steady state, woken on request by
+            # hermes-model-wake-worker.py, not a fault.
+            checks.append(check(f"Service: {name} ({scope})", "na", status,
+                                 "on-demand role -- asleep is this service's normal steady state"))
         else:
             checks.append(check(f"Service: {name} ({scope})", "ok" if status == "active" else "critical", status))
 
@@ -469,6 +516,7 @@ def section_services(cfg, quick=False):
     loaded, available_not_loaded = [], []
     for ep in cfg.get("model_endpoints", []):
         port, label = ep["port"], ep["name"]
+        on_demand = ep.get("on_demand", False)
         if quick:
             checks.append(check(f"Model endpoint: {label}:{port}", "na", "skipped (--quick)"))
             continue
@@ -482,8 +530,14 @@ def section_services(cfg, quick=False):
             except Exception:
                 checks.append(check(f"Model endpoint: {label}:{port}", "warn", "responded but response was not parseable"))
         else:
-            available_not_loaded.append({"endpoint": label, "port": port})
-            if endpoints_curated:
+            available_not_loaded.append({"endpoint": label, "port": port, "on_demand": on_demand})
+            if on_demand:
+                # 1.9.0: same on-demand distinction as section_services() above -- a curated,
+                # explicitly-opted-in on-demand backend reading "not reachable" is its normal
+                # asleep state, not a real `unknown` probe failure.
+                checks.append(check(f"Model endpoint: {label}:{port}", "na",
+                                     "not reachable — on-demand role, asleep is this backend's normal steady state"))
+            elif endpoints_curated:
                 checks.append(check(f"Model endpoint: {label}:{port}", "unknown",
                                      "not reachable — this node's own config expects it"))
             else:
