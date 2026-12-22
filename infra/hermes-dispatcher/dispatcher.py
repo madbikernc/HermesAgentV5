@@ -1,5 +1,35 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
+#
+# 1.3.0 (2026-12-22) -- Added the `author` role: a third backend class alongside `dispatch` (local
+# Hermes-4.3-36B) and the GLM-5.3-Flash TP2 aliases, for HermesAgentV7's Author seat
+# (IMPLEMENTATION_PLAN.md S3/S4 item 5) -- one checkpoint serving both the creative/evaluation job
+# (successor to the retired `muse` role) and the general-purpose abliterated text-generation
+# requirement, "attempt first" per the operator's own decision. Model picked by real-evidence
+# check against the plan's two named candidates, not a fresh bake-off (one checkpoint, attempt
+# first, is itself the mandate): `huihui-ai/Huihui-GLM-4.7-Flash-abliterated` already ran live in
+# this fleet as the `super` role for real async production work (Canary/pfSense/game-abuse
+# analysis, news-digest summarization -- FLEET_BENCHMARK_DESIGN.md 1.13.1, verified live
+# 2026-11-04), retired only when `super` was later consolidated onto GLM-5.3-Flash TP2, not for a
+# quality reason; its weights were already sitting on Spark1 (no download needed) and archived to
+# NAS2. The competing named candidate, the original `Huihui-Qwen3.6-35B-A3B-abliterated` `muse`
+# checkpoint, lost its own fleet_muse_contract bake-off to Nemotron-3-Nano-Omni-30B by the largest
+# gap in that run, and its weights no longer exist anywhere in this fleet (gone from both Spark
+# nodes and never archived to NAS2) -- would need a fresh HF download even to try. Also found and
+# flagged, not corrected here (belongs in IMPLEMENTATION_PLAN.md instead): that plan's own text
+# cites `GLM-4.7-Flash-Abliterated` as "already deployed once as a coder2 candidate" -- checked
+# against `HermesAgentV6/IMPLEMENTATION_PLAN.md` S6.6 and this fleet's own benchmark memory, and
+# that's a conflation -- the checkpoint that actually ran as `coder2` was the different,
+# non-abliterated `zai-org/GLM-4.7-Flash-Q4_K_M`; the abliterated fork's only real fleet history is
+# the `super` role cited above. New backend is local-only (loopback :8113, no ufw rule needed,
+# same as `dispatch`'s own :8001) and proxied through this file exactly like `dispatch` is --
+# `AUTHOR_CHAT_URL`/`AUTHOR_HEALTH_URL`, a new `chat_completions()` branch, `/health` now also
+# reports `local_author_backend`, and `list_models()` describes it distinctly from both other
+# classes. Not added to the periodic `_monitor_loop()` -- matches `dispatch`, which was never
+# polled there either (only checked inline at `/health` time); only the GLM TP2 ranks get
+# proactive polling. Verified live end-to-end before being considered done: a real
+# `/v1/chat/completions` call with `model: "author"` through this dispatcher's own :8080 returned a
+# genuine completion from the new backend.
 #
 # 1.2.0 (2026-12-21) -- Relocated this whole dispatcher + its `dispatch`-role backend from homed13
 # to Spark0 (HermesAgentV7's new fourth fleet node), per direct operator instruction ("prep to move
@@ -155,9 +185,11 @@ RANK1_HOST = "10.129.1.17"  # real IP -- see 1.1.1: homed13 has no SSH alias for
 RANK1_CONTAINER = "glm53-spark"
 LOCAL_CHAT_URL = "http://127.0.0.1:8001/v1/chat/completions"
 LOCAL_HEALTH_URL = "http://127.0.0.1:8001/health"
+AUTHOR_CHAT_URL = "http://127.0.0.1:8113/v1/chat/completions"
+AUTHOR_HEALTH_URL = "http://127.0.0.1:8113/health"
 
 GLM_ALIASES = {"super", "coder", "coder2", "muse", "omni", "reflector", "log-analyst"}
-ALL_ROLES = GLM_ALIASES | {"dispatch"}
+ALL_ROLES = GLM_ALIASES | {"dispatch", "author"}
 
 MONITOR_INTERVAL_S = 60
 SMOKE_INTERVAL_S = 15 * 60
@@ -263,7 +295,16 @@ async def health():
         local_ok = r.status_code == 200
     except Exception:
         local_ok = False
-    return {"status": "ok" if local_ok else "degraded", "local_dispatch_backend": local_ok}
+    try:
+        r = await client.get(AUTHOR_HEALTH_URL, timeout=5.0)
+        author_ok = r.status_code == 200
+    except Exception:
+        author_ok = False
+    return {
+        "status": "ok" if (local_ok and author_ok) else "degraded",
+        "local_dispatch_backend": local_ok,
+        "local_author_backend": author_ok,
+    }
 
 
 @app.get("/usage/rows")
@@ -282,6 +323,9 @@ async def list_models():
     for role in sorted(ALL_ROLES):
         if role == "dispatch":
             desc = "Answered locally on Spark0 (Hermes-4.3-36B, llama.cpp) - never proxied."
+        elif role == "author":
+            desc = ("Answered locally on Spark0 (Huihui-GLM-4.7-Flash-abliterated, llama.cpp) - "
+                    "never proxied. Creative/evaluation + general-purpose abliterated, one seat.")
         else:
             desc = ("Legacy V5 role name, now an alias onto the shared GLM-5.3-Flash backend "
                     "(TensorFold TP2, dgx-spark/dgx-spark2) - distinct V5 backends per role no "
@@ -345,6 +389,10 @@ async def chat_completions(request: Request):
         # for the old backend) -- the new Hermes-4.3-36B backend's reasoning is already disabled
         # server-side via llama-server's own --reasoning off flag (see 1.2.0, start-dispatch-spark0.sh).
         forward_body = {**body, "model": "Hermes-4.3-36B", "stream": False}
+        fail_target = None
+    elif role == "author":
+        target_url = AUTHOR_CHAT_URL
+        forward_body = {**body, "model": "Huihui-GLM-4.7-Flash-abliterated", "stream": False}
         fail_target = None
     else:
         target_url = GLM_CHAT_URL

@@ -1,0 +1,18 @@
+[Unit]
+Description=llama.cpp server - Huihui-GLM-4.7-Flash-abliterated Q4_K_M (HermesAgentV7 Author backend, Spark0, loopback only)
+After=network.target
+
+[Service]
+Type=simple
+User=pmoney
+Group=pmoney
+WorkingDirectory=/opt/llama.cpp
+ExecStart=/opt/llama.cpp/start-author-spark0.sh
+Restart=always
+RestartSec=5
+TimeoutStartSec=300
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
