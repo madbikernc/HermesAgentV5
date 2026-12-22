@@ -1,0 +1,9 @@
+[Unit]
+Description=Stop hermes-author-llama if it has sat idle too long (Spark0 only, triggered by hermes-author-idle-sleep.timer)
+Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-dispatcher/README.md
+
+[Service]
+Type=oneshot
+User=pmoney
+Group=pmoney
+ExecStart=/home/pmoney/HermesAgentV5/tools/hermes-model-idle-sleep.sh author hermes-author-llama 900

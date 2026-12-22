@@ -1,5 +1,24 @@
 #!/usr/bin/env python3
-# Version: 1.10.0
+# Version: 1.11.0
+#
+# 1.11.0 (2026-12-22) — new `spark0` branch, `author` added as Spark0's first on-demand role
+# (HermesAgentV7 IMPLEMENTATION_PLAN.md §4 item 13: direct operator decision that Author joins
+# Orator/Transcribe in going on-demand, since Conductor is the only Spark0 backend that cannot be
+# — closes the memory gap that made Observer's own eventual placement on Spark0 infeasible).
+# required_gib 25 = Author's real byte-verified file size (18,132,722,048 bytes, 16.89 GiB) times
+# the same ~1.4535 margin ratio super/coder2/muse/omni already use (16.89 * 1.4535 ≈ 24.55, rounded
+# up) — coincidentally the same number coder2's own near-identical-sized file already uses, not
+# re-derived from it. `displaces=()`: nothing yet asks this worker to stop Author to make room for
+# another role — that's Observer's own future WAKE_TARGETS entry once it's actually built, not this
+# one. This is the *first* on-demand role Spark0 has ever had, so this is also the first time this
+# file's `NODE` dispatch needs a true three-way branch instead of if/else — `spark0` gets its own
+# `elif` rather than falling into the `spark-2`-shaped `else` branch, which would have silently
+# handed Spark0 `coder`/`coder2`/`muse`/`reflector`/`omni` (none of which run there) instead of
+# `author` (the only role that does). Orator and Transcribe are *not* WAKE_TARGETS entries here —
+# unlike Author, neither is a `dispatcher.py`-proxied role, so a request never reaches this file's
+# own request path to trigger a wake; their own on-demand conversions, if built, need a different
+# mechanism (a wake-before-call hook at their actual one caller, for Transcribe; Orator has no
+# scripted caller at all, by design — see `IMPLEMENTATION_PLAN.md` §4 item 13's own account).
 #
 # 1.10.0 (2026-11-19) — `omni` added to spark-2's WAKE_TARGETS (demoted resident -> on-demand,
 # hermes-router.py 2.22.0): byte-verified model+mmproj size 22,018,326,528 + 1,733,692,736 bytes
@@ -188,6 +207,13 @@ if NODE == "spark":
         # real need of ~37GiB. start-log-analyst.sh now runs 16k context with q8_0 KV (~2.1GiB),
         # ~23-24GiB total. It still doesn't fit beside super, so it displaces super.
         "log-analyst": ("http://127.0.0.1:8098/health", "llama-log-analyst", 25, ("super",)),
+    }
+elif NODE == "spark0":
+    WAKE_TARGETS = {
+        # author = Huihui-GLM-4.7-Flash-abliterated.Q4_K_M, byte-verified 18,132,722,048 bytes
+        # (16.89GiB). 25 = 16.89GiB * the same ~1.4535 margin ratio super/coder2/muse/omni use —
+        # see this file's own 1.11.0 changelog entry above for the full derivation.
+        "author": ("http://127.0.0.1:8113/health", "hermes-author-llama", 25, ()),
     }
 else:
     WAKE_TARGETS = {

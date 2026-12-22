@@ -10,7 +10,7 @@ Type=simple
 User=pmoney
 Group=pmoney
 WorkingDirectory=/opt/hermes-dispatch
-ExecStart=/opt/hermes-dispatch/venv/bin/python3 /opt/hermes-dispatch/dispatcher.py
+ExecStart=/opt/hermes-dispatch/hermes-dispatcher-wrapper.sh
 Restart=always
 RestartSec=5
 

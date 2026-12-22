@@ -1,5 +1,41 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-22) -- `author` becomes on-demand (IMPLEMENTATION_PLAN.md S4 item 13: direct
+# operator decision, Conductor is the only Spark0 backend that cannot be). Before this, this file
+# forwarded straight to AUTHOR_CHAT_URL whether or not the backend was actually up -- fine while
+# Author was always-resident, wrong now that its own systemd unit (hermes-author-llama, this
+# version) no longer auto-starts or restarts itself. Added the exact `wake_role()`/ON_DEMAND_ROLES
+# pattern hermes-router.py used before its own retirement (tools/hermes-router.py's pre-retirement
+# source, not re-derived): submit a `type=wake` job to the broker and block until it reports the
+# backend healthy, never running `sudo systemctl start` from this network-facing process itself --
+# same "no LLM turn, and no general-purpose network-facing process, is ever load-bearing for a
+# privileged action" principle this fleet already applies to cross-node render/embed jobs. New
+# BROKER_URL/BROKER_TOKEN env vars (same names/defaults hermes-router.py and
+# hermes-model-wake-worker.py already use); BROKER_TOKEN supplied by a new wrapper script
+# (hermes-dispatcher-wrapper.sh) that fetches it from Vaultwarden at process start, same pattern
+# tools/hermes-model-wake-worker-wrapper.sh already uses -- never written to disk, never an
+# Environment= literal in the unit file. `/health`'s own status computation no longer downgrades to
+# "degraded" just because Author is cold: that's now the expected steady state after its own
+# idle-sleep timer stops it, not a fault -- only `dispatch` (still always-resident) drives
+# `status`; `local_author_backend` stays an accurate true/false, with a note explaining a false
+# reading isn't an outage. Companion changes, not in this file: hermes-model-wake-worker.py 1.11.0
+# (new `spark0` branch/WAKE_TARGETS entry), hermes-author-llama.service (Restart=always/[Install]
+# removed, matching coder/coder2/muse/omni's own on-demand shape), and a new
+# hermes-author-idle-sleep.service/.timer pair. Orator and Transcribe are deliberately untouched
+# here -- neither is a role this file proxies at all (`ALL_ROLES` doesn't include them), so neither
+# needed a change in this file's own request path; their own on-demand conversions (if built) need
+# a different mechanism entirely, per the same IMPLEMENTATION_PLAN.md item's own account. Verified
+# live after deploy: the first real request landed before hermes-model-wake-worker-spark0.service
+# was even started, and degraded correctly rather than hanging or crashing -- a clean 503 after the
+# full 150s WAKE_POLL_TIMEOUT_S, body naming the real RuntimeError, not a bare connection failure.
+# Once the worker was running, a repeat request completed in ~6.6s (wake job submit -> broker
+# claim -> already-healthy check -> report done -> real completion), and `dispatch`/`coder`
+# (unaffected roles) still round-tripped correctly afterward -- no regression. The genuine
+# cold-start path (Author actually stopped, then a request waking it from nothing) has NOT been
+# exercised yet as of this entry -- only the already-warm wake path has a real end-to-end result.
+# Benchmark-evaluation call: not needed -- an on-demand/liveness mechanism change for an existing,
+# already-evaluated role; no new model role or tool-calling surface touched.
 #
 # 1.3.0 (2026-12-22) -- Added the `author` role: a third backend class alongside `dispatch` (local
 # Hermes-4.3-36B) and the GLM-5.3-Flash TP2 aliases, for HermesAgentV7's Author seat
@@ -166,6 +202,7 @@ runs docs/safestart.sh, same posture this fleet already settled on.
 """
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import time
@@ -190,6 +227,15 @@ AUTHOR_HEALTH_URL = "http://127.0.0.1:8113/health"
 
 GLM_ALIASES = {"super", "coder", "coder2", "muse", "omni", "reflector", "log-analyst"}
 ALL_ROLES = GLM_ALIASES | {"dispatch", "author"}
+
+# author is on-demand as of 1.4.0 (IMPLEMENTATION_PLAN.md S4 item 13) -- waking/idling it is a
+# broker job (JOB_TYPE=wake), not embedded sudo logic, same principle hermes-router.py's own
+# wake_role() already established before its retirement. See tools/hermes-model-wake-worker.py,
+# which does the actual `sudo systemctl start` -- always locally, on Spark0, never from here.
+ON_DEMAND_ROLES = {"author"}
+BROKER_URL = os.environ.get("BROKER_URL", "http://10.129.1.15:8100").rstrip("/")
+BROKER_TOKEN = os.environ.get("BROKER_TOKEN", "")
+WAKE_POLL_TIMEOUT_S = int(os.environ.get("WAKE_POLL_TIMEOUT_S", "150"))
 
 MONITOR_INTERVAL_S = 60
 SMOKE_INTERVAL_S = 15 * 60
@@ -300,10 +346,16 @@ async def health():
         author_ok = r.status_code == 200
     except Exception:
         author_ok = False
+    # author is on-demand (1.4.0) -- a cold backend between requests is the expected steady state
+    # once its own idle-sleep timer has stopped it, not a fault, so it no longer drives `status`.
+    # dispatch stays always-resident, so it's still the one thing that can make this "degraded".
     return {
-        "status": "ok" if (local_ok and author_ok) else "degraded",
+        "status": "ok" if local_ok else "degraded",
         "local_dispatch_backend": local_ok,
         "local_author_backend": author_ok,
+        "local_author_backend_note": (
+            None if author_ok else "on-demand -- cold is expected when idle, not a fault"
+        ),
     }
 
 
@@ -332,6 +384,32 @@ async def list_models():
                     "longer exist in V6.")
         data.append({"id": role, "object": "model", "owned_by": "hermes", "description": desc})
     return {"object": "list", "data": data}
+
+
+async def wake_role(role: str):
+    """Submit a `wake` job to the broker for an on-demand role and block until it reports the
+    backend healthy (already-warm counts as success immediately -- see
+    hermes-model-wake-worker.py). Raises on timeout or a dead job, which the caller turns into a
+    503 rather than proxying to a backend that may not be there. Same pattern hermes-router.py's
+    own wake_role() used before it was retired -- ported here rather than re-derived, since this
+    dispatcher is the real request path those roles' on-demand callers now hit."""
+    auth = {"Authorization": f"Bearer {BROKER_TOKEN}"}
+    r = await client.post(f"{BROKER_URL}/jobs", json={"type": "wake", "payload": {"role": role}},
+                           headers=auth, timeout=15.0)
+    r.raise_for_status()
+    job_id = r.json()["id"]
+
+    deadline = time.monotonic() + WAKE_POLL_TIMEOUT_S
+    while time.monotonic() < deadline:
+        r = await client.get(f"{BROKER_URL}/jobs/{job_id}", headers=auth, timeout=10.0)
+        r.raise_for_status()
+        job = r.json()
+        if job["state"] == "done":
+            return
+        if job["state"] == "dead":
+            raise RuntimeError(f"wake job for {role!r} failed: {job.get('error')}")
+        await asyncio.sleep(2)
+    raise RuntimeError(f"wake job for {role!r} did not finish within {WAKE_POLL_TIMEOUT_S}s")
 
 
 def _as_single_sse_chunk(completion: dict):
@@ -378,6 +456,14 @@ async def chat_completions(request: Request):
         return JSONResponse(status_code=400, content={
             "error": f"unknown model/role {role!r} - expected one of {sorted(ALL_ROLES)}"
         })
+
+    if role in ON_DEMAND_ROLES:
+        try:
+            await wake_role(role)
+        except Exception as exc:
+            return JSONResponse(status_code=503, content={
+                "error": f"{role!r} is on-demand and failed to wake: {exc!r}"
+            })
 
     # Backend is always called non-streaming: this dispatcher has no incremental SSE relay, and
     # forwarding the caller's own stream=true verbatim used to make the backend return an SSE body

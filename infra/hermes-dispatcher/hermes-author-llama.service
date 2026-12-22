@@ -1,5 +1,5 @@
 [Unit]
-Description=llama.cpp server - Huihui-GLM-4.7-Flash-abliterated Q4_K_M (HermesAgentV7 Author backend, Spark0, loopback only)
+Description=llama.cpp server - Huihui-GLM-4.7-Flash-abliterated Q4_K_M (HermesAgentV7 Author backend, Spark0, loopback only, on-demand as of 2026-12-22)
 After=network.target
 
 [Service]
@@ -8,11 +8,15 @@ User=pmoney
 Group=pmoney
 WorkingDirectory=/opt/llama.cpp
 ExecStart=/opt/llama.cpp/start-author-spark0.sh
-Restart=always
+Restart=on-failure
 RestartSec=5
 TimeoutStartSec=300
 StandardOutput=journal
 StandardError=journal
 
-[Install]
-WantedBy=multi-user.target
+# On-demand (IMPLEMENTATION_PLAN.md S4 item 13): no [Install] section, so this unit is never
+# enabled at boot and never auto-starts on its own -- only hermes-model-wake-worker.py's own
+# `sudo systemctl start` (in response to a real `author`-role wake job) should ever bring this up,
+# matching coder/coder2/muse/omni's own on-demand shape on spark2. Restart=on-failure (not
+# `always`) so a crash still self-heals mid-request without the unit fighting
+# hermes-model-idle-sleep.sh's own deliberate `sudo systemctl stop` once idle.
