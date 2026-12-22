@@ -1,0 +1,9 @@
+[Unit]
+Description=Stop hermes-stt if it has sat idle too long (Spark0 only, triggered by hermes-transcribe-idle-sleep.timer)
+Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-stt/README.md
+
+[Service]
+Type=oneshot
+User=pmoney
+Group=pmoney
+ExecStart=/home/pmoney/HermesAgentV5/tools/hermes-model-idle-sleep.sh transcribe hermes-stt 900

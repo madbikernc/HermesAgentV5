@@ -1,5 +1,22 @@
 #!/usr/bin/env python3
-# Version: 1.11.0
+# Version: 1.12.0
+#
+# 1.12.0 (2026-12-22) — `transcribe` added to spark0's WAKE_TARGETS, the second on-demand role
+# there (IMPLEMENTATION_PLAN.md §4 item 13). Unlike `author`, Transcribe is not a
+# `dispatcher.py`-proxied role — it has exactly one real caller in the whole fleet,
+# `infra/hermes-stt/hermes-stt-wrapper.sh` on Spark1, which now submits its own wake job directly
+# to the broker before calling the whisper.cpp server, the same claim/report protocol this file's
+# own worker already serves. required_gib 3 = the real byte-verified model file size
+# (1,624,555,275 bytes, 1.51GiB) times the same ~1.4535 margin ratio author/coder2/muse/omni use
+# (1.51 * 1.4535 ≈ 2.20, rounded up) — small absolute margin since whisper.cpp's own runtime
+# overhead is tiny next to an LLM's KV cache, but the same formula applies rather than inventing a
+# different one for a smaller model. health_url is root (`/`), not `/health`: whisper-server has
+# no `/health`, `/v1/models`, or GET-friendly `/inference` endpoint at all — confirmed live
+# (2026-12-22) that root reliably returns 200 OK (3x retry plus a verbose curl showing `Server:
+# whisper.cpp`, Content-Length 2130); is_healthy() only checks for status 200, never parses the
+# body, so an HTML root response works exactly as well as a JSON one would. `displaces=()`:
+# nothing yet asks this worker to stop Transcribe to make room for another role, same as Author's
+# own entry.
 #
 # 1.11.0 (2026-12-22) — new `spark0` branch, `author` added as Spark0's first on-demand role
 # (HermesAgentV7 IMPLEMENTATION_PLAN.md §4 item 13: direct operator decision that Author joins
@@ -214,6 +231,9 @@ elif NODE == "spark0":
         # (16.89GiB). 25 = 16.89GiB * the same ~1.4535 margin ratio super/coder2/muse/omni use —
         # see this file's own 1.11.0 changelog entry above for the full derivation.
         "author": ("http://127.0.0.1:8113/health", "hermes-author-llama", 25, ()),
+        # transcribe -- see this file's own 1.12.0 changelog entry above for the full derivation
+        # (required_gib and the root-path health check both explained there).
+        "transcribe": ("http://127.0.0.1:8096/", "hermes-stt", 3, ()),
     }
 else:
     WAKE_TARGETS = {
