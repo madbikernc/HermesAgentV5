@@ -1,0 +1,12 @@
+[Unit]
+Description=ARTEX trial - load the defense-in-depth nftables backstop table (separate from ufw)
+After=network.target
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables-artex-isolation.conf
+
+[Install]
+WantedBy=multi-user.target

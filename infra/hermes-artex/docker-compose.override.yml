@@ -1,0 +1,31 @@
+# Run the English build (not upstream's Chinese autumn27/artex image), and wire everything onto
+# the fully isolated artex-trial-net created separately (docker network create --internal
+# artex-trial-net). Static IPs so the host-side ingress/egress relays (artex-trial-relay.service,
+# artex-trial-ui-relay.service) have a stable target -- see infra/hermes-artex/README.md.
+networks:
+  artex-trial-net:
+    external: true
+    name: artex-trial-net
+    ipam:
+      config:
+        - subnet: 172.19.0.0/16
+
+services:
+  postgres:
+    networks:
+      artex-trial-net:
+        ipv4_address: 172.19.0.11
+
+  artex:
+    image: artex-en:latest
+    pull_policy: never
+    networks:
+      artex-trial-net:
+        ipv4_address: 172.19.0.10
+
+  juice-shop:
+    image: bkimminich/juice-shop
+    networks:
+      artex-trial-net:
+        ipv4_address: 172.19.0.12
+    restart: unless-stopped

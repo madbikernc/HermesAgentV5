@@ -1,0 +1,14 @@
+[Unit]
+Description=ARTEX trial - sole egress relay from the isolated Docker network to the fleet dispatcher
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/socat TCP-LISTEN:8888,bind=172.19.0.1,fork,reuseaddr TCP:10.129.1.14:8080
+Restart=on-failure
+RestartSec=3
+User=root
+
+[Install]
+WantedBy=multi-user.target

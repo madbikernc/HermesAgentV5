@@ -1,0 +1,14 @@
+[Unit]
+Description=ARTEX trial - ingress relay, operator workstation(s) -> ARTEX UI inside the isolated network
+After=docker.service artex-trial-relay.service
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/socat TCP-LISTEN:8787,fork,reuseaddr TCP:172.19.0.10:8787
+Restart=on-failure
+RestartSec=3
+User=root
+
+[Install]
+WantedBy=multi-user.target

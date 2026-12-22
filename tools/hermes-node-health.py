@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-22) — Found live while unrelated work (OpenCode/Artex build-out) prompted a fresh
+# hermes-fleet-health.service run: Spark0 reported Critical over a single failed user unit,
+# update-notifier-crash.service — same class as 1.4.0's firmware-notifier fix, a desktop
+# notification helper with no D-Bus notification daemon to report to in this headless session
+# (confirmed via its own journal: plain exit 1, no other error). Ubuntu's update-notifier package
+# ships two sibling units with the identical failure mode (update-notifier-livepatch,
+# update-notifier-release) that haven't failed yet only because nothing has triggered their
+# .path units on this host so far -- added proactively rather than waiting for each to surface
+# as its own separate incident. Shipped as a DEFAULT_CONFIG default, same reasoning as 1.4.0's.
 #
 # 1.7.0 (2026-12-20) — Direct operator follow-up, same "is the fleet healthy" session as 1.6.0:
 # dgx-spark's own "Queue depth" check has been reporting `unknown` ("probe command failed (exit
@@ -227,6 +237,7 @@ DEFAULT_CONFIG = {
     "expected_timers": [],
     "benign_failed_units": [
         r"^snap\.firmware-updater\.",
+        r"^update-notifier-(crash|livepatch|release)\.service$",
     ],
 }
 

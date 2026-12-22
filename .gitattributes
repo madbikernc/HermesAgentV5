@@ -13,3 +13,8 @@ infra/**/*.py text eol=lf
 infra/**/*.sh text eol=lf
 infra/**/*.service text eol=lf
 infra/**/*.timer text eol=lf
+# .yml/.conf join the pinned set 2026-12-22: infra/hermes-artex/'s docker-compose.override.yml
+# and nftables-artex-isolation.conf are both re-applied verbatim on a Linux host (docker compose,
+# nft -f) during a recreate, same risk as the .service/.timer files above -- not just documentation.
+infra/**/*.yml text eol=lf
+infra/**/*.conf text eol=lf
