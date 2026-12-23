@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-# Version: 1.14.0
+# Version: 1.16.0
+#
+# 1.16.0 (2026-12-22) — found during a fleet-wide role-naming honesty pass (dispatcher.py 2.0.0):
+# `RESTORE_AFTER_DISPLACE = {"super"}` had been fully dead code since 1.15.0's own change emptied
+# spark's WAKE_TARGETS branch -- `super` was that branch's last entry, and `victim in
+# RESTORE_AFTER_DISPLACE` (make_room()) can only ever be checked against a name that appears in
+# some other entry's own `displaces` tuple, none of which has named `super` since the always-
+# resident tier it described stopped existing. Changed to an empty set with a comment explaining
+# why, rather than deleted outright -- the restoration mechanism itself stays in place for a
+# future always-resident role that gets displaced-and-restored logic again, it just currently has
+# nothing to apply to.
+#
+# 1.15.0 (2026-12-22) — direct operator request to sweep the fleet for outdated roles/services
+# still on disk: spark's own WAKE_TARGETS branch emptied, see that branch's own comment. Nothing
+# about spark0/spark-2's own branches changed.
 #
 # 1.14.0 (2026-12-22) — Observer finished (IMPLEMENTATION_PLAN.md S4 item 13): `observer` added to
 # spark0's WAKE_TARGETS, and spark-2's own `omni` entry (the real vision-capable backend this role
@@ -270,20 +284,16 @@ STATE_DIR = Path(os.environ.get("WAKE_STATE_DIR", str(Path.home() / ".hermes" / 
 # 1.7.0: a 4th field, `displaces` -- roles this one may stop to make room (see run_job()).
 NODE = os.environ.get("HERMES_NODE", "spark")
 if NODE == "spark":
-    WAKE_TARGETS = {
-        "super": ("http://127.0.0.1:8095/health", "llama-super", 25, ("log-analyst",)),
-        # coder moved to spark-2 2026-10-07 (spark was chronically at ~97% memory) -- see its
-        # entry on the spark-2 branch below.
-        # S44 (2026-10-27): new on-demand role, split off `super`'s own log-analyst duty -- see
-        # hermes-logs.py's own changelog and hermes-router.py 2.19.0's. Hermes-4.3-36B-Q4_K_M,
-        # byte-verified 21,762,146,144 bytes (20.27GiB). 29 = 20.27GiB * the same ~1.45 margin
-        # ratio super's own 17.2GB->25GiB figure used.
-        # 1.7.0: 29 -> 25. The 29 came from file size alone and never counted the KV cache: at the
-        # old 64k context Seed-OSS-36B's f16 KV (64 layers x 8 KV heads x 128 dims) is 16GiB, a
-        # real need of ~37GiB. start-log-analyst.sh now runs 16k context with q8_0 KV (~2.1GiB),
-        # ~23-24GiB total. It still doesn't fit beside super, so it displaces super.
-        "log-analyst": ("http://127.0.0.1:8098/health", "llama-log-analyst", 25, ("super",)),
-    }
+    # 1.15.0 (2026-12-22) -- `super` and `log-analyst` removed. Both roles fully consolidated onto
+    # the shared GLM-5.3-Flash TensorFold TP2 backend (`super` -> Polymath, CLAUDE.md 1.52.0;
+    # `log-analyst` -> one of the seven GLM-aliased dispatcher roles, CLAUDE.md 1.57.0) and this
+    # node's own hermes-model-wake-worker.service has been disabled since 2026-12-07 (the same
+    # blanket stop CLAUDE.md 1.20.0 documents) -- neither entry had a path to ever wake again.
+    # llama-super/llama-log-analyst units and their model files (Huihui-GLM-4.7-Flash-abliterated,
+    # NousResearch_Hermes-4.3-36B-Q4_K_M) removed from spark's disk in the same pass; see
+    # infra/hermes-legacy-spark-backends-archive-12-2026/DECOMMISSION_INDEX.md for the full
+    # account. Spark currently hosts no on-demand llama.cpp role of its own.
+    WAKE_TARGETS = {}
 elif NODE == "spark0":
     WAKE_TARGETS = {
         # author = Huihui-GLM-4.7-Flash-abliterated.Q4_K_M, byte-verified 18,132,722,048 bytes
@@ -351,8 +361,11 @@ else:
     }
 
 # Displaced roles that must come back once the displacing role idles out -- the always-resident
-# tier. An on-demand role that gets displaced simply stays down until its next wake.
-RESTORE_AFTER_DISPLACE = {"super"}
+# tier. An on-demand role that gets displaced simply stays down until its next wake. Empty as of
+# 1.16.0: `super` (this set's last member) no longer exists as a WAKE_TARGETS entry or a
+# displacement victim anywhere in this file, since it consolidated onto the shared always-resident
+# GLM-5.3-Flash backend under the honest name `polymath`, which this worker never displaces.
+RESTORE_AFTER_DISPLACE = set()
 DISPLACE_SETTLE_S = int(os.environ.get("DISPLACE_SETTLE_S", "30"))
 DISPLACE_MIN_AGE_S = int(os.environ.get("DISPLACE_MIN_AGE_S", "30"))
 

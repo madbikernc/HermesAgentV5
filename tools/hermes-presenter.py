@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-# Version: 1.12.0
+# Version: 1.13.0
+#
+# 1.13.0 (2026-12-22) — Direct operator request, fleet-wide role-naming honesty pass: removed the
+# /help text's "Rigorous code review" bullet advertising a "bounded, multi-round coder/coder2
+# review-and-security-check loop" — that whole mechanism (tools/hermes-dualcoder.py, the
+# `dualcoder` Buzz topic) is retired, see infra/hermes-dualcoder-archive-12-2026/
+# DECOMMISSION_INDEX.md. It had already stopped doing anything real (both "reviewers" had
+# consolidated onto the same shared backend), so this stops advertising a feature to real Matrix
+# users that no longer works as described. Ordinary coding questions are unaffected — still
+# covered by the first bullet's generic "coding questions" routing to tools/hermes-code.py.
 #
 # 1.12.0 (2026-12-22, HermesAgentV7 §3d) — the CAD path's chat side, all behind CAD_ENABLED (default
 # off): a finished part's preview image is posted in the room that asked, fetched from the broker by
@@ -496,10 +505,6 @@ HELP_MESSAGE = os.environ.get("HELP_MESSAGE", (
     "...\" (Zomboid), \"say <message>\", save, start/stop/restart, a Zomboid sandbox setting "
     "change, or resetting the Zomboid world. These actually change the server — unlike the "
     "status checks above, there's no confirmation step, so say exactly what you mean.\n"
-    "• Rigorous code review — ask for a thorough/careful dual-model review of a coding task (not "
-    "a quick one-liner) and I'll run it through a bounded, multi-round coder/coder2 review-and-"
-    "security-check loop. Can take several minutes; I'll ack right away and follow up with the "
-    "result.\n"
     "• Network probe — \"probe <IP address>\" runs a real scan (hostnames, MAC/vendor, OS "
     "fingerprint, all ports) against that address. Takes up to ~30 minutes; I'll ack right away "
     "and send the real report as a follow-up once it finishes. Only one probe runs at a time.\n"

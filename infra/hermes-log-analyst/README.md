@@ -1,16 +1,21 @@
 # hermes-log-analyst — recreate checklist
 
-**Version:** 3.0.0
+**Version:** 3.1.0
 
-> **⚠ SUPERSEDED (2026-12-22) — describes a retired standalone backend, kept for historical/
-> recreate reference only, not current fact.** `log-analyst` is now an alias on
-> `hermes-dispatcher.py` (Spark0, `10.129.1.14:8080`) to the shared GLM-5.3-Flash TensorFold TP2
-> backend on `spark1`+`spark2` — confirmed live at `--context 131072 --max-tokens 32768`, not the
-> dedicated `llama-log-analyst.service`/port-8098/16384-ctx deployment below. That service is
-> confirmed inactive live (SSH to `dgx-spark`/`spark1`, 2026-12-22), no listener on 8098. Note
-> also: `NousResearch/Hermes-4.3-36B` — the checkpoint this role used to run standalone — is
-> separately, and unrelatedly, now `dispatch`'s own Spark0 backend (131072 ctx via llama.cpp); the
-> two deployments share a model family but are not the same thing. **Current source of truth:
+> **⚠ SUPERSEDED (2026-12-22, corrected same day) — describes a retired standalone backend, kept
+> for historical/recreate reference only, not current fact.** `log-analyst` was, briefly, an alias
+> on `hermes-dispatcher.py` (Spark0, `10.129.1.14:8080`) onto the shared GLM-5.3-Flash TensorFold
+> TP2 backend on `spark1`+`spark2` — but a same-day fleet-wide role-naming-honesty pass
+> (`dispatcher.py` 2.0.0) removed that alias outright: `log-analyst` is no longer an accepted role
+> name at all. Its one real caller, `tools/hermes-logs.py`'s `ask_polymath()` (renamed from
+> `ask_super()` the same day), now calls the shared backend directly by its honest name,
+> `polymath` — the now-pointless fallback-between-two-names-for-the-same-backend dance that
+> function used to do on a 502/503 was removed with it. The dedicated
+> `llama-log-analyst.service`/port-8098/16384-ctx deployment below is confirmed inactive live
+> (SSH to `dgx-spark`/`spark1`, 2026-12-22), no listener on 8098. Note also:
+> `NousResearch/Hermes-4.3-36B` — the checkpoint this role used to run standalone — is separately,
+> and unrelatedly, now `dispatch`'s own Spark0 backend (131072 ctx via llama.cpp); the two
+> deployments share a model family but are not the same thing. **Current source of truth:
 > `infra/hermes-dispatcher/README.md`.**
 
 `log-analyst` — **NousResearch Hermes-4.3-36B-Q4_K_M (stock)**, a new role as of
@@ -118,4 +123,5 @@ idle-sleep half shells out to bash).
 | 1.0.0 | 2026-10-27 | Initial version — S44's new `log-analyst` role, split off `super`'s own log-analyst duty. |
 | 1.1.0 | 2026-11-04 | Added §5 known open issues from a live check: never yet started (wake refused, ~21GiB free vs 29 needed); the 29GiB threshold omits the 16GiB f16 KV cache at ctx 65536 (true need ~37GiB, hermes-logs needs only ~6k tokens); spark ufw lacks 8098 for spark-2; hermes-logs.service still runs pre-S44 code. No config changed. |
 | 3.0.0 | 2026-12-22 | Direct operator sweep for stale fleet-model awareness: added a superseded banner — `llama-log-analyst.service`/port 8098 confirmed inactive live via SSH, `log-analyst` now aliases `hermes-dispatcher.py`'s shared GLM-5.3-Flash TensorFold TP2 backend (131072 ctx / 32768 out, confirmed live), unrelated to `dispatch`'s own separate reuse of the Hermes-4.3-36B checkpoint name on Spark0. Kept in place as a recreate/historical reference, not archived. Major bump — scope changes from current to historical. |
+| 3.1.0 | 2026-12-22 | Same-day follow-up, fleet-wide role-naming honesty pass: corrected the banner — `log-analyst` is no longer a dispatcher alias at all (`dispatcher.py` 2.0.0 removed it outright), and its one real caller now calls the shared backend directly by its honest name, `polymath` (`tools/hermes-logs.py` 1.9.0). |
 | 2.0.0 | 2026-11-04 | §5 rewritten from open issues to the fix: 16k context with q8_0 KV (measured 22.9GiB, 31s load, 101s for a 7k-token prompt), wake-worker displacement of an idle super, idle-sleep restore, hermes-logs fallback to super, ufw 8098 for spark-2. Replaces the prior "left unchanged pending an operator decision" guidance. |

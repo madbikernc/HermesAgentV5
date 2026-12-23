@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 2.0.28
+# Version: 2.0.29
+#
+# 2.0.29 (2026-12-22) — Direct operator request, fleet-wide role-naming honesty pass: removed
+# `dualcoder` from `KNOWN_AGENTS`/`KNOWN_TOPICS`. tools/hermes-dualcoder.py (its only
+# publisher/subscriber) is retired — see infra/hermes-dualcoder-archive-12-2026/
+# DECOMMISSION_INDEX.md — once the dispatcher's own role-name consolidation made its two
+# "independent" reviewers the same backend. Same removal shape 2.0.26-2.0.28 already used for
+# `screen`/`selfrepair`/`operator`/`sintra`/`amy`.
 #
 # 2.0.28 (2026-12-21) — Direct operator request, during an Amy/Sintra lingering-structure sweep:
 # removed `sintra`, `amy` from `KNOWN_AGENTS`. The entire dual-persona mutual-oversight mechanism
@@ -276,14 +283,14 @@ MAX_BODY = 64 * 1024  # generous for a chat-shaped message, bounded
 # KNOWN_AGENTS: who may publish. `dispatch` added S6, `presenter` S7, `media` S10 — each
 # publishes pointer envelopes/results as itself. Added proactively this time: S6 found the hard
 # way that forgetting a new sender identity here crashes its caller.
-KNOWN_AGENTS = {"dispatch", "presenter", "media", "logs", "retrieve", "code", "websearch", "status", "probe", "reolink", "dualcoder", "node-baseline", "gameadmin"}
+KNOWN_AGENTS = {"dispatch", "presenter", "media", "logs", "retrieve", "code", "websearch", "status", "probe", "reolink", "node-baseline", "gameadmin"}
 # KNOWN_TOPICS: what may be published to. Every known agent identity (so each can be claimed/
 # published-to as its own topic) plus target §4.4's internal topic set plus `results` (§10.1).
 # Most of these have no subscriber yet — same ahead-of-the-consumer posture as hermes-memory's
 # `tasks` table.
 KNOWN_TOPICS = KNOWN_AGENTS | {
     "dispatch", "retrieve", "logs", "code", "vision", "media", "train", "results",
-    "websearch", "status", "probe", "reolink", "dualcoder",
+    "websearch", "status", "probe", "reolink",
 }
 
 _db_lock = threading.Lock()

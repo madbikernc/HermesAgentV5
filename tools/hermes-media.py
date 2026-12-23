@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 1.6.1
+#
+# 1.6.1 (2026-12-22) — Direct operator request ("Make the role names honest to current state. Stop
+# masking old names on top of new capabilities."): evaluate_image()'s own docstring still cited
+# "hermes-dispatch.py calling `super`/`coder` directly already established" as design precedent --
+# both retired role names, since consolidated/renamed away. Corrected to the name that file actually
+# hardcodes (`dispatch`); no behavior changed, comment only.
 #
 # 1.6.0 (2026-12-22, HermesAgentV7 §3d) — the `cad` route. A request for a dimensioned, printable
 # part (hermes_cad_common.is_cad_request(), or an explicit `!cad ...`) becomes a `cad` broker job,
@@ -376,7 +382,7 @@ def evaluate_image(image_bytes, content_type, prompt):
     """Target §9.2's generate->evaluate->regenerate loop: a direct call to `observer` (the real
     vision-capable checkpoint formerly called `omni`, now on Spark0 -- see
     infra/hermes-observer/README.md) via the router, not a Buzz round-trip (this loop is
-    synchronous by design, same reasoning hermes-dispatch.py calling `super`/`coder` directly
+    synchronous by design, same reasoning hermes-dispatch.py calling `dispatch` directly
     already established). No longer co-resident as of 1.5.0 -- this is a real cross-node call to
     Spark0 now. Returns (passed: bool, reason: str). Confirmed live before trusting this again: a
     real image + this exact image_url data-URI shape gets a real, accurate description back from

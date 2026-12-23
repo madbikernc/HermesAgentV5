@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-# Version: 1.16.0
+# Version: 1.17.0
+#
+# 1.17.0 (2026-12-22) — Real, live production bug found during a fleet-wide role-naming honesty
+# pass, not just old-name masking: router_chat()'s own default `model="super"` would have gone
+# from "quietly masked" to "a hard 400 on every call" the moment infra/hermes-dispatcher/
+# dispatcher.py 2.0.0 deployed, which drops `super` outright rather than aliasing it. Two real
+# callers rely on this default and never pass their own `model`: hermes-news-digest.py's two
+# router_chat() calls (per-item relevance filtering, one-line headline summarization) and
+# hermes-rag-source-discovery.py's explicit-resource-mention call — hermes-retrieve.py already
+# passes `model="dispatch"` explicitly and was never at risk. Fixed: default changed to
+# `model="polymath"`, the honest name for the same shared GLM-5.3-Flash backend `super` used to
+# alias onto — a narrative-judgment/extraction task, same reasoning this function's own 2026-08-21
+# ancestry (the `weaver` -> `super` rename, see rag-query/rag-source-discovery SKILL.md's own
+# revision history) already used once before.
 #
 # 1.16.0 (2026-12-22) — both the embedder and reranker relocated again, Spark2 -> Spark0, to
 # evacuate the last non-TP2 tenants off Spark1/Spark2 per HermesAgentV7's own tightening plan
@@ -494,7 +507,7 @@ def search(text: str, corpus: str = None, top_k: int = 5, min_chunk_id: int = No
 ROUTER_URL = os.environ.get("HERMES_ROUTER_URL") or os.environ.get("ROUTER_URL") or "http://127.0.0.1:8080"
 
 
-def router_chat(messages, model: str = "super", timeout: int = 120, retries: int = 3) -> str:
+def router_chat(messages, model: str = "polymath", timeout: int = 120, retries: int = 3) -> str:
     """A narrative-judgment call to the router (IMPLEMENTATION_PLAN.md §4d,
     Stage 4) — factored out of hermes-rag-source-discovery.py once
     hermes-news-digest.py needed the identical call. Raises on any failure

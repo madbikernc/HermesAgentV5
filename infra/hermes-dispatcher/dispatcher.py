@@ -1,5 +1,72 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 2.1.0
+#
+# 2.1.0 (2026-12-23) -- Direct operator report: "Some OpenCode sessions continue to get 400 or
+# 500." Root-caused live, not guessed: `hermes-dispatcher.service`'s own `400-debug.log` and the
+# uvicorn access log together showed one real, stuck OpenCode session on PMWin11 (10.129.1.11)
+# resending an ~98,785-token `polymath` prompt -- ~480 tokens over the real safe budget (131072
+# context minus the 32768 reply tokens it was requesting, i.e. 98304) -- across two multi-minute
+# storms (05:53-05:54 and 06:01-06:05 UTC), each attempt getting a clear, correct `400
+# context_length_exceeded` straight from the real GLM-5.3-Flash backend on the first try. This
+# function was swallowing every one of those into a generic `502 backend ... unreachable` (true
+# for all four roles, not just `polymath` -- `fail_target` is `None` for the other three, but they
+# fall through to the exact same final 502 either way), which hid the real, actionable reason from
+# the caller and, for `polymath` specifically, meant a second, equally pointless 120s-timeout
+# retry per request -- a 4xx is the backend's own deterministic answer to that exact request;
+# retrying with a longer clock can't change it. Worse, each of those two pointless retries also
+# called `_record_failure("rank0", ...)`, the same counter the real rank0/rank1 outage monitor
+# uses, with `FAILURE_THRESHOLD = 2` -- a single stuck request hitting this path could reach that
+# threshold and fire a spurious "[CRITICAL] ... rank0 unhealthy" Matrix/email alert even though the
+# backend was never down; no such alert actually fired this time (not established why -- plausibly
+# the periodic `_check_rank0()` health probe resetting the counter via `_record_success()` in
+# between), but the exposure was real and is closed now regardless. Fixed: on any backend 4xx, log
+# it (existing `400-debug.log` write kept) and return immediately with the backend's own real
+# status code and JSON body -- no second attempt, no `_record_failure()` call -- rather than
+# falling through to the generic 502 only a true connection failure/5xx/timeout still reaches.
+# Companion client-side fix, not in this file: `polymath`'s declared `context` in every reachable
+# OpenCode/PiG config (PMWin11, HomeNUC) trimmed from 131072 to 126976, giving OpenCode's own
+# compaction trigger (`context - output`) a ~4096-token buffer against the ~480-token gap between
+# its own prompt-token estimate and the real backend tokenizer's count -- PMWin11-2 was
+# unreachable (SSH timeout) and left unfixed, a pre-existing, already-documented connectivity gap.
+# The one session that caused this was not and cannot be fixed from here -- it needs a manual
+# compact/new-session in OpenCode's own UI on PMWin11, flagged to the operator rather than guessed
+# at. Benchmark-evaluation call: not needed -- an error-passthrough/reliability fix to the existing
+# proxy path, no backend target or model-role behavior changed.
+#
+# 2.0.0 (2026-12-22) -- Direct operator instruction: "Make the role names honest to current
+# state. Stop masking old names on top of new capabilities." The seven `GLM_ALIASES` names below
+# (`super`/`coder`/`coder2`/`muse`/`omni`/`reflector`/`log-analyst`) were a deliberate V5-cutover
+# shim ("accepted as aliases rather than requiring a coordinated client-side change") that was
+# never revisited once the shim became the permanent reality -- all seven have forwarded to the
+# exact same shared GLM-5.3-Flash TP2 backend for a long time, with `model` overwritten before
+# forwarding, so a caller choosing any one of seven "different" names got the identical model
+# every time. HermesAgentV7/IMPLEMENTATION_PLAN.md had already settled the honest replacement
+# name for this backend -- **Polymath** (confirmed 2026-12-20), explicitly replacing `super` and
+# `coder` -- and already decided `coder2`/`dualcoder` has no place in the target role layout at
+# all ("There is no current plan for a separate `coder2` or `dualcoder` role"). `muse`'s own job
+# was already folded into `author` (2026-12-19/22, same plan); `omni` was already superseded by
+# the real `observer` role at 1.6.0, just never actually removed as a dead second name for the
+# same backend; `reflector` and `log-analyst` were each confirmed, by their own component READMEs,
+# to carry zero real dispatcher-path traffic -- `reflector` is called only by the GEPA harness's
+# own direct `--endpoint` convention (a different mechanism entirely, untouched by this change),
+# and `log-analyst`'s one real caller (`hermes-logs.py`) is fixed in the same change to call
+# `polymath` directly. `GLM_ALIASES` removed outright, replaced by a single `role == "polymath"`
+# branch in `chat_completions()` (explicit, not a generic `else`, so a future role added to
+# `ALL_ROLES` without its own branch fails loudly instead of silently landing on the GLM backend).
+# `list_models()` rewritten the same way -- no more "legacy alias" framing, since there is no
+# longer a legacy name to apologize for. **This is a deliberate breaking change**: a caller still
+# sending `super`/`coder`/`coder2`/`muse`/`omni`/`reflector`/`log-analyst` now gets the same
+# fail-closed 400 `chat_completions()` already uses for any unrecognized role, naming the real
+# accepted set -- not a quiet redirect to `polymath`, since silently keeping the old names working
+# is exactly the masking this change exists to stop. Every known live caller (tools, skills,
+# client configs, ARTEX) was found and fixed in the same change -- see `CLAUDE.md`'s own entry for
+# this date for the full fleet-wide account; `coder2`'s only real dependent, the dual-coder-review
+# pipeline (`hermes-dualcoder.py`/`.service`, already `disabled`/`not-found` fleet-wide), was
+# retired rather than renamed, since there is no second model left to make its premise true.
+# `ALL_ROLES` is now `{"dispatch", "author", "observer", "polymath"}`. Benchmark-evaluation call:
+# not needed -- a naming/routing-table cleanup with no backend or model-role behavior change
+# (every role's actual target URL and forwarded model string is unchanged; only which role *names*
+# are accepted changed).
 #
 # 1.6.0 (2026-12-22) -- Observer, the vision/multimodal judge (IMPLEMENTATION_PLAN.md S4 item 13,
 # S2.1), finished: relocated here from `omni` on spark2 (`NVIDIA-Nemotron-3.5-Bolt-74B-A9B` +
@@ -236,16 +303,11 @@ Binds 0.0.0.0:8080 (LAN-reachable; restricted to PMWin11/HomeNUC by a ufw rule, 
 process). OpenAI-compatible surface for the two existing external callers that were already
 hitting hermes-router.py directly on the Spark side in V5 (IMPLEMENTATION_PLAN.md §7a).
 
-Routing (§8 item 10): the eight live V5 role names are accepted as aliases rather than requiring
-a coordinated client-side change at cutover. Seven alias onto the shared GLM-5.3-Flash backend
-(whichever of Option A/B is actually live - today, Option B/TensorFold TP2 on dgx-spark);
-`dispatch` is answered directly by this host's own local Hermes-4.3-36B (llama.cpp), never
-proxied. Anything else gets the same fail-closed 400 hermes-router.py already used.
-
-`log-analyst` added here (Migration_Plan.md Wave 4) rather than patched in hermes-logs.py's own
-fallback logic, because its one caller already has a working 502/503 fallback-to-`super` path
-that a bare 400 for an unrecognized role would bypass -- the real gap was this table never having
-heard of the role, not a bug in the caller.
+Routing: `polymath` (2.0.0 -- the confirmed honest name for the shared GLM-5.3-Flash backend,
+replacing the seven V5-era aliases this file used to accept) is proxied to whichever TensorFold
+TP2 rank is actually live (today, dgx-spark); `dispatch` is answered directly by this host's own
+local Hermes-4.3-36B (llama.cpp), never proxied. Anything else gets the same fail-closed 400
+hermes-router.py always used -- including every one of the seven retired names, on purpose.
 
 `orator` (1.5.0) is a second, parallel surface, `POST /v1/audio/speech` -- TTS is not
 chat-completions-shaped, so it is not a `chat_completions()` branch and not in `ALL_ROLES`. Same
@@ -289,13 +351,7 @@ ORATOR_HEALTH_URL = "http://127.0.0.1:8098/v1/models"
 OBSERVER_CHAT_URL = "http://127.0.0.1:8114/v1/chat/completions"
 OBSERVER_HEALTH_URL = "http://127.0.0.1:8114/health"
 
-# `omni` here is a *different thing* from `observer` below -- a legacy V5 role name now aliased
-# onto the shared text-only GLM-5.3-Flash TP2 backend (see list_models()'s own description), not
-# the real vision-capable Nemotron checkpoint, which is `observer` as of 1.6.0. Kept rather than
-# repointed or removed -- out of scope for this change, flagged plainly rather than silently left
-# confusing.
-GLM_ALIASES = {"super", "coder", "coder2", "muse", "omni", "reflector", "log-analyst"}
-ALL_ROLES = GLM_ALIASES | {"dispatch", "author", "observer"}
+ALL_ROLES = {"dispatch", "author", "observer", "polymath"}
 
 # author/orator/observer are on-demand (IMPLEMENTATION_PLAN.md S4 item 13) -- waking/idling any of
 # them is a broker job (JOB_TYPE=wake), not embedded sudo logic, same principle hermes-router.py's
@@ -471,12 +527,10 @@ async def list_models():
         elif role == "observer":
             desc = ("Answered locally on Spark0 (NVIDIA-Nemotron-3.5-Bolt-74B-A9B + mmproj, "
                     "llama.cpp, on-demand) - never proxied elsewhere. Vision/multimodal judge; "
-                    "accepts OpenAI-shaped image_url content blocks in `messages`, not just text. "
-                    "Not the same model as the legacy `omni` alias below, which is text-only.")
+                    "accepts OpenAI-shaped image_url content blocks in `messages`, not just text.")
         else:
-            desc = ("Legacy V5 role name, now an alias onto the shared GLM-5.3-Flash backend "
-                    "(TensorFold TP2, dgx-spark/dgx-spark2) - distinct V5 backends per role no "
-                    "longer exist in V6.")
+            desc = ("GLM-5.3-Flash, TensorFold TP2 (dgx-spark/dgx-spark2) - primary code "
+                    "generation / general reasoning.")
         data.append({"id": role, "object": "model", "owned_by": "hermes", "description": desc})
     data.append({
         "id": "orator", "object": "model", "owned_by": "hermes",
@@ -588,7 +642,7 @@ async def chat_completions(request: Request):
         # it, no special-casing needed here for multimodal vs. text-only requests.
         forward_body = {**body, "model": "NVIDIA-Nemotron-3.5-Bolt-74B-A9B", "stream": False}
         fail_target = None
-    else:
+    else:  # role == "polymath" -- the only remaining member of ALL_ROLES at this point
         target_url = GLM_CHAT_URL
         forward_body = {**body, "model": "GLM-5.3-Flash", "stream": False}
         fail_target = "rank0"
@@ -627,6 +681,28 @@ async def chat_completions(request: Request):
                         f.write("RESPONSE: " + e.response.text[:4000] + "\n")
                 except Exception:
                     pass
+                # A 4xx is the backend's own deterministic verdict on this exact request (most
+                # often context_length_exceeded from a client whose conversation outgrew the real
+                # window) -- a second attempt at a longer timeout can't change that answer, and it
+                # is not evidence the backend itself is unhealthy, so (unlike a real connection
+                # failure below) it must neither retry nor feed _record_failure()'s rank0/rank1
+                # escalation counter (FAILURE_THRESHOLD=2 -- two attempts at the same deterministic
+                # 4xx would otherwise reach it on a single caller request). Found live 2026-12-23:
+                # one stuck OpenCode session resent an ~98.8k-token prompt against polymath's
+                # 131072-token window for several minutes; every attempt got a clear 400 from the
+                # backend that this function was swallowing into a generic 502 "unreachable" --
+                # true of every role, not just polymath, since fail_target is None for the other
+                # three and the old code fell through to the same final 502 either way. Passing the
+                # real status/body straight through lets a caller (OpenCode's own compaction logic
+                # included) see the actual, actionable reason instead of a generic failure.
+                log_request(role=role, status="error",
+                            latency_ms=int((time.monotonic() - call_start) * 1000),
+                            error_message=f"backend returned {e.response.status_code}: {e.response.text[:500]}")
+                try:
+                    body = e.response.json()
+                except Exception:
+                    body = {"error": e.response.text[:2000]}
+                return JSONResponse(status_code=e.response.status_code, content=body)
             if fail_target:
                 await _record_failure(fail_target, f"proxied request failed: {e!r}")
 

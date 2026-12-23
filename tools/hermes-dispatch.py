@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-22) — Direct operator request, fleet-wide role-naming honesty pass: `dualcoder`
+# removed from VALID_TARGETS/TOPIC_DESCRIPTIONS, same pattern 1.4.3/1.6.0 already used for `nest`/
+# `screen` — tools/hermes-dualcoder.py (its only subscriber) is retired, see
+# infra/hermes-dualcoder-archive-12-2026/DECOMMISSION_INDEX.md, so a live request could otherwise
+# be routed to a topic nothing claims anymore.
 #
 # 1.7.0 (2026-12-22, HermesAgentV7 §3d) — CAD requests route to `media` deterministically
 # (hermes_cad_common.is_cad_request()), without a classifier call, and the classifier's own `media`
@@ -205,7 +211,7 @@ ROUTING_HISTORY_TURNS = int(os.environ.get("ROUTING_HISTORY_TURNS", "6"))
 
 # Target §4.4's internal topic set, minus `dispatch` itself and `results` (a destination
 # specialists publish completion to, never something the dispatcher routes fresh work into).
-VALID_TARGETS = {"retrieve", "logs", "code", "vision", "media", "train", "status", "probe", "reolink", "dualcoder", "gameadmin"}
+VALID_TARGETS = {"retrieve", "logs", "code", "vision", "media", "train", "status", "probe", "reolink", "gameadmin"}
 
 # One-line, accurate descriptions per topic -- added 2026-08-31 after a real, confirmed
 # misroute: "check for griefing on the zomboid server" went to `status` instead of `logs`,
@@ -231,13 +237,6 @@ TOPIC_DESCRIPTIONS = {
               "backs each role, its IP/port/API URL, and whether it's abliterated)",
     "probe": "run a real network scan (nmap) against one specific IP address",
     "reolink": "check the Reolink camera -- pull a live snapshot and describe what's in frame",
-    "dualcoder": "run a bounded, multi-round dual-model code review for one coding task -- coder "
-                 "drafts, coder/coder2 alternate bug-review rounds until they agree or a round cap "
-                 "is hit (a stuck disagreement gets one tie-breaking opinion from the fleet's "
-                 "shared Nous budget before anything reaches a human), then both write independent "
-                 "security reviews and cross-check each other's review -- use for a task that needs "
-                 "more rigor than a quick coding answer, not for one-liners (this can take many "
-                 "minutes)",
     "gameadmin": "TAKE AN ADMIN ACTION on the Minecraft or Zomboid game server -- kick, ban, or "
                  "pardon a player, add/remove someone from the whitelist, grant/revoke Minecraft "
                  "operator or set a Zomboid access level, start/stop/restart the server, broadcast "

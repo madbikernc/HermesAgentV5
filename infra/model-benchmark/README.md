@@ -1,6 +1,6 @@
 # model-benchmark — recreate checklist
 
-**Version:** 3.1.2
+**Version:** 3.1.3
 
 One-time install of the evaluation stack used to score a fleet backend (or an unpromoted
 candidate — a fresh `heretic`/fine-tune output, a bake-off contender) against five industry-
@@ -325,7 +325,11 @@ muse sustained 40.9 tok/s aggregate at concurrency 4 with the fleet live.
 and `hermes-news-digest` sends it up to `MAX_HIGHLIGHTS`=50 passages at
 `sanitize_llm_input(text, 1200)` each — on the order of 15-20k tokens. Splitting 65536 into four
 16384-token slots would truncate that. muse's peak is 2153 and dispatch's 2875, so both keep 5-7x
-headroom at 16384.
+headroom at 16384. *(Historical: this whole section describes the retired per-role
+`hermes-router.py` fleet, not the current `dispatcher.py`. `router_chat()`'s default is no longer
+`"super"` — `hermes_rag_common.py` 1.17.0 changed it to `"polymath"`, the honest name for the role
+`super`/`coder` consolidated onto — and the slot/context-window math above no longer applies to
+anything live. Left unrewritten; see `infra/hermes-dispatcher/README.md` for the current role set.)*
 
 **The flags are NOT in this repo.** They live in `/opt/llama.cpp/start-<role>.sh` on each node,
 which nothing here tracks — so this change is real configuration drift, recorded here because the
@@ -347,3 +351,4 @@ loaded. Poll `/v1/chat/completions` for a 200 instead — dispatch needed ~25s.
 | 3.1.0 | 2026-10-10 | Added the incumbent ifeval baselines (five of six roles; three reproduce their historical score exactly, `super` is 14 points below the rest, `coder2` cannot finish in 90 minutes because it emits reasoning tokens), and the three obstacles found getting them: Layer 2 classifies ifeval prompts as injections at p=0.997 so role mode must use `--endpoint`; going direct makes a role invisible to `hermes-model-idle-sleep.sh`, which unloaded two backends mid-run at the 15-minute mark; and every backend ran one slot against a 65536 context, which is why benchmarking a shared resident role doubles the bots' LLM timeouts. Records the `--parallel 4` change to muse and dispatch with measured throughput, why `super` must stay at one slot (the digest sends it 15-20k tokens), that the flags live in untracked `/opt/llama.cpp/start-*.sh`, and that `/v1/models` answers before a model is loaded. |
 | 3.1.1 | 2026-10-10 | Added the measured confirmation of `--parallel 4`, with the activity control beside it: 20/9/2 bot LLM timeouts per 10 min on one slot against **0 and 0** on four, while bot activity rose from 171-726 log lines to 6200-7196 — the bots had been queued rather than acting. |
 | 3.1.2 | 2026-11-04 | Model-assumption sweep: router role list and per-port example no longer name the retired `nano` (current roles as of 2026-11-04); SWE-bench example invocation now targets `super` on :8095 instead of nano's dead :8088. Dated results sections left as recorded. |
+| 3.1.3 | 2026-12-22 | Direct operator request ("Make the role names honest to current state. Stop masking old names on top of new capabilities."): flagged, not rewritten, that the `"super" must stay at one slot` passage describes the fully-retired `hermes-router.py` per-role architecture and that its cited `hermes_rag_common.router_chat()` default is now stale — that function's default changed from `"super"` to `"polymath"` (`hermes_rag_common.py` 1.17.0) as part of this same fix. The rest of this file's `hermes-router.py`-era content (role ports, SWE-bench invocation example, the parallel-slot results) is left as recorded, consistent with how dated historical entries elsewhere in this file are treated. |

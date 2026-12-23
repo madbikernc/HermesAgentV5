@@ -1,17 +1,20 @@
 # hermes-reflector — recreate checklist
 
-**Version:** 2.0.0
+**Version:** 2.1.0
 
-> **⚠ SUPERSEDED (2026-12-22) — describes a retired standalone backend, kept for historical/
-> recreate reference only, not current fact.** `reflector`'s *dispatcher-facing* role (for `/v1/models`
-> visibility and any future router-path use) is now an alias on `hermes-dispatcher.py` (Spark0,
-> `10.129.1.14:8080`) to the shared GLM-5.3-Flash TensorFold TP2 backend — confirmed live at
-> `--context 131072 --max-tokens 32768`, not the dedicated `llama-reflector.service`/port-8093
-> deployment below. That service is confirmed inactive live (SSH to `dgx-spark`/`spark1`,
-> 2026-12-22). **The GEPA harness's own direct-`--endpoint` calling convention, documented below,
-> may still be accurate separately from the dispatcher-role question — not independently
-> re-verified by this pass.** Current source of truth for the dispatcher-facing role:
-> `infra/hermes-dispatcher/README.md`.
+> **⚠ SUPERSEDED (2026-12-22, corrected same day) — describes a retired standalone backend, kept
+> for historical/recreate reference only, not current fact.** `reflector`'s *dispatcher-facing*
+> role (for `/v1/models` visibility and any future router-path use) was, briefly, an alias on
+> `hermes-dispatcher.py` (Spark0, `10.129.1.14:8080`) onto the shared GLM-5.3-Flash TensorFold TP2
+> backend — but a same-day fleet-wide role-naming-honesty pass (`dispatcher.py` 2.0.0) removed
+> that alias outright: `reflector` is no longer an accepted dispatcher role name at all, with
+> zero real-world effect, since this role's own confirmed-zero dispatcher-path traffic (noted
+> below) is exactly why dropping it was judged safe in the first place. The dedicated
+> `llama-reflector.service`/port-8093 deployment below is confirmed inactive live (SSH to
+> `dgx-spark`/`spark1`, 2026-12-22). **The GEPA harness's own direct-`--endpoint` calling
+> convention, documented below, is entirely unaffected by any of this — it never went through the
+> dispatcher's role-name routing to begin with.** Current source of truth for the dispatcher-facing
+> role (now simply: there isn't one): `infra/hermes-dispatcher/README.md`.
 
 `reflector` — **GLM-5.3-Flash-Q2-DGX-Spark (stock)** as of HermesAgentV6
 `IMPLEMENTATION_PLAN.md`'s GLM-5.3-Flash Paradigm A, Phase 2 (2026-11-16). Port 8093, `spark-2`
@@ -131,4 +134,5 @@ systemctl is-active llama-reflector   # expect "inactive"
 | Version | Date | Change |
 |---|---|---|
 | 2.0.0 | 2026-12-22 | Direct operator sweep for stale fleet-model awareness: added a superseded banner — `llama-reflector.service`/port 8093 confirmed inactive live via SSH (no listener on spark2 at all), `reflector`'s dispatcher-facing role now aliases `hermes-dispatcher.py`'s shared GLM-5.3-Flash TensorFold TP2 backend (131072 ctx / 32768 out, confirmed live). The GEPA harness's own direct-`--endpoint` calling convention, described below, was not independently re-verified this pass — flagged, not asserted either way. Kept in place as a recreate/historical reference, not archived. Major bump — scope changes from current to historical. |
+| 2.1.0 | 2026-12-22 | Same-day follow-up, fleet-wide role-naming honesty pass: corrected the banner — `reflector` is no longer a dispatcher alias at all (`dispatcher.py` 2.0.0 removed it outright), consistent with this role's own already-confirmed zero real dispatcher-path traffic. The GEPA harness's direct-`--endpoint` convention is unaffected either way. |
 | 1.0.0 | 2026-11-16 | Initial version — HermesAgentV6 `IMPLEMENTATION_PLAN.md` GLM-5.3-Flash Paradigm A, Phase 2: new on-demand `reflector` role on `spark-2`, port 8093. `reasoning_effort` mechanism resolved live against the real checkpoint (per-request JSON override on `/v1/chat/completions`, not a CLI/chat-template-kwargs hack) before any systemd unit existed. `omni`'s manual-stop requirement and idle-sleep's real limitation (harness calls by direct endpoint, `.last_used` never populated) stated plainly, not left implicit. |

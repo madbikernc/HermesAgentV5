@@ -1,7 +1,7 @@
 ---
 name: rag-query
 description: "Search the fleet's own indexed knowledge — fleet docs, the podcast archive (Security Now!, Intelligent Machines, Tech Brew Ride Home story-links), each node's latest health snapshot, and a personal-notes folder (once populated) — for passages relevant to a question. Read-only, deterministic retrieval — every result carries a real citation back to its source."
-version: 2.0.1
+version: 2.0.2
 author: HermesAgentV5
 license: MIT
 platforms: [linux]
@@ -15,7 +15,7 @@ prerequisites:
 
 # RAG Query
 
-**Version:** 2.0.0
+**Version:** 2.0.2
 
 Retrieval-augmented search over the fleet's indexed corpora (Phase 30,
 `IMPLEMENTATION_PLAN.md` §7). Three corpora, all live as of this build
@@ -64,8 +64,8 @@ saying so.
 - No cross-corpus judgment or summarization — it returns raw matched chunks,
   not a synthesized answer. If a task needs a synthesized brief from matched
   passages (the way the pfSense/canary daily digests already delegate
-  narrative judgment to `super`), that composition step happens in the
-  calling context, not in this tool.
+  narrative judgment to `dispatch`/`polymath`), that composition step happens
+  in the calling context, not in this tool.
 - `ops` results can be stale — they reflect the last real health-check run,
   not this instant. For a genuinely live check, use `skills/fleet-health/SKILL.md`
   instead.
@@ -76,3 +76,4 @@ saying so.
 |---|---|---|
 | 2.0.1 | 2026-08-30 | HermesAgentV5 consolidation: author: field and in-body usage-example paths repointed from HermesAgentV4 to HermesAgentV5. |
 | 2.0.0 | 2026-08-21 | Ported from `HermesAgentRedo` 1.5.0 — repo path updated, and the "narrative judgment" cross-reference updated from `weaver` to `super` (a general-reasoning task, not a coding one — found in the same honest-delegation sweep that caught `hermes-fabrication-guard.sh`'s stale role names, not by the original migration audit). No other behavior changes. |
+| 2.0.2 | 2026-12-22 | Direct operator request, fleet-wide role-naming honesty pass: the "narrative judgment" cross-reference corrected from `super` (retired, `dispatcher.py` 2.0.0 no longer accepts it) to `dispatch`/`polymath` — pfSense's own digest actually calls `dispatch`, canary's calls `polymath` (both confirmed against the real source, not assumed from the old single-name claim). Also aligned the frontmatter/in-body version lines, which had drifted out of sync (2.0.1 vs. 2.0.0) before this edit. |

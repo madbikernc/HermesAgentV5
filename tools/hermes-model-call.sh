@@ -1,19 +1,26 @@
 #!/usr/bin/env bash
-# Version: 2.0.0
+# Version: 2.1.0
 #
-# A raw model call to one of the fleet's other resident backends, via hermes-router
+# A raw model call to one of the fleet's other resident backends, via the Conductor dispatcher
 # (IMPLEMENTATION_PLAN.md §4, §6 Stage 2). No session, no persona, no Matrix — just a single
 # completion, same as calling any other tool.
 #
+# 2.1.0 (2026-12-22) — direct operator request, fleet-wide role-naming honesty pass: the role
+# list below (last updated for nano/super/coder/muse/omni) named seven names
+# (super/coder/coder2/muse/omni/reflector/log-analyst) the dispatcher no longer accepts at all
+# (infra/hermes-dispatcher/dispatcher.py 2.0.0) — `super` and `coder` had quietly consolidated
+# onto one shared backend and were renamed `polymath`; `muse`'s capability folded into the new
+# `author` role; `omni`'s real vision capability now lives under `observer`. `nano` stays retired.
+# `author`/`observer` are on-demand now, not `polymath` — `polymath`'s own TP2 backend is
+# always-resident.
+#
 # 2.0.0: role names changed from HermesAgentRedo's core/weaver/muse/vision to
 # nano/super/coder/muse/omni (IMPLEMENTATION_PLAN.md §1, §2c) — every role is now a capability
-# endpoint reachable by either persona's own local router, not owned by one persona. `super`
-# is on-demand: this call may take noticeably longer than the others (up to ~150s) the first
-# time it's used after being idle, while hermes-router.py wakes it via a broker job — that is
-# expected, not a hang.
+# endpoint reachable by either persona's own local router, not owned by one persona.
 #
 # Usage: hermes-model-call.sh <role> "<prompt>" ["<system prompt>"]
-#   role: nano | super | coder | muse | omni   (omni also needs an image — not this script's job)
+#   role: dispatch | polymath | author | observer   (observer also needs an image — not this
+#         script's job; author/observer are on-demand, up to ~150s on a cold wake)
 #
 # Prints only the completion text to stdout. Prints the real error and exits non-zero on
 # failure — never fabricates a response.

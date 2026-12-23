@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
+#
+# 1.3.0 (2026-12-22) — Direct operator request, fleet-wide role-naming honesty pass: `coder` was
+# a legacy V5 alias onto the shared GLM-5.3-Flash TP2 backend, now renamed `polymath`
+# (`infra/hermes-dispatcher/dispatcher.py` 2.0.0). ask_coder() → ask_polymath(), `"model": "coder"`
+# → `"model": "polymath"`. The Buzz `code` topic this file owns is untouched — that name describes
+# the subject matter, not a backend role, and was never part of the masking this change fixes.
 #
 # 1.2.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
 # screen()/log_guard_verdict() and the GUARD_URL/GUARD_TOKEN config are gone; process_one() no
@@ -18,10 +24,11 @@
 # agent already implements (hermes-logs.py, hermes-media.py) — see those files for the shape this
 # one repeats.
 #
-# Deliberately scoped to a plain text-in/text-out chat completion against the `coder` role, same
-# call shape tools/hermes-model-call.sh and skills/model-delegation/SKILL.md already document as
-# `coder`'s only proven interface. NO tool-calling loop, NO file access, NO code execution — an
-# older plan decision (IMPLEMENTATION_PLAN.md §3.3) once described a fuller "tool-calling loop
+# Deliberately scoped to a plain text-in/text-out chat completion against the `polymath` role
+# (named `coder` until 2026-12-22's role-naming honesty pass — see 1.3.0 above), same call shape
+# tools/hermes-model-call.sh and skills/model-delegation/SKILL.md already document as polymath's
+# only proven interface for this agent. NO tool-calling loop, NO file access, NO code execution —
+# an older plan decision (IMPLEMENTATION_PLAN.md §3.3) once described a fuller "tool-calling loop
 # over the skills/ tree" for a coder persona, but neither specialist actually built so far
 # (hermes-logs.py, hermes-media.py) chose that shape, and this project's own LESSONS_LEARNED.md
 # documents real, serious incidents from exactly that kind of access — an agent using a shared,
@@ -29,16 +36,19 @@
 # 27GB of data and self-reporting success. Operator direction, matching the realized precedent:
 # this agent answers coding questions, it does not act on a filesystem or a shell.
 #
-# `coder` is on-demand (hermes-router.py's WAKE_POLL_TIMEOUT_S, ~150s worst case) — this agent's
-# own request timeout is set generously above that so a cold wake reads as "slow" to the caller,
-# never as a false failure.
+# MODEL_TIMEOUT_SECONDS is set generously (170s): `coder` used to be on-demand (hermes-router.py's
+# WAKE_POLL_TIMEOUT_S, ~150s worst case), and this agent's own timeout was sized above that so a
+# cold wake read as "slow," never a false failure. `polymath` (the shared GLM-5.3-Flash TP2
+# backend `coder` was renamed to/consolidated onto) is always-resident, so a cold wake no longer
+# happens here — the generous budget is now just margin for a dense model's own generation time,
+# left as-is rather than tightened, since there's no cost to keeping it.
 #
 # Config, all from the environment (injected by hermes-code-wrapper.sh):
 #   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN — same as
 #   hermes-dispatch.py/hermes-logs.py/hermes-media.py
 #   ROUTER_URL       default http://127.0.0.1:8080
 #   POLL_SECONDS     default 5
-#   MODEL_TIMEOUT_SECONDS default 170 — above coder's ~150s worst-case cold-wake budget
+#   MODEL_TIMEOUT_SECONDS default 170
 #   CLAIMANT         default "hermes-code"
 
 import json
@@ -131,7 +141,7 @@ def set_task_state(task_id, state, topic=None):
         log(f"set_task_state({task_id!r}, {state!r}) failed: {exc}")
 
 
-def ask_coder(question, history=None):
+def ask_polymath(question, history=None):
     """`history` (conversation continuity) is prepended before the current question when given —
     same shared fetch/format helpers every other specialist but hermes-screen.py now uses."""
     messages = [{"role": "system", "content": CODE_SYSTEM_PROMPT}]
@@ -139,7 +149,7 @@ def ask_coder(question, history=None):
         messages.extend(hermes_conversation_common.as_messages(history))
     messages.append({"role": "user", "content": question})
     body = {
-        "model": "coder",
+        "model": "polymath",
         "messages": messages,
         "max_tokens": 1200,
     }
@@ -180,19 +190,19 @@ def process_one():
         set_task_state(task_id, "error-no-content")
         return True
 
-    ack_claim(claim_id)  # ack once understood — a cold coder wake can run well
-                          # past a Buzz lease window
+    ack_claim(claim_id)  # ack once understood — generation on a dense 36B-active model can run
+                          # well past a Buzz lease window even though polymath is always-resident
     set_task_state(task_id, "answering", topic="code")
-    log(f"claim {claim_id}: task {task_id!r} -> asking coder")
+    log(f"claim {claim_id}: task {task_id!r} -> asking polymath")
 
     conv_id = hermes_conversation_common.fetch_conv_id(MEMORY_URL, MEMORY_TOKEN, task_id, memory_ref)
     history = hermes_conversation_common.fetch_history(
         MEMORY_URL, MEMORY_TOKEN, conv_id, limit=ANSWER_HISTORY_TURNS) if conv_id else []
 
     try:
-        answer = ask_coder(question, history=history)
+        answer = ask_polymath(question, history=history)
     except Exception as exc:
-        log(f"task {task_id!r}: coder call failed: {exc}")
+        log(f"task {task_id!r}: polymath call failed: {exc}")
         publish_result(task_id, memory_ref, False, f"Coding-question call failed: {exc}")
         return True
 

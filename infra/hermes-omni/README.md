@@ -1,6 +1,6 @@
 # hermes-omni — recreate checklist
 
-**Version:** 3.0.0
+**Version:** 3.1.0
 
 > **⚠ RETIRED FOR REAL (2026-12-22) — the 2.0.0 banner below was itself wrong about why, even
 > though its underlying observation (the service was inactive) was correct; corrected here rather
@@ -17,7 +17,14 @@
 > third role, distinct from both the GLM alias and this file's own history). Full account:
 > `infra/hermes-observer/README.md`, `IMPLEMENTATION_PLAN.md` §4 item 13. **Kept in place,
 > unarchived, for historical/recreate reference**, same pattern `infra/hermes-tts/README.md`
-> already established. **Current source of truth: `infra/hermes-observer/README.md`.**
+> already established. **Current source of truth: `infra/hermes-observer/README.md`.** Update
+> (2026-12-22, same day, a separate fleet-wide sweep for outdated roles/services still on disk):
+> `llama-omni.service`/`hermes-omni-idle-sleep.{service,timer}` themselves — left inactive on
+> Spark2 since the relocation above rather than removed — and a stray pre-move backup copy of the
+> model+mmproj at `/opt/hermes-models/` (distinct from the production copy that moved to Spark0)
+> have now also been deleted from Spark2's live disk. Nothing below this banner describes a
+> recreatable live state on Spark2 anymore, only history; `CLAUDE.md`'s own entry for this date
+> has the full sweep account.
 
 `omni` — **NVIDIA-Nemotron-3.5-Bolt-74B-A9B (stock)** as of IMPLEMENTATION_PLAN.md S44
 (2026-10-27). Previously gemma-4-26B-A4B-it (Google, stock) — replaced after S39's dedicated
@@ -117,6 +124,7 @@ hit, now that this role isn't guaranteed resident.
 
 | Version | Date | Change |
 |---|---|---|
+| 3.1.0 | 2026-12-22 | Same day, a separate fleet-wide sweep for outdated roles/services still on disk: `llama-omni.service`/`hermes-omni-idle-sleep.{service,timer}` (left inactive, not removed, by 3.0.0's own relocation) and a stray pre-move backup copy of the model+mmproj at `/opt/hermes-models/` actually deleted from Spark2's live disk. Banner updated in place rather than adding a new one — full sweep account in `CLAUDE.md`'s entry for this date. |
 | 3.0.0 | 2026-12-22 | Corrects 2.0.0's own wrong conclusion, found while actually relocating this role for real: the service being inactive was this role's normal on-demand steady state (§2a, since 1.1.0), not evidence it had been superseded by the unrelated `dispatcher.py` GLM alias of the same name — confirmed live on spark-2 that `llama-omni.service`/port 8091 and its WAKE_TARGETS entry were both still genuinely real and callable right up until this version. Now actually retired, for real: relocated to Spark0 as **Observer**, model files moved not duplicated, routed through `hermes-dispatcher.py`'s `/v1/chat/completions` with `model: "observer"`. See `infra/hermes-observer/README.md`. Major bump — reverses 2.0.0's own claim. |
 | 2.0.0 | 2026-12-22 | Direct operator sweep for stale fleet-model awareness: added a superseded banner — `llama-omni.service`/port 8091 confirmed inactive live via SSH, `omni` now aliases `hermes-dispatcher.py`'s shared GLM-5.3-Flash TensorFold TP2 backend (131072 ctx / 32768 out, confirmed live). `fleet_vision_judge`'s own real routing not independently re-verified this pass. Kept in place as a recreate/historical reference, not archived. Major bump — scope changes from current to historical. **Superseded by 3.0.0**: the "superseded" conclusion itself was wrong — inactive meant idle (on-demand), not retired. |
 | 1.1.0 | 2026-11-19 | Demoted `omni` resident -> on-demand (direct operator request, S39 self-repair coding-capability follow-up): spark-2 had no free headroom for a 45.9GiB `coder` candidate while every backend stayed pinned resident/undisplaceable. Added §2a (wake-worker `WAKE_TARGETS` entry, idle-sleep timer install) and a verify step for the wake/sleep round trip. `llama-omni.service` lost its `[Install]` section and `Restart=always` -> `on-failure`, matching `llama-coder2.service`/`llama-muse.service`. |

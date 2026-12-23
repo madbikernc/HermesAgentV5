@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-22) — Real, live production bug found during a fleet-wide role-naming honesty
+# pass, not just old-name masking: describe_frame() has been sending "model": "omni" since
+# dispatcher.py's 1.6.0 replaced that name's real vision capability with a dedicated `observer`
+# role (2026-12-22) — every snapshot since has gotten a text-only GLM-5.3-Flash answer instead of
+# a real image description, with no error surfaced. Fixed: "omni" -> "observer", same fix and same
+# root cause as hermes-reolink.py 2.3.0. The ROUTER_URL doc-comment's stale "co-resident with
+# `omni`" wording fixed too.
 #
 # 1.0.0 (2026-09-03) — built as the interim path for the camera at 10.129.1.19: confirmed live
 # (ping answers instantly and repeatedly, but a port scan of 80/443/9000/8000/554 all get an
@@ -40,7 +48,7 @@ it's been fully handled (or definitively given up on), so a crash mid-cycle leav
 safe retry on the next poll rather than silently losing it.
 
 Config, all from the environment (injected by hermes-reolink-mail-watch-wrapper.sh):
-  ROUTER_URL       default http://127.0.0.1:8080 — co-resident with `omni` on Forge (spark-2), same
+  ROUTER_URL       default http://127.0.0.1:8080 — co-resident with `observer` on Forge (spark-2), same
                    placement reasoning as hermes-reolink.py/hermes-nest.py
   MEMORY_URL/MEMORY_TOKEN — used only to persist the cross-restart cooldown timestamp
                    (hermes-memory's /state endpoint), same pattern hermes-reolink.py's own cooldown
@@ -163,7 +171,7 @@ def describe_frame(image_bytes):
     import base64
     b64 = base64.b64encode(image_bytes).decode("ascii")
     body = {
-        "model": "omni",
+        "model": "observer",
         "messages": [
             {"role": "system", "content": DESCRIBE_SYSTEM_PROMPT},
             {"role": "user", "content": [

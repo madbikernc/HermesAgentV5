@@ -1,13 +1,13 @@
 # hermes-artex — recreate checklist
 
-**Version:** 1.0.0
+**Version:** 1.1.0
 
 A fully isolated trial deployment of [ARTEX](https://github.com/kid0114/artex-en) (AI-driven
 autonomous penetration testing, Go + Next.js + Postgres — an English translation of
 `Autumn-27/ARTEX`), per `../../../ARTEX-sandboxed-trial-runbook.md` (the original planning doc, at
 the GitHub root, marked executed as of this deploy) and `HermesAgentV7/IMPLEMENTATION_PLAN.md`
 §2.3/§4 item 6 (initial Artex host is HomeNUC, direct operator instruction 2026-12-20). Backend:
-the live Firmament/Hermes fleet dispatcher (`coder` role — Polymath/GLM-5.3-Flash TP2, dual-Spark),
+the live Firmament/Hermes fleet dispatcher (`polymath` role — GLM-5.3-Flash TP2, dual-Spark),
 not a cloud LLM API. The upstream author's own terms restrict this tool to "personal study, source
 code research and local technical validation" against no real online target — a fully isolated
 network with OWASP Juice Shop as the only in-scope asset satisfies that framing structurally, not
@@ -86,7 +86,7 @@ POSTGRES_PASSWORD=<openssl rand -hex 24>
 ANTHROPIC_API_KEY=
 OPENAI_API_KEY=unused
 ARTEX_LLM_PROVIDER=openai
-ARTEX_LLM_MODEL=coder
+ARTEX_LLM_MODEL=polymath
 ARTEX_LLM_BASE_URL=http://172.19.0.1:8888/v1
 ```
 
@@ -140,7 +140,7 @@ a container's own direct bridge IP:port **is** reachable from the host (confirme
 container's `172.19.x.x` address worked where the published-port path didn't), so a plain host-side
 `socat` relay on each side is sufficient; no second network interface on the `artex` container, ever.
 
-**Egress** (artex → the fleet dispatcher's `coder`/Polymath role — the single sanctioned path out):
+**Egress** (artex → the fleet dispatcher's `polymath` role — the single sanctioned path out):
 
 ```
 sudo socat TCP-LISTEN:8888,bind=172.19.0.1,fork,reuseaddr TCP:10.129.1.14:8080
@@ -211,7 +211,7 @@ docker exec artex-en-artex-1 sh -c 'wget -T 3 -q -O- http://8.8.8.8 || echo NO_R
 
 # egress relay, full chain, tool-calling included (the exact shape ARTEX's agent loop needs):
 curl -s http://172.19.0.1:8888/v1/chat/completions -H 'Content-Type: application/json' -d \
-  '{"model":"coder","messages":[{"role":"user","content":"weather in Boston? use get_weather"}],
+  '{"model":"polymath","messages":[{"role":"user","content":"weather in Boston? use get_weather"}],
     "tools":[{"type":"function","function":{"name":"get_weather","description":"x",
     "parameters":{"type":"object","properties":{"location":{"type":"string"}}}}}]}'
 # -> a real tool_calls response, not a text refusal or a 502
@@ -255,3 +255,4 @@ Don't leave any of it attached once judged, per the original runbook's own Phase
 | Version | Date | Change |
 |---|---|---|
 | 1.0.0 | 2026-12-22 | Initial deploy, direct operator request ("Build out Artex, set it up to use Fleet/Firmament models"). Host HomeNUC per V7 §2.3/§4 item 6 (already resolved 2026-12-20). Backend is the live dispatcher's `coder` role (Polymath/GLM-5.3-Flash TP2) rather than a cloud API or a single pinned model port — chosen after a live tool-calling smoke test (schema-valid `tool_calls`, correct arguments) cleared the original runbook's own explicit "unconfirmed" gap, and because that backend's real reasoning/tool-use capability matches the runbook's original stated preference for `coder2` over an abliterated alternative (Author, this fleet's current abliterated role, carries no confirmed tool-calling support, checked directly against its own startup script's header comment). Built from source for the English UI (upstream's published image/binaries are the Chinese original). Fully isolated via a `--internal` Docker network with an explicit user-configured subnet (required for static IPs, found live); two host-side `socat` relays bridge the isolation boundary in each direction, since Docker's own port-publishing doesn't work on an internal network in either direction (confirmed live) — egress to the dispatcher only, ingress for the UI scoped to the operator's own two workstations. A defense-in-depth nftables table backstops the isolation Docker's `--internal` flag already proved sufficient on its own. Found and fixed one real, unrelated fleet bug during verification: Spark1's `ufw` rule for the GLM TP2 backend's port 8020 had never been updated for the Conductor cutover to Spark0 earlier the same day, silently breaking every GLM-aliased dispatcher role for the few hours in between (§7). Juice Shop deployed as the sole in-scope target, inside the same isolated segment. Verified live end to end: isolation (no WAN route from the real running container), both relays, the backend's tool-calling, and the target's reachability — before any of this was considered done. See `HermesAgentV7/ARTEX_USER_GUIDE.md` for day-to-day use. |
+| 1.1.0 | 2026-12-22 | Same-day follow-up, fleet-wide role-naming honesty pass: `coder` was renamed `polymath` (`dispatcher.py` 2.0.0, which no longer accepts the old name at all) — the live `.env` on HomeNUC and every `coder`-naming reference in this README (§0 summary, §4 egress label, §7's verification curl example) updated to match. Left unchanged: §7's own historical account of the unrelated Spark1 `ufw`/Spark0-cutover bug, which correctly names the seven then-current GLM-aliased role names as they were on that date. |

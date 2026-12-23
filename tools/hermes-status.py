@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 1.9.0
+# Version: 1.10.0
+#
+# 1.10.0 (2026-12-22) — Direct operator request, fleet-wide role-naming honesty pass: `_ROLE_ORDER`
+# still listed the seven retired legacy names (`super`/`coder`/`coder2`/`muse`/`omni`/`reflector`/
+# `log-analyst`) — once `dispatcher.py` 2.0.0 deployed, none of those ids could ever appear in a
+# real `/v1/models` response again, so every real entry but `dispatch` would have silently fallen
+# to this dict's own `99` default, losing any deliberate ordering. Replaced with the current role
+# set (`dispatch`, `polymath`, `author`, `observer`), `embed` kept at the end since it's still a
+# separate, non-routed fixed endpoint.
 #
 # 1.9.0 (2026-12-08) — Direct operator request to fix the general gap 1.8.0's own changelog
 # flagged but didn't close: "any exception between set_task_state('checking') and
@@ -429,8 +437,7 @@ def run_canary_status():
     return summary + "\n\n" + botnet_text, None
 
 
-_ROLE_ORDER = {"dispatch": 0, "super": 1, "coder": 2, "coder2": 3, "embed": 4, "muse": 5,
-               "omni": 6, "reflector": 7, "log-analyst": 8}
+_ROLE_ORDER = {"dispatch": 0, "polymath": 1, "author": 2, "observer": 3, "embed": 4}
 
 
 def run_model_report():

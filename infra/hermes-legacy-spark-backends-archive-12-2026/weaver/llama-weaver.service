@@ -1,0 +1,13 @@
+[Unit]
+Description=llama.cpp server - Qwen3-Coder-30B-A3B-Instruct (Weaver, coding backend)
+After=network.target
+
+[Service]
+Type=simple
+User=pmoney
+ExecStart=/opt/llama.cpp/start-weaver.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

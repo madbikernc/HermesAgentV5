@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 1.7.0
+#
+# 1.7.0 (2026-12-22) -- direct operator request, fleet-wide role-naming honesty pass: `super` was
+# a legacy V5 alias onto the shared GLM-5.3-Flash TP2 backend, now renamed `polymath`
+# (infra/hermes-dispatcher/dispatcher.py 2.0.0, which no longer accepts the old name at all).
+# ROUTER_MODEL = "super" -> "polymath".
 #
 # 1.6.0 (2026-12-18) -- direct operator correction: known-system (Spark/HomeD13/PMWin11) honeypot
 # events were being silently dropped (IGNORED_SRCS filter inside pull_logs()) before this report,
@@ -90,7 +95,7 @@ CANARY_KEY = Path.home() / ".ssh" / "canary"
 LOG_PATH = "/var/log/opencanary/opencanary.log"
 STATE_FILE = Path.home() / ".hermes" / "state" / "canary-report-state.json"
 ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080/v1/chat/completions")
-ROUTER_MODEL = "super"  # V4: general-reasoning escalation tier replaces weaver (coder is now coding-only)
+ROUTER_MODEL = "polymath"  # the shared GLM-5.3-Flash TP2 backend (honest name since 2026-12-22, was "super")
 
 # Traffic from our own fleet (Spark + HomeD13 + PMWin11) is never treated as a candidate
 # threat -- never botnet-checked, never sent to the LLM -- but (1.6.0) it is no longer silently

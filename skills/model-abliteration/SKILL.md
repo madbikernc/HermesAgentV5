@@ -1,7 +1,7 @@
 ---
 name: model-abliteration
 description: "Remove refusal behavior from a stock open-weight model using heretic, without disturbing either persona's own fast-core service. Use when a newly-scanned model (see hermes-model-scan) has no acceptable pre-abliterated build available."
-version: 2.0.3
+version: 2.0.4
 author: HermesAgentV5
 license: MIT
 platforms: [linux]
@@ -14,7 +14,7 @@ prerequisites:
 
 # Model Abliteration
 
-**Version:** 2.0.3
+**Version:** 2.0.4
 
 Produces a new, permanently uncensored set of weights from a stock open-weight model via `heretic`
 (directional ablation with an automated layer/weight search — see
@@ -43,7 +43,7 @@ duration. Add `--free-omni` to also stop `llama-omni.service` (Nemotron-3.5-Bolt
 what's already free (check `free -h`'s own output, which the script prints before and after stopping
 anything). **Never** stops either persona's own fast-core service (`llama-sintra-core.service`/
 `llama-nano.service` on `spark`, `llama-amy-core.service` on `spark-2`) under any circumstance, and
-never touches `spark`'s backbone (`dispatch`, `super`, the broker, the router, Continuwuity)
+never touches `spark`'s backbone (`dispatch`, `polymath`, the broker, the router, Continuwuity)
 at all — that's the point of retargeting this to spark-2 specifically. Runs `heretic` in the
 foreground, and restarts whatever it stopped when `heretic` exits, on success, failure, or interrupt
 alike.
@@ -81,3 +81,4 @@ the template for wiring a result in as a new backend if it's worth promoting.
 | 2.0.0 | 2026-08-21 | Ported from `HermesAgentRedo` 1.1.0, retargeted from spark's Weaver/Muse to spark-2's Coder/Muse (`IMPLEMENTATION_PLAN.md` §4d) — found in the same honest-delegation sweep that caught `hermes-fabrication-guard.sh`'s stale role names, not by the original migration audit. `--free-vision` renamed `--free-omni`. |
 | 2.0.2 | 2026-11-04 | Flagged that `--free-omni` stops `llama-amy-vision.service`, which no longer runs (live `omni` is `llama-omni.service`), so it frees nothing; noted stopping `muse` takes bot chat offline; `spark`'s backbone list says `dispatch` instead of retired `nano`. Body version line aligned with frontmatter. |
 | 2.0.3 | 2026-11-04 | `--free-omni` now stops `llama-omni.service` (hermes-abliterate-model.sh 2.1.0), so the 2.0.2 "frees nothing" warning is removed; `llama-coder2.service` added to the stopped set. |
+| 2.0.4 | 2026-12-22 | Direct operator request, fleet-wide role-naming honesty pass: `spark`'s backbone list corrected from `super` (retired, `dispatcher.py` 2.0.0 no longer accepts it) to `polymath`. Flagged, not fixed in this pass: this document's other role/unit references (`llama-omni.service`, since relocated to Spark0 as `observer`; the Minecraft bots' `muse` chat, which `author` now serves; `--free-omni`'s own current accuracy) were not re-verified here — each is its own separate staleness layer, out of scope for a same-day naming fix. |

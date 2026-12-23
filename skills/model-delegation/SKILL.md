@@ -1,25 +1,25 @@
 ---
 name: model-delegation
-description: "Get a raw completion from Super (deep reasoning/planning escalation), Coder (coding), or Muse (creative writing and persona voice) — the fleet's other resident backends. Use this for a real task that specifically benefits from a different model, not for general conversation."
-version: 2.0.2
+description: "Get a raw completion from Polymath (deep reasoning/planning/coding) or Author (creative writing and persona voice) — the fleet's other resident backends. Use this for a real task that specifically benefits from a different model, not for general conversation."
+version: 3.0.0
 author: HermesAgentV5
 license: MIT
 platforms: [linux]
 metadata:
   hermes:
-    tags: [llama.cpp, router, coding, creative-writing, reasoning, delegation]
+    tags: [llama.cpp, dispatcher, coding, creative-writing, reasoning, delegation]
 prerequisites:
   commands: [curl, jq]
 ---
 
 # Model Delegation
 
-**Version:** 2.0.2
+**Version:** 3.0.0
 
-You already house a Core, a Muse, and a Weaver — this skill is what makes that literally true
-rather than a personality description (`IMPLEMENTATION_PLAN.md` §2c, §4). These are real,
-separate, resident backends reachable through your own node's `hermes-router` on
-`127.0.0.1:8080` — some run on this node, some on the other Spark; the router hides which.
+You already house a Polymath and an Author — this skill is what makes that literally true rather
+than a personality description (`HermesAgentV7/IMPLEMENTATION_PLAN.md` §3). These are real,
+separate, resident backends reachable through the fleet's Conductor dispatcher on Spark0
+(`10.129.1.14:8080`).
 
 **This is a single completion call, not a sub-agent.** No session, no persona, no Matrix message,
 no tool access for the called model — it gets your prompt, returns text, and that's it. Do not
@@ -27,23 +27,28 @@ confuse this with `delegate_task` (that spawns a full child agent session; wrong
 
 ## When to use which
 
-- **`super`** (Huihui-GLM-4.7-Flash-abliterated, `spark`) — a genuinely hard planning or reasoning
-  problem where your own default model's speed/depth trade-off isn't enough. The router lists it
-  as on-demand, but in practice it stays resident; if it has been stopped, the first call can take
-  up to ~150 seconds while it wakes, on top of normal generation time. Don't reach for it for
-  anything you could already answer directly; it exists for the cases that actually need it.
-- **`coder`** (Huihui-Qwen3.8-27B-abliterated, `spark-2`) — a real coding question: writing or
-  reviewing a nontrivial function, debugging a stack trace, explaining unfamiliar code. Not for one-liners you can
-  already answer directly.
-- **`muse`** (NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-Reasoning, stock, `spark-2`) — creative writing:
-  fiction, worldbuilding, dialogue, persona voice. It was chosen in S44 for persona adherence and
-  override resistance. **It is no longer an abliterated model**: before 2026-10-27 `muse` was
-  Huihui-Qwen3.6-35B-A3B-abliterated, picked so creative requests weren't pre-censored. The stock
-  model can refuse or hedge where the old one didn't. If it refuses, report that rather than
-  rephrasing to get around it.
+- **`polymath`** (GLM-5.3-Flash, TensorFold TP2, dual-Spark) — a genuinely hard planning or
+  reasoning problem, or a real coding question (writing or reviewing a nontrivial function,
+  debugging a stack trace, explaining unfamiliar code) where your own default model's
+  speed/depth trade-off isn't enough. Always-resident — no cold-wake delay. This is the single
+  honest name for what used to be two separately-named roles, `super` and `coder`: both had
+  quietly consolidated onto this same backend before the name was corrected (2026-12-22), so
+  there is no longer a reason to pick one over the other for reasoning vs. coding. Don't reach
+  for it for anything you could already answer directly; it exists for the cases that actually
+  need it.
+- **`author`** (Huihui-GLM-4.7-Flash-abliterated, Spark0, on-demand) — creative writing: fiction,
+  worldbuilding, dialogue, persona voice. Deployed 2026-12-22 as the honest replacement for the
+  retired `muse` role, which it inherits the creative/evaluation axis from (`fleet_muse_contract`
+  Tier 1 coverage). On-demand: if it has been idle, the first call can take up to ~150 seconds
+  while it wakes, on top of normal generation time. Abliterated — unlike the stock Nemotron `muse`
+  briefly ran (2026-10-27 to 2026-12-22), it should not refuse or hedge on ordinary creative
+  requests; if it still does, report that rather than rephrasing to get around it.
 
-`omni` (the vision judge), `dispatch`, `coder2` and `log-analyst` are not called through this
-skill: they serve fixed pipelines, not ad-hoc delegation. `nano` is retired.
+`observer` (the vision judge), `dispatch` (Conductor's own distinct backend), and `orator`/
+`transcribe` (speech, not chat) are not called through this skill: they serve fixed pipelines or
+a different I/O shape, not ad-hoc delegation. `nano`, `coder2`, `log-analyst`, and `reflector` are
+retired — the dispatcher no longer accepts any of those names (`infra/hermes-dispatcher/
+dispatcher.py` 2.0.0).
 
 ## How to use it
 
@@ -51,8 +56,8 @@ skill: they serve fixed pipelines, not ad-hoc delegation. `nano` is retired.
 ~/HermesAgentV5/tools/hermes-model-call.sh <role> "<prompt>" ["<system prompt>"]
 ```
 
-`<role>` is `super`, `coder`, or `muse`. The optional third argument sets a system prompt for
-that one call only — it does not touch your own.
+`<role>` is `polymath` or `author`. The optional third argument sets a system prompt for that one
+call only — it does not touch your own.
 
 On success, prints only the completion text to stdout. On failure, prints the real error to
 stderr and exits non-zero — there is no result to relay if it doesn't print one.
@@ -65,8 +70,9 @@ stderr and exits non-zero — there is no result to relay if it doesn't print on
   something to fake.
 - Pass the called model everything it needs in the prompt itself — it has no memory of this
   conversation and never will.
-- A slow `super` response is expected (see above), not a hang — don't retry or route around it
-  just because it's taking longer than `coder`/`muse` do.
+- A slow `author` response on its first call after idle is expected (see above), not a hang —
+  don't retry or route around it just because it's taking longer than `polymath` (always-resident)
+  does.
 
 ## Revision History
 
@@ -74,3 +80,4 @@ stderr and exits non-zero — there is no result to relay if it doesn't print on
 |---|---|---|
 | 2.0.1 | 2026-08-30 | HermesAgentV5 consolidation: author: field and in-body usage-example paths repointed from HermesAgentV4 to HermesAgentV5. |
 | 2.0.2 | 2026-11-04 | Role → model names corrected to the live fleet: `super` is Huihui-GLM-4.7-Flash-abliterated (resident in practice), `coder` is Huihui-Qwen3.8-27B-abliterated, `muse` is now stock Nemotron-3-Nano-Omni (no longer abliterated — refusals possible). `nano` marked retired. Also aligned the body version line with the frontmatter. |
+| 3.0.0 | 2026-12-22 | Direct operator request, fleet-wide role-naming honesty pass: `super` and `coder` had quietly consolidated onto the same shared GLM-5.3-Flash backend and are now one honest role, `polymath`; `muse` is retired, its creative-writing duty folded into the new `author` role; `coder2`/`log-analyst`/`reflector`/`omni` (as a chat-delegation target) are gone from this skill's own role list, matching `infra/hermes-dispatcher/dispatcher.py` 2.0.0, which no longer accepts any of those names at all — restructured rather than patched, since the entire "When to use which" section described roles that no longer exist as named. |

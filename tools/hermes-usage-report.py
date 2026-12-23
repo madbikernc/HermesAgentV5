@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
+#
+# 1.4.0 (2026-12-22) -- ROLES was missing `author` and `observer` (both added to the dispatcher
+# after this file's own last ROLES sync, 1.3.0) -- a real, if currently invisible, gap given this
+# timer stays disabled fleet-wide (no change to that). Added both.
 #
 # 1.3.0 (2026-12-18) — found while answering an unrelated direct operator question about
 # hermes-fleetops-ui.py's own Call Volume table ("does it reflect calls from systems like
@@ -79,7 +83,7 @@ from pathlib import Path
 # Kept in sync by hand with the V6 dispatcher's own ALL_ROLES set
 # (infra/hermes-dispatcher/dispatcher.py) — that file's filename has no hyphen but lives on a
 # different host entirely, so it can't be `import`ed here to share the list either.
-ROLES = ["super", "coder", "coder2", "muse", "omni", "reflector", "log-analyst", "dispatch"]
+ROLES = ["super", "coder", "coder2", "muse", "omni", "reflector", "log-analyst", "dispatch", "author", "observer"]
 
 PERIOD = timedelta(days=7)
 

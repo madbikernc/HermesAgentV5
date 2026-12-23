@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.0.1
 #
+# 1.0.1 (2026-12-22) — the preview render reliably segfaulted inside the sandbox on HomeD13 (real
+#   NVIDIA GPU, glvnd finds its EGL/GBM vendor library under the read-only /usr bind but the
+#   sandboxed /dev has no /dev/dri for it to probe): sandbox() now blanks
+#   __EGL_VENDOR_LIBRARY_FILENAMES so Xvfb's GLX falls back to Mesa's software path instead. Found
+#   running infra/hermes-cad/tests/test_cad.py live for the first time, per MACHINIST_RUNBOOK.md §4.
 # 1.0.0 (2026-12-22, HermesAgentV7 IMPLEMENTATION_PLAN.md §3d) — initial version.
 #
 # hermes-generate-cad — HomeD13's generation script for `cad` broker jobs, run by
@@ -149,6 +154,11 @@ def sandbox(workdir, argv, timeout):
     cmd = ["prlimit", f"--as={MEMORY_LIMIT}", f"--fsize={FILE_LIMIT}", f"--cpu={timeout}",
            "bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
            "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "HOME", "/tmp",
+           # The sandboxed /dev has no /dev/dri: on a host with an NVIDIA GPU, glvnd still finds its
+           # EGL/GBM vendor library under the read-only /usr bind and segfaults probing a render node
+           # that isn't there, taking Xvfb (and the preview render) down with it. Blanking the vendor
+           # list forces Mesa's own software GLX path, which needs no device at all.
+           "--setenv", "__EGL_VENDOR_LIBRARY_FILENAMES", "",
            "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin",
            "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
            "--ro-bind-try", "/etc/fonts", "/etc/fonts",

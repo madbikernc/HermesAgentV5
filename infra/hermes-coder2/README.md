@@ -1,13 +1,20 @@
 # hermes-coder2 — recreate checklist
 
-**Version:** 2.0.0
+**Version:** 2.1.0
 
-> **⚠ SUPERSEDED (2026-12-22) — describes a retired standalone backend, kept for historical/
-> recreate reference only, not current fact.** `coder2` is now an alias on `hermes-dispatcher.py`
-> (Spark0, `10.129.1.14:8080`) to the shared GLM-5.3-Flash TensorFold TP2 backend on `spark1`+
-> `spark2` — confirmed live at `--context 131072 --max-tokens 32768`, not the dedicated
-> `llama-coder2.service`/port-8099 deployment below. That service is confirmed inactive live
-> (SSH to `dgx-spark`/`spark1`, 2026-12-22), no listener on 8099. **Current source of truth:
+> **⚠ SUPERSEDED (2026-12-22, corrected same day) — describes a retired standalone backend, kept
+> for historical/recreate reference only, not current fact.** `coder2` was, briefly, an alias on
+> `hermes-dispatcher.py` (Spark0, `10.129.1.14:8080`) onto the shared GLM-5.3-Flash TensorFold TP2
+> backend on `spark1`+`spark2` — but a same-day fleet-wide role-naming-honesty pass
+> (`dispatcher.py` 2.0.0) removed that alias outright: `coder2` is no longer an accepted role name
+> at all, not even as a mask over the shared backend. Its one real caller,
+> `tools/hermes-dualcoder.py`'s cross-review orchestrator, is itself retired — see
+> `infra/hermes-dualcoder-archive-12-2026/DECOMMISSION_INDEX.md`. The dedicated
+> `llama-coder2.service`/port-8099 deployment described below is a separate thing from either of
+> those — the actual GLM-4.7-Flash-Q4_K_M backend, on-demand, still physically present and still
+> startable on `spark-2`, just with no caller left anywhere in the fleet now that its only
+> consumer is gone (flagged, not decided, in the dualcoder archive's own index — whether to stop
+> it for good is an operator call). **Current source of truth for the dispatcher's own role set:
 > `infra/hermes-dispatcher/README.md`.**
 
 `coder2` — **GLM-4.7-Flash-Q4_K_M (stock)** as of IMPLEMENTATION_PLAN.md S44 (2026-10-27), the
@@ -127,4 +134,5 @@ curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
 | 1.0.0 | 2026-09-05 | Initial version — `coder2` deployment checklist for the dual-coder review orchestrator's second reviewer. |
 | 1.1.0 | 2026-10-27 | S44: model swapped from Muse Glimmer 30B to GLM-4.7-Flash-Q4_K_M, per S39's `fleet_dualcoder_precision` bake-off (1.000 vs 0.000). Port, node, caller and firewall rule unchanged. |
 | 2.0.0 | 2026-12-22 | Direct operator sweep for stale fleet-model awareness: added a superseded banner — `llama-coder2.service`/port 8099 confirmed inactive live via SSH, `coder2` now aliases `hermes-dispatcher.py`'s shared GLM-5.3-Flash TensorFold TP2 backend (131072 ctx / 32768 out, confirmed live). Kept in place as a recreate/historical reference, not archived. Major bump — scope changes from current to historical. |
+| 2.1.0 | 2026-12-22 | Same-day follow-up, fleet-wide role-naming honesty pass: corrected the banner — `coder2` is no longer a dispatcher alias at all (`dispatcher.py` 2.0.0 removed it outright), and its one real caller (`tools/hermes-dualcoder.py`) is itself now retired (`infra/hermes-dualcoder-archive-12-2026/`). The physical GLM-4.7-Flash-Q4_K_M backend this file documents is left running, now fully orphaned, flagged for a separate operator decision rather than stopped here. |
 | 1.2.0 | 2026-11-04 | Model-assumption sweep: noted `coder` now shares spark-2 with `coder2` (since 2026-10-07) and that the two wake-worker instances today target `super`/`log-analyst` (spark) and `coder`/`coder2` (spark-2). |

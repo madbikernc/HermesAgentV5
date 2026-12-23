@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 2.2.0
+# Version: 2.3.0
+#
+# 2.3.0 (2026-12-22) — Real, live production bug found during a fleet-wide role-naming honesty
+# pass, not just old-name masking: describe_frame() has been sending "model": "omni" since
+# dispatcher.py's 1.6.0 replaced that name's real vision capability with a dedicated `observer`
+# role (2026-12-22) — every snapshot since has gotten a text-only GLM-5.3-Flash answer instead of
+# a real image description, with no error surfaced (the model still answers, just not about the
+# picture). Fixed: "omni" -> "observer". The ROUTER_URL doc-comment's stale "co-resident with
+# `omni` on Forge" wording fixed too.
 #
 # 2.2.0 (2026-12-06) — Direct operator request: removed HermesGuard integration fleet-wide.
 # screen()/log_guard_verdict() and the GUARD_URL/GUARD_TOKEN config are gone; process_new_claim()
@@ -84,14 +92,14 @@ every existing specialist here is a synchronous `while True: ... time.sleep()` l
 `urllib`. `reolink_aio` is `async def` throughout, built on one persistent `aiohttp` session per
 `Host` object that needs to stay alive for this process's whole life (re-creating it per call would
 mean re-logging in every time, defeating the point of holding a session). Rather than rewrite the
-simple, already-working Buzz/Memory/omni `urllib` calls as `aiohttp` too, this file's `main()` runs
+simple, already-working Buzz/Memory/observer `urllib` calls as `aiohttp` too, this file's `main()` runs
 inside one `asyncio.run()`, uses `asyncio.sleep()` for the poll interval, and wraps each
 synchronous HTTP helper in `await asyncio.to_thread(fn, ...)` — the helpers themselves are
 untouched copies of hermes-nest.py's own claim_next/ack_claim/fetch_raw_text/etc.
 
 Config, all from the environment (injected by hermes-reolink-wrapper.sh):
   BUZZ_URL/BUZZ_TOKEN, MEMORY_URL/MEMORY_TOKEN — same as every specialist
-  ROUTER_URL              default http://127.0.0.1:8080 — co-resident with `omni` on Forge
+  ROUTER_URL              default http://127.0.0.1:8080 — co-resident with `observer` on Forge
   POLL_SECONDS            default 3 — AI-detection poll cadence; community/Home-Assistant-
                           recommended value (Reolink's own webhook/HTTPS push is documented as
                           unreliable for AI events, polling is the accepted approach)
@@ -286,7 +294,7 @@ def set_last_capture(channel, epoch):
 def describe_frame(image_bytes):
     b64 = base64.b64encode(image_bytes).decode("ascii")
     body = {
-        "model": "omni",
+        "model": "observer",
         "messages": [
             {"role": "system", "content": DESCRIBE_SYSTEM_PROMPT},
             {"role": "user", "content": [

@@ -1,18 +1,35 @@
 # hermes-dispatch — recreate checklist
 
-**Version:** 1.4.0
+**Version:** 2.0.0
 
 The routing decision, extracted from each persona's own gateway turn (HermesAgentV5 S6,
 `../../HermesAgentV5/IMPLEMENTATION_PLAN.md`). Outbound-only — polls Buzz, calls the router,
 calls hermes-memory — so no inbound port, no ufw rule.
 
+> **Live location as of 2026-12-22: Spark0**, confirmed via a real running process
+> (`/home/pmoney/HermesAgentV5/tools/hermes-dispatch.py`, PPID 1, `systemctl` unit
+> `hermes-dispatch.service` — the repo tracks this exact content under
+> `hermes-dispatch-spark0.service` instead, the same repo-vs-deploy naming mismatch
+> `infra/hermes-dispatcher/README.md`'s own 1.58.0-era note already flags for its sibling unit;
+> not fixed here either, out of scope). Deployed with `Environment="BUZZ_URL=..."` /
+> `Environment="MEMORY_URL=..."` pointed at Spark1 and a `CAD_ENABLED=1` drop-in
+> (`infra/hermes-cad/README.md`). **§3 and §4 below describe an earlier deployment (Spark1,
+> `dispatch` role = `Qwen3.6-35B-A3B-UD-Q4_K_M` on port 8097) that no longer exists — kept for
+> historical/recreate reference only, not current fact.** The `dispatch` *role* itself is alive
+> and current, just relocated twice since (→ HomeD13/vLLM, → **Spark0**/Hermes-4.3-36B/llama.cpp —
+> `CLAUDE.md` 1.46.0/1.49.0); this classifier calls whichever backend the OpenAI-compatible
+> dispatcher currently fronts, so it never needed its own code change across either move.
+
 ## 1. Deploy
 
 ```bash
-sudo cp hermes-dispatch.service /etc/systemd/system/
+sudo cp hermes-dispatch-spark0.service /etc/systemd/system/hermes-dispatch.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now hermes-dispatch
 ```
+
+(`hermes-dispatch.service` in this directory is the original V5/Spark1 version, kept for
+historical reference — deploy `hermes-dispatch-spark0.service`'s content instead, as above.)
 
 Requires `buzz-token` and `memory-token` (already provisioned, S2/S3) plus `guard-token`
 (S5) — no new vault items for this stage.
@@ -48,7 +65,7 @@ Expect: the pointer lands on `code` (a code-review request), the task's `state` 
 `dispatched` with `topic: "code"`, and no inline content ever appears in the Buzz message body —
 only `task_id`/`memory_ref`.
 
-## 3. What's still ahead
+## 3. What's still ahead (historical — describes the Spark1 deployment, retired; see the banner above)
 
 - No real specialist subscribes to `retrieve`/`screen`/`logs`/`train` yet — dispatched pointers sit
   unclaimed until something does (`code`/`vision` have a real consumer via the coder/vision-review
@@ -62,7 +79,12 @@ only `task_id`/`memory_ref`.
 - Port 8097 stays, though `nano` (and its `:8088`) was retired in S13 — moving dispatch onto
   `:8088` was deferred as cosmetic (`tools/hermes-router.py`'s `ROLES` comment).
 
-## 4. Failover (S12, target §11.2)
+## 4. Failover (S12, target §11.2) — historical, the standby mechanism below is confirmed dead
+
+`hermes-dispatch-standby-check.timer` on spark-2 is `disabled`/`inactive` (confirmed live,
+2026-12-22) — this whole rung-2/rung-3 scheme assumed the Spark1 deployment above and was never
+rebuilt for Spark0. The classifier's own systemd `Restart=always` (rung 1) is still real and
+current; nothing below it is.
 
 Rung 1 (systemd auto-restart) is already the deployed `.service` file above (`Restart=always`,
 `RestartSec=10`) — handles a crash, not a hang or a full Node A outage.
@@ -135,3 +157,4 @@ actual test transcript.
 | 1.2.0 | 2026-11-04 | Model-assumption sweep: §3 now names the live checkpoint (`Qwen3.6-35B-A3B-UD-Q4_K_M`, ctx 65536, parallel 4, verified 2026-11-04), notes its unit/start script exist only on spark, and drops the stale "nano until S8" port note (nano retired S13). |
 | 1.3.0 | 2026-11-04 | `llama-dispatch.service` and `start-dispatch.sh` now tracked in this directory, copied from spark as deployed. |
 | 1.4.0 | 2026-12-22 | `hermes-dispatch.py` 1.7.0: with `CAD_ENABLED=1`, CAD requests go to `media` by rule, before the classifier. Off by default, and then the routing prompt is unchanged. Setup: `infra/hermes-cad/README.md`. |
+| 2.0.0 | 2026-12-22 | Direct operator request, part of a fleet-wide sweep for living references to retired roles/locations: this file had never been updated past its original Spark1 deployment, despite the classifier itself having moved to HomeD13 (`CLAUDE.md` 1.18.0) and then to **Spark0** (1.46.0/1.49.0) in between — confirmed live (a real running process, PPID 1, systemd unit `hermes-dispatch.service`, `BUZZ_URL`/`MEMORY_URL` pointed at Spark1, `CAD_ENABLED=1`). Added a banner; §1's deploy command corrected to the current-content file (`hermes-dispatch-spark0.service`, already tracked here since 2026-12-21 but never referenced by §1); §3 and §4 marked historical — §4's standby-failover mechanism confirmed `disabled`/`inactive` on spark-2, never rebuilt for the Spark0 move. Major bump — reframes most of the document from current to historical. |
