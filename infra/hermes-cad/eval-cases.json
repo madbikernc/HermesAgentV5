@@ -1,0 +1,102 @@
+{
+ "_version": "1.0.0 (2026-12-22)",
+ "_provenance": "Synthetic. Expected values are derived by hand from each prompt; `reference` is one correct solution, used only by test_cad.py to prove the case is solvable. It is never shown to a model.",
+ "cases": [
+  {
+   "name": "plain-box",
+   "prompt": "A solid rectangular block, 30 mm x 20 mm x 10 mm.",
+   "size_mm": [
+    30,
+    20,
+    10
+   ],
+   "volume_mm3": 6000,
+   "through_holes": 0,
+   "reference": "cube([30,20,10]);"
+  },
+  {
+   "name": "four-hole-plate",
+   "prompt": "A flat mounting plate 60 mm long, 40 mm wide and 5 mm thick, with four 4.5 mm diameter holes straight through it, one near each corner, centred 6 mm in from both edges.",
+   "size_mm": [
+    60,
+    40,
+    5
+   ],
+   "volume_mm3": 11681.9,
+   "through_holes": 4,
+   "reference": "$fn=64; difference(){cube([60,40,5]); for(x=[6,54],y=[6,34]) translate([x,y,-1]) cylinder(d=4.5,h=7);}"
+  },
+  {
+   "name": "washer",
+   "prompt": "A flat washer, 20 mm outside diameter, 10 mm hole, 2 mm thick.",
+   "size_mm": [
+    20,
+    20,
+    2
+   ],
+   "volume_mm3": 471.2,
+   "through_holes": 1,
+   "reference": "$fn=64; difference(){cylinder(d=20,h=2); translate([0,0,-1]) cylinder(d=10,h=4);}"
+  },
+  {
+   "name": "l-bracket",
+   "prompt": "An L-shaped bracket with no rib or fillet. The base leg is 40 mm wide and 30 mm deep, the upright leg is 40 mm wide, the overall height is 30 mm, and both legs are 4 mm thick. Each leg has two 4.5 mm through holes.",
+   "size_mm": [
+    40,
+    30,
+    30
+   ],
+   "volume_mm3": 8705.5,
+   "through_holes": 4,
+   "reference": "$fn=64; difference(){union(){cube([40,30,4]); cube([40,4,30]);} for(x=[8,32]){translate([x,20,-1]) cylinder(d=4.5,h=6); translate([x,-1,20]) rotate([-90,0,0]) cylinder(d=4.5,h=6);}}"
+  },
+  {
+   "name": "open-box",
+   "prompt": "A rectangular tray, open at the top, 50 mm x 40 mm x 30 mm tall on the outside, with 2 mm thick walls and a 2 mm thick floor. No holes, square corners.",
+   "size_mm": [
+    50,
+    40,
+    30
+   ],
+   "volume_mm3": 13632,
+   "through_holes": 0,
+   "reference": "difference(){cube([50,40,30]); translate([2,2,2]) cube([46,36,30]);}"
+  },
+  {
+   "name": "spacer",
+   "prompt": "A round spacer tube, 25 mm long, 12 mm outside diameter, with a 6.4 mm hole along its whole length.",
+   "size_mm": [
+    12,
+    12,
+    25
+   ],
+   "volume_mm3": 2023.2,
+   "through_holes": 1,
+   "reference": "$fn=64; difference(){cylinder(d=12,h=25); translate([0,0,-1]) cylinder(d=6.4,h=27);}"
+  },
+  {
+   "name": "stepped-bushing",
+   "prompt": "A stepped bushing: a 30 mm diameter flange 10 mm thick, then a 20 mm diameter section 15 mm long on top of it, on the same axis, with an 8 mm hole through the full 25 mm.",
+   "size_mm": [
+    30,
+    30,
+    25
+   ],
+   "volume_mm3": 10524.3,
+   "through_holes": 1,
+   "reference": "$fn=64; difference(){union(){cylinder(d=30,h=10); cylinder(d=20,h=25);} translate([0,0,-1]) cylinder(d=8,h=27);}"
+  },
+  {
+   "name": "wedge",
+   "prompt": "A solid right-angle wedge 20 mm wide. Seen from the side it is a right triangle with a 30 mm base and a 30 mm height.",
+   "size_mm": [
+    20,
+    30,
+    30
+   ],
+   "volume_mm3": 9000,
+   "through_holes": 0,
+   "reference": "rotate([90,0,90]) linear_extrude(20) polygon([[0,0],[30,0],[0,30]]);"
+  }
+ ]
+}

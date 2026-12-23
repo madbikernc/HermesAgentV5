@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.5.0
+# Version: 1.6.0
+#
+# 1.6.0 (2026-12-22, HermesAgentV7 §3d) — the `cad` route. A request for a dimensioned, printable
+# part (hermes_cad_common.is_cad_request(), or an explicit `!cad ...`) becomes a `cad` broker job,
+# which HomeD13 designs in OpenSCAD; no image is rendered. The reply names the STL on NAS2, and a
+# pointer in hermes-memory lets hermes-presenter post the preview image in the room that asked.
+# OFF by default (CAD_ENABLED=0), and while off nothing about any request changes.
 #
 # 1.5.0 (2026-12-22) — Found while finishing Observer (IMPLEMENTATION_PLAN.md S4 item 13): this
 # agent's own evaluate_image() had been silently broken since Conductor's relocation to Spark0
@@ -117,6 +123,8 @@
 #   EVAL_TIMEOUT_SECONDS default 60 — confirmed live a real evaluation takes ~3s; generous margin
 #   MAX_REGENERATE_ATTEMPTS default 1 — bounded, never loop more than one regeneration
 #   MESH_ENABLED    default "0" — S19: set "1" only once Anvil's mesh worker is live
+#   CAD_ENABLED     default "0" — set "1" only once HomeD13's cad worker is live; hermes-dispatch and
+#                    hermes-presenter read the same variable (infra/hermes-cad/README.md)
 
 import base64
 import json
@@ -129,6 +137,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hermes_cad_common  # noqa: E402
 import hermes_conversation_common  # noqa: E402
 
 SPARK_IP = os.environ.get("SPARK_LAN_IP", "10.129.1.15")
@@ -149,6 +158,7 @@ ANSWER_HISTORY_TURNS = int(os.environ.get("ANSWER_HISTORY_TURNS", "20"))
 # S19: off until Anvil exists. With no mesh worker, a mesh job would sit queued forever and this
 # agent would wait on it forever; off, a mesh-shaped request is simply rendered as an image.
 MESH_ENABLED = os.environ.get("MESH_ENABLED", "0") == "1"
+CAD_ENABLED = os.environ.get("CAD_ENABLED", "0") == "1"  # off until its worker exists, same reason
 # Deterministic, not a model call: an explicit ask for something printable. "3D" alone is not
 # enough ("a 3D-style render" is an image request), nor is "mesh" (a mesh laundry bag) or "3D
 # printer" (a picture of the machine).
@@ -168,6 +178,12 @@ SYNTHESIZE_PROMPT_SYSTEM = (
     "different color. If the current request is already a complete, standalone prompt on its "
     "own, return it completely unchanged. Never invent details the history and the request don't "
     "actually imply. Reply with only the rewritten prompt -- no preamble, no commentary."
+)
+
+# Appended only with CAD on, so image requests get the exact prompt they always had while it is off.
+SYNTHESIZE_CAD_NOTE = (
+    " If the conversation is about a CAD part, an STL or something to 3D print, the rewritten "
+    "request must say \"3D printable\" and restate every dimension given so far."
 )
 
 EVAL_SYSTEM_PROMPT = (
@@ -259,7 +275,8 @@ def synthesize_prompt(prompt, history):
     body = {
         "model": "dispatch",
         "messages": (
-            [{"role": "system", "content": SYNTHESIZE_PROMPT_SYSTEM}]
+            [{"role": "system", "content": SYNTHESIZE_PROMPT_SYSTEM
+              + (SYNTHESIZE_CAD_NOTE if CAD_ENABLED else "")}]
             + hermes_conversation_common.as_messages(history)
             + [{"role": "user", "content": prompt}]
         ),
@@ -284,6 +301,38 @@ def submit_mesh_job(prompt, source_job):
     return _post(f"{BROKER_URL}/jobs", {"type": "mesh",
                                         "payload": {"prompt": prompt, "source_job": source_job}},
                  BROKER_TOKEN)
+
+
+def submit_cad_job(prompt):
+    return _post(f"{BROKER_URL}/jobs", {"type": "cad", "payload": {"prompt": prompt}}, BROKER_TOKEN)
+
+
+def finish_cad(task_id, memory_ref, job_id):
+    """The cad worker's filename carries everything worth saying: <what>_<size>mm_<time>, plus
+    _review-fail or _unreviewed when the preview did not get a clean pass."""
+    status = wait_for_job(job_id)
+    if status.get("state") == "dead":
+        publish_result(task_id, memory_ref, False,
+                       f"No STL was made: {hermes_cad_common.failure_reason(status.get('error'))[:600]}")
+        log(f"cad job {job_id}: dead, task {task_id!r} closed with failure")
+        return
+    part = hermes_cad_common.describe(os.path.basename(status.get("artifact") or ""))
+    lines = ["Your STL is ready:", part["path"],
+             f"Size: {' x '.join(f'{v:g}' for v in part['size_mm'])} mm (X x Y x Z). Import it as "
+             "millimetres." if part["size_mm"] else "Units are millimetres."]
+    if part["warning"]:
+        lines.append(part["warning"])
+    lines.append(f"The editable .scad and the build report are in the "
+                 f"{hermes_cad_common.SUPPORT_SUBDIR} folder there.")
+    try:
+        # hermes-presenter attaches this job's preview to the reply, in the room that asked.
+        # Recorded before publish_result(), which is what lets the reply go out.
+        _post(f"{MEMORY_URL}/state", {"agent": "media", "key": f"preview:{task_id}",
+                                      "value": {"job_id": job_id}}, MEMORY_TOKEN)
+    except Exception as exc:
+        log(f"cad job {job_id}: preview pointer not recorded: {exc}")
+    publish_result(task_id, memory_ref, True, "\n".join(lines))
+    log(f"cad job {job_id}: done, task {task_id!r} closed")
 
 
 def finish_mesh(task_id, memory_ref, prompt, render_job_id):
@@ -388,6 +437,7 @@ def process_media_request():
         set_task_state(task_id, "error-no-content")
         return True
 
+    asked = prompt
     conv_id = hermes_conversation_common.fetch_conv_id(MEMORY_URL, MEMORY_TOKEN, task_id, memory_ref)
     history = hermes_conversation_common.fetch_history(
         MEMORY_URL, MEMORY_TOKEN, conv_id, limit=ANSWER_HISTORY_TURNS) if conv_id else []
@@ -396,6 +446,23 @@ def process_media_request():
             prompt = synthesize_prompt(prompt, history)
         except Exception as exc:
             log(f"claim {claim_id}: prompt synthesis failed, using request as-is: {exc}")
+
+    # Both texts: rewriting a follow-up supplies what "make it 5 mm wider" leaves out, but may also
+    # drop the `!cad` prefix a fresh request was explicitly made with.
+    if CAD_ENABLED and (hermes_cad_common.is_cad_request(asked)
+                        or hermes_cad_common.is_cad_request(prompt)):
+        try:
+            job = submit_cad_job(hermes_cad_common.strip_prefix(prompt))
+        except Exception as exc:
+            log(f"claim {claim_id}: cad submit failed: {exc} — leaving unacked for retry")
+            return True
+        # topic is repeated because hermes-memory's upsert clears it when omitted, and the
+        # presenter's "routing this to ..." ack needs it.
+        set_task_state(task_id, "designing", topic="media")
+        ack_claim(claim_id)
+        log(f"claim {claim_id}: task {task_id!r} -> cad job {job['id']}, acked, polling")
+        finish_cad(task_id, memory_ref, job["id"])
+        return True
 
     mesh = is_mesh_request(prompt)
     request = prompt

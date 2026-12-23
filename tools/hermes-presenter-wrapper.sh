@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Version: 1.0.1
+# Version: 1.1.0
+#
+# 1.1.0 (2026-12-22, HermesAgentV7 §3d) — also fetches BROKER_TOKEN when CAD_ENABLED=1, for
+# posting CAD previews.
 #
 # 1.0.1 (2026-08-30) — HermesAgentV5 consolidation: REPO_DIR default repointed from
 # HermesAgentV4 to HermesAgentV5 as part of consolidating the fleet's tools/skills/infra
@@ -27,5 +30,11 @@ BUZZ_TOKEN="$("$VAULT_GET" buzz-token password)"
 
 export MEMORY_TOKEN
 MEMORY_TOKEN="$("$VAULT_GET" memory-token password)"
+
+# Only the CAD preview needs the broker, so a presenter without it asks the vault for nothing new.
+if [ "${CAD_ENABLED:-0}" = "1" ]; then
+  export BROKER_TOKEN
+  BROKER_TOKEN="$("$VAULT_GET" broker-token password)"
+fi
 
 exec /usr/bin/python3 "$REPO_DIR/tools/hermes-presenter.py"

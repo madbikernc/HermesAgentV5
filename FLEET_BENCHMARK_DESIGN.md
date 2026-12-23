@@ -1,6 +1,6 @@
 # Firmament Fleet Benchmark Suite — Target Design
 
-**Version:** 1.23.0
+**Version:** 1.24.0
 
 **Status:** S39a cleared, Phases A-B-C-D(6.6) all executed (2026-10-22/23/24) — operator reviewed the
 gap list (§4) and phasing (§10), approved proceeding; schema unification (§7), the two
@@ -118,7 +118,7 @@ any one script, is the source of truth for which suites get a speed column at al
 
 ## 4. Gaps — roles and questions with no accuracy ground truth today
 
-Eleven real gaps: the original six, found by cross-checking the role list above against §2's existing
+Thirteen real gaps: the original six, found by cross-checking the role list above against §2's existing
 coverage, plus two more (7-8) found in a 2026-10-20 follow-up pass that asked a narrower question — not
 "which roles have no accuracy ground truth" but "does any existing or proposed suite test the coder role
 family on tasks actually shaped like this fleet's own real work" — plus two more (9-10) found later,
@@ -126,7 +126,7 @@ each the same "role already covered, this specific capability on it isn't" shape
 a dedicated pass but by live-verifying an unrelated build that happened to exercise `dispatch` in a way
 no existing suite measures, plus one more (11) found while designing a new capability rather than
 verifying an existing one — the first gap in this document with no live role or deployment to anchor to
-yet. These are the actual new benchmark designs this proposal adds (§6); everything
+yet, plus two more (12-13) found while building the CAD path. These are the actual new benchmark designs this proposal adds (§6); everything
 else in §2 stays as is — gaps 9-11 are named, not yet built, consistent with "evaluated does not mean
 built."
 
@@ -224,6 +224,16 @@ built."
     no live traffic yet, not a pure design proposal anymore. No suite built here either; gap stays named,
     not closed, consistent with "evaluated does not mean built." Not added to §6.7/§6.8's candidate
     tables — a web-search/genre-synthesis tool, not `coder`/`coder2` work.
+
+12. **`coder` has no ground truth for designing geometry.** Found 2026-12-22 building the CAD path
+    (`tools/hermes-generate-cad.py`, `HermesAgentV7/IMPLEMENTATION_PLAN.md` §3d), which asks it for OpenSCAD
+    parts to stated dimensions. Gaps 7-8 cover Python tools from this fleet's own history; spatial
+    reasoning is a different skill, and OpenSCAD is a language no existing suite touches. Closed by §6.9.
+
+13. **`observer` has no ground truth for CAD previews.** Same path, same day: it compares a four-view
+    render of a part with the request. `fleet_vision_judge` (§6.2) scores it on photographic renders only.
+    Its verdict is advisory there for exactly this reason. Named, not built: honest fixtures need real
+    parts from real requests, and none exist yet.
 
 ---
 
@@ -668,6 +678,18 @@ synthesis/`embed`/`rerank`, and `muse`. Three corrections carried over from real
   - 28 offline checks (`infra/model-benchmark/tests/test_coder_build.py`); no fleet node reachable to run
     against a live coder/judge endpoint yet.
 
+### 6.9 `fleet_cad_build` — closes gap 12 — **built 2026-12-22** (`tools/hermes-cad-eval.py`)
+
+- **Ground truth:** eight synthetic parts (`infra/hermes-cad/eval-cases.json`), each with exactly one right
+  answer for size, volume and number of through holes. Scoring is arithmetic on the verified STL; no
+  model judges anything (§8.7).
+- **Real path:** the production prompt and write/render/verify/fix loop, imported from
+  `hermes-generate-cad.py` (§8.5), against the backend directly (§8.1).
+- **Two keys, never blended:** `fleet_cad_build` (correct within the loop's normal attempts) and
+  `fleet_cad_build_first_try` (correct unaided).
+- Offline checks prove every case solvable from its reference solution, and that a missing feature or
+  the wrong part scores wrong (`infra/hermes-cad/tests/test_cad.py`). Not yet run against a live backend.
+
 ---
 
 ## 7. Shared schema — fold every suite into one `history.jsonl`
@@ -896,3 +918,4 @@ live in-repo, in the same NAS path `history.jsonl` already uses, or elsewhere, b
 | 1.21.0 | 2026-12-13 | Benchmark-evaluation call per `RESTAURANT_PICKER_INTEGRATION_DESIGN.md`'s own §9: direct operator decision confirmed the design's optional §6 LLM-research fallback (for restaurants Overpass can't tag cleanly) is wanted, making it a genuinely new capability. Added gap 11 (§4) — unlike gaps 9-10, this gap has no live role or deployment to anchor to yet, since the capability itself isn't built. Corrected §4's own opening count from "Ten" to "Eleven." Not added to §6.7/§6.8's candidate tables — not `coder`/`coder2` work. No suite built yet; gap named, not closed, consistent with "evaluated does not mean built." |
 | 1.22.0 | 2026-12-13 | Same-day follow-up: gap 11's own fallback got built, as Build order Phase 6 (`tools/hermes-restaurants-research.py` 1.0.0). Revised gap 11's text to drop the now-stale "not yet built or even assigned a backend role" note — it runs on `dispatch` (the `RESEARCH_MODEL` default), the same "new synthesis capability, no ground truth" shape gap 9 was added for, though still not deployed live to any host. Benchmark-evaluation call: still not needed to build a suite now — "evaluated does not mean built," and this is a same-day text correction to an already-recorded gap, not a new capability decision. |
 | 1.23.0 | 2026-12-14 | **Benchmark-evaluation call, plus a real correctness defect found in this suite's own harnesses and fixed** (`hermes_benchmark_common.py` 1.8.0 + six harness files, commit pending). Found while checking the harnesses' shared `call_backend()` against the only model this fleet now hosts: the V5 per-role llama.cpp backends are all stopped and `hermes-router.service` has been disabled since 2026-12-07, and what runs instead is `GLM-5.3-Flash` (EXL3-4bpw) under **TensorFold TP2** -- V6 `IMPLEMENTATION_PLAN.md` §6.4 "Option B", now actually deployed, `spark` serving as rank 0 on `:8020` and `spark-2` as a rank-1 follower with no HTTP listener of its own. The call path itself needed no change (verified live: real `call_backend()` loaded off disk, correct reply, `usage` block present, `model` field ignored so role names still route). **The defect is older and engine-independent:** every harness returned `choices[0].message.content.strip()` unconditionally, so a backend that emitted no answer handed `""` to that suite's own scorer, which graded it (`unclear`/a fact-miss) and wrote it into a results row -- a backend failure recorded as a model judgment, the exact thing S8's "verify from raw output, never self-report" discipline exists to prevent. Reachable in practice because a reasoning model can spend the whole `max_tokens` allowance on reasoning tokens and emit no answer at all: measured live on GLM-5.3-Flash, `max_tokens=8` at `reasoning_effort=max` returns `content=''` with `finish_reason='length'`. Fixed by routing all six through one new `hermes_benchmark_common.extract_reply()`, which raises on an error payload, on an answerless truncation (naming the reasoning tokens spent and what to change), and on empty content -- `hermes_rag_common.router_chat()`'s own long-standing rule ("Raises on any failure or empty content rather than returning a placeholder"), which these copies had never followed. A `length` finish with non-empty content is deliberately still a valid answer, since `hermes-latency-eval.py` truncates on purpose. Each caller's except tuple now admits `RuntimeError`, so such a reply becomes a recorded error row rather than a crashed run, the same way a connection failure already was. **No historical result is affected** -- the history store holds 3 entries, all Tier 0 `mmlu_pro`/`ifeval`, which run through `run_lm_eval_task()`'s lm-eval subprocess and never touched `call_backend()`. 34 new offline checks (`infra/model-benchmark/tests/test_extract_reply.py`), exercising each harness's real `call_backend()` against a real local HTTP server, not a stub; the rest of the suite is regression-free (two pre-existing failures in `test_coder_build.py`/`test_coder_fix.py` are unchanged check-by-check and environmental -- their fixtures need `../HermesAgentRedo`, which is not present on this dev machine). **The call: no new scenario, and no §6.7/§6.8 candidate.** This is the eval harnesses' own correctness, not model-facing capability on any Firmament-dispatched role -- the same category 1.17.6 already excluded when it kept `tests/*.test.mjs` infrastructure fixes out of the `fleet_coder_fix` corpus. No role's Tier 1 coverage changes. Minor bump -- a defect in the suite's own machinery fixed and recorded, nothing prior reversed. |
+| 1.24.0 | 2026-12-22 | Benchmark-evaluation call for the CAD path (`HermesAgentV7/IMPLEMENTATION_PLAN.md` §3d): needed, for both roles it uses in new ways. Added gap 12 (`coder` designing OpenSCAD parts) and gap 13 (`observer` judging CAD previews). Gap 12 is closed in design by §6.9 `fleet_cad_build`, built the same day with offline checks; not yet run against a live backend. Gap 13 is named only. Corrected §4's opening count from "Eleven" to "Thirteen." |

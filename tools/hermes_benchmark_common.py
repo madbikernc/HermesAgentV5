@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-# Version: 1.8.1
+# Version: 1.8.2
+#
+# 1.8.2 (2026-12-22, HermesAgentV7 §3d) — ALL_SUITES gains fleet_cad_build and
+# fleet_cad_build_first_try, written by hermes-cad-eval.py, so format_comparison() prints them.
 #
 # 1.8.1 (2026-12-14) — extract_reply() assumed every nested field it read was shaped as a dict:
 # `(data.get("error") or {}).get("message")` only falls back to `{}` when the value is missing or
@@ -199,6 +202,7 @@ ALL_SUITES = [
     "fleet_log_analyst", "fleet_vision_judge", "fleet_muse_contract",
     "fleet_digest_faithfulness", "fleet_dualcoder_precision",
     "fleet_coder_fix", "fleet_coder_build",
+    "fleet_cad_build", "fleet_cad_build_first_try",
     # Tier 2 — S28 (planned); fleet_guard (hermes-guard-eval.py's --record-history) was the only
     # existing Tier 2 suite until HermesGuard's removal (2026-12-06) took it and its own writer
     # tool with it.

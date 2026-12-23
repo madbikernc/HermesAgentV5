@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Version: 1.1.1
+# Version: 1.1.2
 #
 # End-to-end check of the S19 mesh path through the REAL broker, workers and client — everything
 # but TRELLIS.2 itself (IMPLEMENTATION_PLAN.md S19b). Nothing touches the live fleet:
@@ -18,6 +18,7 @@
 #                   1.1.0 | 2026-09-27 | NAS2 archive: verified copy on success, exit 8 when unreachable.
 #                   1.1.1 | 2026-10-03 | Fixture node class names made synthetic: they named the withdrawn
 #                                         custom node, which read as if the script depended on them.
+#                   1.1.2 | 2026-12-22 | `cad` joined the client's accepted types; the refusal text changed.
 import hashlib
 import importlib.util
 import json
@@ -257,7 +258,7 @@ def unreachable_archive_fails_the_job():
 
 def bad_input_refused_before_submit():
     proc = client("--prompt", "x", "--type", "sculpture")
-    assert proc.returncode == 1 and "must be render, video or mesh" in proc.stderr, proc.stderr
+    assert proc.returncode == 1 and "must be render, video, mesh or cad" in proc.stderr, proc.stderr
 
 
 def main():

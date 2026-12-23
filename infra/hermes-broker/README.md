@@ -1,6 +1,6 @@
 # hermes-broker — recreate checklist
 
-**Version:** 1.3.0
+**Version:** 1.4.0
 
 Ordered steps to stand up the fleet's execution plane (Stage 1 of the migration in
 `IMPLEMENTATION_PLAN.md` §6). For *why* this exists rather than agent-to-agent Matrix delegation or the
@@ -125,9 +125,12 @@ All routes except `/health` require `Authorization: Bearer <broker-token>`.
 | `GET` | `/jobs` | Last 100 jobs, summary |
 | `GET` | `/jobs/<id>` | Full record |
 | `GET` | `/jobs/claim?type=<render\|video>&worker=<name>` | Worker pull |
+| `POST` | `/jobs/<id>/preview` | Worker, while the job is running: one PNG, with `X-Sha256` and `X-Caption`. Posted to `FleetOps` when the job is done, even for a quiet type |
+| `GET` | `/jobs/<id>/preview` | The PNG, once the job is done |
 | `POST` | `/jobs/<id>/result` | Worker report — artifact bytes in the body, metadata in `X-Exit-Code`, `X-Sha256`, `X-Filename`, `X-Error`, `X-Caption` |
 
 `render` payload fields: `prompt` (required), `style`, `negative`, `resolution`, `room`.
+`cad` payload fields: `prompt` (required); see `infra/hermes-cad/README.md`.
 `video` payload fields: `prompt` (required), `negative`, `frames` (default 33), `room`. `type` is an
 opaque string as far as the broker is concerned — adding a third job type needs no broker change,
 only a worker instance configured with that `JOB_TYPE` and its own `GENERATE_SCRIPT`.
@@ -184,3 +187,4 @@ Then confirm from raw output, not from status alone:
 | 1.1.0 | 2026-07-31 | §4 marked done and annotated with the two things that cost failed attempts: admin command namespaces are plural and nested (`users`/`rooms moderation`), and commands must go to the server's own `#admins:` room, not one merely named "admin". |
 | 1.2.0 | 2026-08-09 | Stage 6 (video generation): documented the second `hermes-render-worker-video.service` instance (same code, `JOB_TYPE=video`) and the `video` payload shape. No broker code changed — `type` was already opaque and video MIME delivery already worked. Verified end to end through the real broker: a real `.webm` generated, checksummed, and delivered to `FleetOps`. Full account in `IMPLEMENTATION_PLAN.md` §6 Stage 6. |
 | 1.3.0 | 2026-12-22 | Direct operator request: re-enabled this service (Spark1) and both render workers (HomeD13), disabled since 2026-12-07/09, alongside the rest of the fleet image-gen pipeline (`comfyui-homed13.service`, `hermes-media.service`). LUKS mount was already active (shared with RAG's own `vectors.db`) so no manual unlock was needed this time. Verified live with a real render job end to end via §2's own documented procedure — claim, job, render, delivery, completion turn all confirmed, not just process status. Full account: `CLAUDE.md`. |
+| 1.4.0 | 2026-12-22 | Job previews (`hermes-broker.py` 1.5.0): the `/jobs/<id>/preview` routes and how they interact with quiet types. Added `cad`, whose worker is documented in `infra/hermes-cad/README.md`. Not yet deployed. |

@@ -1,6 +1,6 @@
 # hermes-presenter — recreate checklist
 
-**Version:** 2.1.0
+**Version:** 2.2.0
 
 The fleet's one interactive voice (HermesAgentV5 S7, `../../HermesAgentV5/IMPLEMENTATION_PLAN.md`;
 target architecture §6). Owns the Matrix connection so the dispatch pipeline doesn't have to —
@@ -132,6 +132,8 @@ summarized here:
 | `SYNC_STATE_FILE` | `~/.hermes/presenter/sync-token` | |
 | `POLL_SECONDS` | `5` | how often outstanding tasks are checked |
 | `TASK_TIMEOUT_SECONDS` / `PROBE_TASK_TIMEOUT_SECONDS` | `300` / `2100` | generic vs. `probe`-topic fallback window |
+| `CAD_ENABLED` / `CAD_TASK_TIMEOUT_SECONDS` | `0` / `4800` | CAD previews and `/help` entry; window for a task in state `designing` |
+| `BROKER_URL`/`BROKER_TOKEN` | `http://<spark>:8100` | only used, and only fetched, with `CAD_ENABLED=1` |
 | `DEBUG_ATTRIBUTION` | `0` | `1` prefixes replies with `[dispatch→<topic>] ` |
 | `ROUTER_URL` | `http://127.0.0.1:8080` (**stale — see §2 above, override it**) | the live V6/V7 dispatcher: `http://10.129.1.14:8080` (Spark0, since 2026-12-22) |
 | `STYLE_ENABLED` | `1` | `0` disables styling entirely, instant rollback |
@@ -180,3 +182,4 @@ curl -s -X POST http://10.129.1.15:8102/tasks -H "Authorization: Bearer $MT" \
 | 1.1.0 | 2026-12-08 | Found live while reviewing a round of user test messages in the new "Fleet Tools" room: this unit had no `ROUTER_URL` override, so `style_reply()`'s styling pass had been silently failing against the retired V5 router's old address and falling back to raw text since the V6 migration, unnoticed because the fallback is fail-open by design. Added `Environment="ROUTER_URL=http://10.129.1.16:8080"`, matching `hermes-status.service`'s already-correct override for the same real dispatcher endpoint. Deployed and restarted live on `dgx-spark`; the endpoint itself verified directly with a real chat-completion request. |
 | 2.0.0 | 2026-12-08 | Direct operator request ("update the hermes-presenter README") — full rewrite. This file had tracked only the 1.0.0/S7 scaffold for three months while the code grew a styling pass, conversation continuity, a websearch fallback, `/help`, bot-sender filtering, and the Fleet/Fleet Tools room split, none of it reflected here. Rewritten against the code's own version header (the authoritative source) rather than assumption: rooms/accounts, the full dispatch-to-delivery flow including every `check_outstanding()` terminal state (and the `blocked` branch's dead-code status, confirmed live — nothing on `dgx-spark` or `homed13` writes that state anymore since HermesGuard's removal), conversation continuity, control phrases, the websearch fallback, the styling pass and its insulation contract, a condensed config table, and updated verify steps reflecting that real specialists are staffed today. Also corrected a wrong assumption surfaced while writing this: `hermes-dispatch.py`'s Buzz-topic classifier is not dead — the `dgx-spark` copy is a disabled leftover, but a live copy was ported to `homed13` as part of the V6 migration and is what actually classifies every message presenter dispatches today. |
 | 2.1.0 | 2026-12-22 | Dispatcher relocated from HomeD13 to Spark0, direct operator instruction — this unit's `ROUTER_URL` override corrected from `http://10.129.1.16:8080` to `http://10.129.1.14:8080`; §2 and the config table updated to match. Full account in `CLAUDE.md`'s entry for this date. Note the `hermes-dispatch.py` classifier correction in the row above is unaffected — that's `homed13`'s own copy serving a different topic, not touched by this move. |
+| 2.2.0 | 2026-12-22 | `hermes-presenter.py` 1.12.0: with `CAD_ENABLED=1` it posts a finished CAD part's preview in the room that asked, and needs `broker-token`. Tasks in state `designing` get `CAD_TASK_TIMEOUT_SECONDS`, and replies containing a `\\server\share` path are not restyled. Setup: `infra/hermes-cad/README.md`. |

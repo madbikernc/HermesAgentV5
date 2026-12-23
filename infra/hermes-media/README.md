@@ -1,6 +1,6 @@
 # hermes-media — recreate checklist
 
-**Version:** 1.1.0
+**Version:** 1.2.0
 
 The media agent (HermesAgentV5 S10, `../../HermesAgentV5/IMPLEMENTATION_PLAN.md`). Bridges Buzz's
 `media` topic to the execution plane that already exists — `hermes-broker.py` +
@@ -67,3 +67,4 @@ Two layers, two places:
 |---|---|---|
 | 1.0.0 | 2026-08-29 | Initial version — S10: `hermes-media.py` built and deployed, verified end to end against the real broker/render-worker pipeline. |
 | 1.1.0 | 2026-12-22 | Direct operator request: re-enabled, disabled since 2026-12-07 alongside the rest of the fleet image-gen pipeline. The wrapper's own `guard-token` fetch still runs and still logs "not in vault — this agent's own Layer 2 pass skipped" when absent, harmlessly — confirmed `hermes-media.py` itself no longer reads `GUARD_URL`/`GUARD_TOKEN` at all (HermesGuard's screen()/log_guard_verdict() removal, `CLAUDE.md` 1.6.0), so this is cosmetic dead-code noise, not a blocker. Verified live with a real render job submitted through the real Buzz `media` topic end to end per §2's own procedure. Full account: `CLAUDE.md`. |
+| 1.2.0 | 2026-12-22 | `hermes-media.py` 1.6.0: with `CAD_ENABLED=1`, a request for a printable part becomes a `cad` broker job instead of an image. Off by default. Setup and request rules: `infra/hermes-cad/README.md`. |

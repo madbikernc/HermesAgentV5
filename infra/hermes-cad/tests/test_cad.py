@@ -1,0 +1,532 @@
+#!/usr/bin/env python3
+# Version: 1.0.0
+#
+# Checks for the CAD path (HermesAgentV7 IMPLEMENTATION_PLAN.md §3d). Real: OpenSCAD in the real
+# sandbox, hermes-mesh-verify.py, hermes-broker.py, hermes-render-worker.py, hermes-render-request.sh,
+# the media/dispatch/presenter code and, where the `mcp` package is installed, hermes-cad-mcp.py over
+# its real stdio transport. Faked, in one in-process HTTP server: coder, observer, Matrix, Buzz and
+# hermes-memory. Nothing touches the live fleet.
+#
+# Needs openscad, bubblewrap, xvfb, xauth, numpy, bash, curl, jq:
+#   python3 infra/hermes-cad/tests/test_cad.py
+#
+# Revision History: 1.0.0 | 2026-12-22 | Initial checks.
+import asyncio
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+TOOLS = REPO / "tools"
+TMP = Path(tempfile.mkdtemp(prefix="cad-test-"))
+TOKEN = "cad-test-token"
+SECRET = "must-not-reach-openscad"
+PNG = b"\x89PNG\r\n\x1a\n"
+sys.path.insert(0, str(TOOLS))
+import hermes_cad_common as common  # noqa: E402
+
+passed = 0
+procs = []
+
+
+def check(name, fn):
+    global passed
+    fn()
+    passed += 1
+    print(f"PASS: {name}", flush=True)
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def load(filename, **env):
+    os.environ.update(env)
+    name = re.sub(r"\W", "_", filename)
+    spec = importlib.util.spec_from_file_location(name, TOOLS / filename)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# ---- the fakes ---------------------------------------------------------------------------------
+
+BLOCK = "```openscad\n$fn = 32;\ndifference() { cube([20, 20, 20]); translate([10, 10, -1]) cylinder(d = 5, h = 22); }\n```"
+BROKEN = "```openscad\ncube([20, 20, height]);\n```"
+
+
+class Fake(BaseHTTPRequestHandler):
+    coder = []          # replies to hand out in order; the last one repeats
+    verdict = "PASS. A cube with one hole."
+    asked = []          # every chat request body
+    uploads, events = {}, []
+    state, tasks, turns, buzz = {}, {}, [], []
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, obj, code=200):
+        blob = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(blob)))
+        self.end_headers()
+        self.wfile.write(blob)
+
+    def body(self):
+        return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+
+    def do_GET(self):
+        path = urllib.parse.unquote(self.path)
+        if path == "/state/presenter":
+            return self.reply({"state": [{"key": k, "value": v} for (a, k), v in Fake.state.items()
+                                         if a == "presenter"]})
+        if path.startswith("/state/"):
+            agent, key = path.split("/")[2:4]
+            value = Fake.state.get((agent, key))
+            return self.reply({"value": value}) if value is not None else self.reply({}, 404)
+        if path.startswith("/tasks/"):
+            return self.reply(Fake.tasks[path.split("/")[2]])
+        if path.startswith("/turns"):
+            return self.reply({"turns": Fake.turns})
+        self.reply({}, 404)
+
+    def do_PUT(self):
+        room = urllib.parse.unquote(self.path).split("/rooms/")[1].split("/")[0]
+        Fake.events.append((room, json.loads(self.body())))
+        self.reply({"event_id": "$1"})
+
+    def do_POST(self):
+        raw = self.body()
+        if self.path.startswith("/_matrix/media/"):
+            uri = f"mxc://test/{len(Fake.uploads)}"
+            Fake.uploads[uri] = raw
+            return self.reply({"content_uri": uri})
+        body = json.loads(raw)
+        if self.path == "/v1/chat/completions":
+            Fake.asked.append(body)
+            if body["model"] == "observer":
+                if Fake.verdict is None:
+                    return self.reply({"error": "failed to wake"}, 503)
+                text = Fake.verdict
+            else:
+                text = Fake.coder.pop(0) if len(Fake.coder) > 1 else Fake.coder[0]
+            return self.reply({"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
+        if self.path == "/state":
+            Fake.state[(body["agent"], body["key"])] = body["value"]
+        elif self.path == "/tasks":   # like the real one: an omitted topic is cleared
+            Fake.tasks[body["id"]] = {"state": body["state"], "topic": body.get("topic")}
+        elif self.path == "/turns":
+            Fake.turns.append({"id": len(Fake.turns) + 1, **body})
+            return self.reply({"id": len(Fake.turns)}, 201)
+        elif self.path == "/messages":
+            Fake.buzz.append(body)
+        self.reply({"id": 1})
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+FAKE = f"http://127.0.0.1:{server.server_port}"
+BROKER = f"http://127.0.0.1:{free_port()}"
+OUT = TMP / "nas" / common.OUTPUT_FOLDER
+gen = load("hermes-generate-cad.py", ROUTER_URL=FAKE, CAD_OUTPUT_DIR=str(OUT), BROKER_TOKEN=SECRET,
+           CAD_WORK_DIR=str(TMP / "work"))
+
+
+def workdir():
+    return Path(tempfile.mkdtemp(dir=TMP))
+
+
+def bad(scad):
+    try:
+        gen.verify(gen.render(scad, workdir()))
+    except gen.BadPart as exc:
+        return str(exc)
+    raise AssertionError(f"accepted: {scad}")
+
+
+# ---- requests -----------------------------------------------------------------------------------
+
+def requests_recognised():
+    for text in ("!cad a hook", "cad: 20 mm cube", "design a 3D printable bracket", "make me an STL of a phone stand",
+                 "3d print a 40mm fan duct", "design a wall mount 80 mm wide", "write an openscad model of a gear, make it",
+                 "Can you make a 25mm spacer?", "I need a CAD model of an enclosure, 3 in wide"):
+        assert common.is_cad_request(text), text
+    for text in ("a photo of a 3D printed bracket", "how do I 3d print a bracket?", "a 3D-printable dragon",
+                 "design a bracket matching function in python", "what is an STL file?", "!cad", "make a picture of a box 40 mm",
+                 "a red bicycle at sunset", "check the camera", "pfsense status", "the academy: a history", ""):
+        assert not common.is_cad_request(text), text
+    assert common.strip_prefix("!cad  a hook") == "a hook" and common.strip_prefix("CAD: a hook") == "a hook"
+
+
+# ---- OpenSCAD -----------------------------------------------------------------------------------
+
+def bad_parts_explained():
+    assert "unknown variable" in bad("cube([1, 2, height]);")
+    assert "2 disconnected" in bad("cube(5); translate([9, 0, 0]) cube(5);")
+    assert "not a 3D object" in bad("square(5);")
+    assert "self-contained" in bad("include </etc/passwd>\ncube(5);")
+    assert "self-contained" in bad('import("/etc/passwd"); cube(5);')
+    # Mentioning them in a comment is fine.
+    gen.verify(gen.render("// no import(...) or include <x> here\ncube(5);", workdir()))
+
+
+def sandbox_holds():
+    w = workdir()
+    probe = gen.sandbox(w, ["sh", "-c", "env; ls -d /home /root /etc/passwd /mnt; touch /usr/x; "
+                                        "grep -vc 'lo:' /proc/net/dev; touch /work/ok"], 20)
+    assert SECRET not in probe.stdout and "TOKEN" not in probe.stdout, probe.stdout
+    assert probe.stderr.count("No such file") == 4 and "Read-only" in probe.stderr, probe.stderr
+    assert probe.stdout.strip().endswith("2"), "an interface other than lo exists"  # two header lines
+    assert (w / "ok").exists()
+
+
+def runaway_stopped():
+    gen.CAD_RENDER_TIMEOUT = 3
+    try:
+        assert "did not finish" in bad("$fn = 200; minkowski() { sphere(30); minkowski() { sphere(9); sphere(8); } }")
+    finally:
+        gen.CAD_RENDER_TIMEOUT = 120
+
+
+def eval_cases_solvable():
+    ev = load("hermes-cad-eval.py")
+    cases = ev.load_cases()
+    reports = {c["name"]: gen.verify(gen.render(c["reference"], workdir())) for c in cases}
+    for case in cases:
+        assert ev.score(case, reports[case["name"]]) == [], (case["name"], ev.score(case, reports[case["name"]]))
+        assert case["reference"] not in case["prompt"]
+    plate = next(c for c in cases if c["name"] == "four-hole-plate")
+    assert any("holes" in w for w in ev.score(plate, gen.verify(gen.render("cube([60, 40, 5]);", workdir()))))
+    assert len(ev.score(plate, reports["washer"])) == 3
+
+
+# ---- one job -------------------------------------------------------------------------------------
+
+def loop_fixes_and_stores():
+    Fake.asked.clear()
+    Fake.coder = [BROKEN, BLOCK]
+    stl = gen.generate("a 20 mm cube with a 5 mm hole")
+    assert re.fullmatch(r"cube-hole_20x20x20mm_\d{8}-\d{6}\.stl", stl.name), stl.name
+    fix = Fake.asked[1]["messages"][-1]["content"]
+    assert "unknown variable 'height'" in fix, fix
+    assert [p.name for p in OUT.glob("*.*")] == [stl.name], "only STLs belong in the operator's folder"
+    support = OUT / common.SUPPORT_SUBDIR
+    assert {p.suffix for p in support.iterdir()} == {".scad", ".png", ".json"}
+    report = json.loads((support / f"{stl.stem}.json").read_text())
+    assert report["review"]["outcome"] == "pass" and len(report["attempts"]) == 2
+    image = Fake.asked[-1]["messages"][1]["content"][1]["image_url"]["url"]
+    assert Fake.asked[-1]["model"] == "observer" and image.startswith("data:image/png;base64,")
+    assert sum(b["model"] == "observer" for b in Fake.asked) == 1
+    for path in list(OUT.glob("*.*")) + list(support.iterdir()):
+        path.unlink()
+
+
+def review_is_advisory():
+    Fake.coder = [BLOCK]
+    for verdict, flag in (("FAIL. The hole is missing.", "_review-fail"), (None, "_unreviewed"),
+                          ("I think it looks nice", "_unreviewed")):
+        Fake.verdict = verdict
+        assert gen.generate("a hook").stem.endswith(flag), verdict
+        time.sleep(1.1)   # names are per second
+    Fake.verdict = "PASS. Fine."
+
+
+def failures_are_honest():
+    def code(**changes):
+        before = {k: getattr(gen, k) for k in changes}
+        for k, v in changes.items():
+            setattr(gen, k, v)
+        try:
+            gen.generate("a hook")
+        except gen.Failure as exc:
+            return exc.code
+        finally:
+            for k, v in before.items():
+                setattr(gen, k, v)
+    count = len(list(OUT.glob("*.stl")))
+    Fake.coder = [BROKEN]
+    assert code() == 5
+    Fake.coder = [BLOCK]
+    assert code(ROUTER_URL="http://127.0.0.1:9") == 7
+    assert code(CAD_OUTPUT_DIR="") == 2
+    assert code(CAD_OUTPUT_MOUNT=str(TMP)) == 8, "wrote under a path that is not a mount"
+    assert code(CAD_OUTPUT_DIR="/proc/nope") == 8
+    assert len(list(OUT.glob("*.stl"))) == count
+
+
+# ---- the pipeline --------------------------------------------------------------------------------
+
+def start(script, **env):
+    log = open(TMP / f"{Path(script).stem}.log", "w")
+    procs.append(subprocess.Popen([sys.executable, str(TOOLS / script)], stdout=log, stderr=log,
+                                  env={**os.environ, **env}))
+
+
+def http(path, data=None, headers=None):
+    req = urllib.request.Request(BROKER + path, data=data,
+                                 headers={"Authorization": f"Bearer {TOKEN}", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.read()
+
+
+def start_pipeline():
+    os.environ.pop("CAD_OUTPUT_MOUNT", None)
+    start("hermes-broker.py", BROKER_TOKEN=TOKEN, BROKER_BIND="127.0.0.1", BROKER_PORT=BROKER.rsplit(":", 1)[1],
+          BROKER_DB=str(TMP / "jobs.db"), BROKER_ARTIFACTS=str(TMP / "artifacts"), MATRIX_HOMESERVER=FAKE,
+          FLEETOPS_MATRIX_TOKEN="t", FLEETOPS_ROOM="!fleetops", BROKER_QUIET_TYPES="embed,wake,mesh,cad",
+          BROKER_MAX_ATTEMPTS="1")
+    for _ in range(50):
+        try:
+            http("/health")
+            break
+        except OSError:
+            time.sleep(0.2)
+    start("hermes-render-worker.py", BROKER_URL=BROKER, BROKER_TOKEN=TOKEN, JOB_TYPE="cad", POLL_SECONDS="1",
+          GENERATE_SCRIPT=str(TOOLS / "hermes-generate-cad.py"))
+
+
+def request_cli(prompt):
+    return subprocess.run([str(TOOLS / "hermes-render-request.sh"), "--type", "cad", "--prompt", prompt],
+                          capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "BROKER_URL": BROKER, "BROKER_TOKEN": TOKEN, "POLL_INTERVAL": "1"})
+
+
+def client_to_fleetops():
+    Fake.coder, Fake.events = [BLOCK], []
+    proc = request_cli("a 20 mm cube with a 5 mm hole")
+    assert proc.returncode == 0, proc.stderr
+    artifact, sha = proc.stdout.split()
+    assert hashlib.sha256(Path(artifact).read_bytes()).hexdigest() == sha
+    assert hashlib.sha256((OUT / Path(artifact).name).read_bytes()).hexdigest() == sha
+    # The quiet STL stays out of the room; its preview does not.
+    assert len(Fake.events) == 1, Fake.events
+    room, event = Fake.events[0]
+    assert room == "!fleetops" and event["msgtype"] == "m.image" and Path(artifact).name in event["body"]
+    assert Fake.uploads[event["url"]].startswith(PNG)
+
+
+def plain_box_survives():
+    """684 bytes of STL: below the floor every other artifact type has to clear."""
+    Fake.coder = ["```openscad\ncube([30, 20, 10]);\n```"]
+    proc = request_cli("a plain box 30 x 20 x 10 mm")
+    assert proc.returncode == 0, proc.stderr
+    assert Path(proc.stdout.split()[0]).stat().st_size == 684
+
+
+def failed_job_shows_nothing():
+    Fake.coder, Fake.events = [BROKEN], []
+    proc = request_cli("a hook")
+    assert proc.returncode == 1 and "FAILED: no viable part after 3 attempts" in proc.stderr, proc.stderr
+    assert not Fake.events
+
+
+def preview_route_guarded():
+    def refused(path, data=None, **headers):
+        try:
+            http(path, data, headers)
+        except urllib.error.HTTPError as exc:
+            return exc.code
+    job = json.loads(http("/jobs", json.dumps({"type": "other", "payload": {}}).encode()))["id"]
+    png = PNG + b"x"
+    sha = {"X-Sha256": hashlib.sha256(png).hexdigest()}
+    assert refused(f"/jobs/{job}/preview") == 404
+    assert refused(f"/jobs/{job}/preview", png, **sha) == 409, "accepted for a job nobody is running"
+    http("/jobs/claim?type=other&worker=t")
+    assert refused(f"/jobs/{job}/preview", b"<svg/>", **sha) == 400
+    assert refused(f"/jobs/{job}/preview", png, **{"X-Sha256": "0"}) == 400
+    assert refused("/jobs/..%2f..%2fx/preview", png, **sha) == 400
+    http(f"/jobs/{job}/preview", png, sha)
+    assert refused(f"/jobs/{job}/preview") == 404, "served before the job is done"
+
+
+# ---- Fleet Tools -----------------------------------------------------------------------------------
+
+ROOM = "!fleet-tools"
+
+
+def fleet_tools_round_trip(enabled=True, coder=BLOCK, text="!cad a 20 mm cube with a 5 mm hole"):
+    flag = "1" if enabled else "0"
+    common_env = dict(CAD_ENABLED=flag, MEMORY_URL=FAKE, BUZZ_URL=FAKE, BROKER_URL=BROKER, BROKER_TOKEN=TOKEN,
+                      MATRIX_HOMESERVER=FAKE, STYLE_ENABLED="0", JOB_POLL_SECONDS="1", ROUTER_URL=FAKE)
+    dispatch = load("hermes-dispatch.py", **common_env)
+    media = load("hermes-media.py", **common_env)
+    presenter = load("hermes-presenter.py", **common_env)
+    Fake.coder, Fake.events, Fake.asked = [coder], [], []
+    Fake.state, Fake.tasks, Fake.turns, Fake.buzz = {}, {}, [], []
+
+    presenter.resolve_conversation = lambda room, body: "conv"
+    presenter.handle_message(ROOM, {"content": {"msgtype": "m.text", "body": text}})
+    for mod, topic in ((dispatch, "dispatch"), (media, "media")):
+        mod.hermes_conversation_common.fetch_conv_id = lambda *a: None
+        mod.claim_next = lambda t, topic=topic: next(
+            ({"id": 1, "message": m} for m in Fake.buzz if m["topic"] == topic and t == topic), None)
+        mod.ack_claim = lambda claim_id: None
+    dispatch.choose_topic = lambda *a, **k: "code"      # what the classifier plausibly says
+    dispatch.process_one()
+    presenter.check_outstanding()                       # the "routing this to ..." ack
+    media.process_media_request()
+    presenter.check_outstanding()
+    return presenter, media
+
+
+def room_events():
+    return [e for room, e in Fake.events if room == ROOM]
+
+
+def fleet_tools_creates_and_previews():
+    fleet_tools_round_trip()
+    ack, answer, picture = room_events()
+    assert "routing this to media" in ack["body"], ack
+    path = answer["body"].splitlines()[1]
+    folder, name = path.rsplit("\\", 1)
+    assert folder == r"\\10.129.1.167\Hermes\3D-Prints" and (OUT / name).is_file(), path
+    assert "20 x 20 x 20 mm" in answer["body"]
+    assert picture["msgtype"] == "m.image" and Fake.uploads[picture["url"]].startswith(PNG)
+    assert [r for r, _ in Fake.events].count("!fleetops") == 1
+
+
+def fleet_tools_failure():
+    fleet_tools_round_trip(coder=BROKEN)
+    ack, answer = room_events()
+    assert answer["body"].startswith("No STL was made: no viable part after 3 attempts"), answer
+
+
+def lost_preview_still_answers():
+    real = Fake.do_POST
+    def broken(self):
+        if self.path.startswith("/_matrix/media/"):
+            self.body()
+            return self.reply({}, 500)
+        real(self)
+    Fake.do_POST = broken
+    try:
+        fleet_tools_round_trip()
+    finally:
+        Fake.do_POST = real
+    bodies = [e["body"] for e in room_events()]
+    assert "Your STL is ready" in bodies[1] and "could not be attached" in bodies[2], bodies
+
+
+def slow_part_not_abandoned():
+    presenter, _ = fleet_tools_round_trip()
+    for state, age, abandoned in (("designing", 1400, False), ("designing", 5000, True), ("rendering", 400, True)):
+        Fake.events = []
+        Fake.tasks["t"] = {"state": state, "topic": "media"}
+        Fake.state = {("presenter", "pending:t"): {"room_id": ROOM, "requested_at": time.time() - age,
+                                                   "delivered": False, "acked": True}}
+        presenter.check_outstanding()
+        assert bool(room_events()) == abandoned, (state, age)
+
+
+def paths_never_restyled():
+    presenter, _ = fleet_tools_round_trip()
+    assert presenter.looks_technical("Saved to " + common.OUTPUT_LABEL + "\\x.stl")
+    assert not presenter.looks_technical("Image generated and delivered to FleetOps.")
+
+
+def off_means_off():
+    stock = subprocess.run(["git", "show", "HEAD:tools/hermes-dispatch.py"], cwd=REPO, capture_output=True, text=True)
+    presenter = load("hermes-presenter.py", CAD_ENABLED="0")
+    media = load("hermes-media.py", CAD_ENABLED="0")
+    dispatch = load("hermes-dispatch.py", CAD_ENABLED="0")
+    assert "CAD" not in dispatch.ROUTING_SYSTEM_PROMPT and "!cad" not in presenter.HELP_MESSAGE
+    assert stock.returncode or dispatch.TOPIC_DESCRIPTIONS["media"] in stock.stdout
+    renders = []
+    media.claim_next = lambda t: {"id": 1, "message": {"task_id": "t", "memory_ref": "turn:1"}}
+    media.fetch_raw_text = lambda *a: "!cad a hook"
+    media.hermes_conversation_common.fetch_conv_id = lambda *a: None
+    media.submit_broker_job = lambda p: renders.append(p) or {"id": "r"}
+    media.wait_for_job = lambda j: {"state": "done"}
+    media.EVAL_ENABLED = False
+    media.publish_result = media.set_task_state = media.ack_claim = lambda *a, **k: None
+    media.process_media_request()
+    assert renders == ["!cad a hook"]
+
+
+# ---- OpenCode (MCP) ----------------------------------------------------------------------------------
+
+def mcp_round_trip():
+    from mcp.client.session import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+    async def go():
+        params = StdioServerParameters(command=sys.executable, args=[str(TOOLS / "hermes-cad-mcp.py")],
+                                       env={**os.environ, "BROKER_URL": BROKER, "BROKER_TOKEN": TOKEN})
+        async with stdio_client(params) as (r, w), ClientSession(r, w) as session:
+            await session.initialize()
+            assert [t.name for t in (await session.list_tools()).tools] == ["cad_create", "cad_result", "cad_preview"]
+
+            async def call(tool, **args):
+                result = await session.call_tool(tool, args)
+                failed = getattr(result, "is_error", getattr(result, "isError", None))
+                item = result.content[0]
+                return failed, item if item.type == "image" else item.text
+
+            async def make(description):
+                _, text = await call("cad_create", description=description)
+                job = json.loads(text)["job_id"]
+                assert json.loads((await call("cad_result", job_id=job, wait_seconds=0))[1])["status"] != "done"
+                return job, json.loads((await call("cad_result", job_id=job, wait_seconds=60))[1])
+
+            Fake.coder, Fake.verdict = [BLOCK], "FAIL. No slot."
+            job, result = await make("a 20 mm cube with a slot")
+            assert result["status"] == "done" and result["size_mm"] == [20, 20, 20], result
+            assert result["path"].startswith("\\\\10.129.1.167\\Hermes\\3D-Prints\\") and "WARNING" in result["warning"]
+            assert (OUT / result["file"]).is_file()
+            _, image = await call("cad_preview", job_id=job)
+            assert image.type == "image" and len(image.data) > 1000
+
+            Fake.coder, Fake.verdict = [BROKEN], "PASS."
+            _, result = await make("a hook")
+            assert result["status"] == "failed" and result["error"].startswith("no viable part"), result
+            for tool, args, reason in (("cad_create", {"description": "!cad "}, "description is empty"),
+                                       ("cad_result", {"job_id": "../x"}, "must be the id"),
+                                       ("cad_result", {"job_id": "missing"}, "no such job")):
+                failed, text = await call(tool, **args)
+                assert failed and reason in text, (tool, args, text)
+
+    asyncio.run(asyncio.wait_for(go(), 180))
+
+
+try:
+    check("CAD requests are recognised; pictures, questions and organic shapes are not", requests_recognised)
+    check("an invalid part is refused with an error the model can act on", bad_parts_explained)
+    check("the sandbox has no secrets, no home, no network and a read-only system", sandbox_holds)
+    check("a runaway render is stopped", runaway_stopped)
+    check("every benchmark case is solvable, and scoring catches a wrong part", eval_cases_solvable)
+    check("a broken first draft is fixed; the STL lands alone in the operator's folder", loop_fixes_and_stores)
+    check("the review never blocks a part, and always shows in its name", review_is_advisory)
+    check("each failure has its own exit code and leaves no STL", failures_are_honest)
+    start_pipeline()
+    check("client -> broker -> worker -> NAS folder, with the preview in FleetOps", client_to_fleetops)
+    check("a plain 684-byte box is not rejected as too small", plain_box_survives)
+    check("a failed job posts no picture and reports the real reason", failed_job_shows_nothing)
+    check("the preview route refuses wrong states, types, checksums and ids", preview_route_guarded)
+    check("Fleet Tools: a message becomes an ack, the STL's location and its preview", fleet_tools_creates_and_previews)
+    check("Fleet Tools: a failure is reported as one", fleet_tools_failure)
+    check("Fleet Tools: a lost preview does not lose the answer", lost_preview_still_answers)
+    check("Fleet Tools: a slow part is not abandoned at 300 s", slow_part_not_abandoned)
+    check("a NAS path is never sent through the styling model", paths_never_restyled)
+    check("with CAD_ENABLED unset, routing, help and media behave as before", off_means_off)
+    if importlib.util.find_spec("mcp"):
+        check("OpenCode: create, wait, result, preview and errors over real MCP stdio", mcp_round_trip)
+    else:
+        print("SKIP: MCP checks (no `mcp` package here; run on Spark1 with /opt/hermes/venvs/rag/bin/python3)")
+finally:
+    for p in procs:
+        p.terminate()
+print(f"\n{passed} checks passed")

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Version: 1.4.0
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-22, HermesAgentV7 §3d) — `--type cad`: a dimensioned part designed in OpenSCAD on
+# HomeD13. The payload is the prompt alone; no image is involved.
 #
 # 1.4.0 (2026-09-27, HermesAgentV5 S19b, pre-node) — `--type mesh`. TRELLIS.2 is image-to-3D, so a
 # mesh job carries `source_job` (a finished render job) rather than an image: with --source-job the
@@ -43,7 +46,7 @@
 # Usage (positional): hermes-render-request.sh "<prompt>" ["<negative prompt>"] ["<room-id>"]
 # Usage (flags, matching amy-generate-image.sh's syntax so nothing new has to be guessed):
 #   hermes-render-request.sh --prompt "<text>" [--style "<text>"] [--negative "<text>"]
-#                             [--resolution WxH] [--room <id>] [--type render|video|mesh] [--frames N]
+#                             [--resolution WxH] [--room <id>] [--type render|video|mesh|cad] [--frames N]
 #                             [--engine sdxl|flux2] [--source-job <render-job-id>] [--keep-largest]
 #
 # Room defaults to FleetOps (!dWwEG90OYi7hvMugzS:spark) — the broker delivers there as itself,
@@ -91,7 +94,7 @@ if [ "${1:-}" != "" ] && [[ "$1" == --* ]]; then
     esac
   done
   [ -n "$STYLE" ] && PROMPT="$PROMPT, $STYLE"
-  : "${PROMPT:?usage: hermes-render-request.sh --prompt \"<text>\" [--style ...] [--negative ...] [--room ...] [--resolution WxH] [--type render|video|mesh] [--frames N] [--engine sdxl|flux2] [--source-job ID] [--keep-largest]}"
+  : "${PROMPT:?usage: hermes-render-request.sh --prompt \"<text>\" [--style ...] [--negative ...] [--room ...] [--resolution WxH] [--type render|video|mesh|cad] [--frames N] [--engine sdxl|flux2] [--source-job ID] [--keep-largest]}"
 else
   PROMPT="${1:?usage: hermes-render-request.sh <prompt> [negative prompt] [room-id]}"
   NEGATIVE="${2:-$DEFAULT_NEGATIVE}"
@@ -112,7 +115,8 @@ case "$JOB_TYPE" in
   # PROVISIONAL, not measured: 720*5s = 3600s, matching hermes-generate-mesh.py's own provisional
   # MESH_COMFY_TIMEOUT. S19 exit gate 2 replaces both with a real measurement — do not tune by guess.
   mesh) POLL_TRIES="${POLL_TRIES:-720}" ;;
-  *) echo "[hermes-render-request] ERROR: --type must be render, video or mesh, got '$JOB_TYPE'" >&2; exit 1 ;;
+  cad) POLL_TRIES="${POLL_TRIES:-300}" ;;     # 300*5s = 1500s, matches the cad worker's JOB_TIMEOUT
+  *) echo "[hermes-render-request] ERROR: --type must be render, video, mesh or cad, got '$JOB_TYPE'" >&2; exit 1 ;;
 esac
 
 log() { echo "[hermes-render-request] $*" >&2; }
@@ -172,6 +176,8 @@ if [ "$JOB_TYPE" = "mesh" ]; then
   MESH_PAYLOAD="$(jq -n --arg p "$PROMPT" --arg s "$SOURCE_JOB" --argjson k "$KEEP_LARGEST" \
     '{prompt: $p, source_job: $s} + (if $k then {keep_largest: true} else {} end)')"
   submit_and_wait mesh "$MESH_PAYLOAD" "$POLL_TRIES" || exit 1
+elif [ "$JOB_TYPE" = "cad" ]; then
+  submit_and_wait cad "$(jq -n --arg p "$PROMPT" '{prompt: $p}')" "$POLL_TRIES" || exit 1
 else
   submit_and_wait "$JOB_TYPE" "$(render_payload "$PROMPT" "$NEGATIVE")" "$POLL_TRIES" || exit 1
 fi

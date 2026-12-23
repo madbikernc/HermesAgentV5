@@ -1,0 +1,39 @@
+[Unit]
+Description=Hermes CAD worker - designs printable parts in OpenSCAD for the broker's cad jobs
+Documentation=file:///home/pmoney/HermesAgentV5/infra/hermes-cad/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=pmoney
+Group=pmoney
+Environment="BROKER_URL=http://10.129.1.15:8100"
+Environment="WORKER_NAME=homed13-cad"
+Environment="JOB_TYPE=cad"
+Environment="GENERATE_SCRIPT=/home/pmoney/HermesAgentV5/tools/hermes-generate-cad.py"
+Environment="POLL_SECONDS=10"
+# Worst case: three 130s coder calls, three 120s renders, a 120s preview, a 280s observer call.
+# Must stay under the broker's fleet-wide BROKER_LEASE_SECONDS (2400).
+Environment="JOB_TIMEOUT=1500"
+Environment="ROUTER_URL=http://10.129.1.14:8080"
+Environment="CAD_OUTPUT_DIR=/mnt/nas2Hermes/3D-Prints"
+Environment="CAD_OUTPUT_MOUNT=/mnt/nas2Hermes"
+ExecStart=/home/pmoney/HermesAgentV5/tools/hermes-render-worker-wrapper.sh
+# OpenSCAD itself is sandboxed by hermes-generate-cad.py. These bound the whole worker, so a
+# pathological part cannot starve ComfyUI. No NoNewPrivileges here: the wrapper's vault fetch
+# uses sudo.
+Nice=10
+MemoryMax=10G
+TasksMax=256
+Restart=always
+RestartSec=15
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,7 +1,7 @@
 ---
 name: render-request
 description: "Submit a real image or video render to the fleet's job broker and get back a real artifact path and checksum. Use this when The Boss wants an actual image or video, not just a description of one."
-version: 1.4.2
+version: 1.4.3
 author: HermesAgentV5
 license: MIT
 platforms: [linux]
@@ -14,12 +14,14 @@ prerequisites:
 
 # Render Request
 
-**Version:** 1.4.2
+**Version:** 1.4.3
 
 The fleet's real image/video-rendering hardware is on HomeD13 (a render-worker node, reached only
 through the job broker — see `IMPLEMENTATION_PLAN.md` §4c). This is the only real way to produce
 an actual image or video. There is no direct capability to render one yourself, and nothing about
 generating descriptive or "blueprint" text produces a real file — only a real broker job does.
+
+For something to 3D print, see `cad-part` (parts with dimensions) or `mesh-gen` (organic shapes).
 
 ## How to use it
 
@@ -123,3 +125,4 @@ archive above is the real, working answer.
 | 1.2.0 | 2026-08-10 | Direct question ("what is the longest video that can be made") led to real frame-count-vs-time measurement: 33/65/121 frames took ~4/~9/~24 min, an accelerating (not linear) cost curve. 121 frames (~1415s) exceeded the then-current 1200s worker timeout — raised to 1800s, with the poll budgets here and in `hermes-generate-video.sh` raised to match. Documented 121 frames (~5s) as the confirmed practical maximum; going meaningfully beyond it is unverified. |
 | 1.3.0 | 2026-08-14 | Added "Finding a render from a past turn" (NAS archive lookup, broker artifact dir off-limits), consolidated here from duplicated copies in both `DesignFiles/*/SOUL.md`, which had grown this as live-prompt text instead of a shared skill pointer. |
 | 1.4.0 | 2026-08-21 | Documented `--engine sdxl\|flux2` (`tools/amy-generate-image.sh` 3.0.0, `tools/hermes-render-request.sh` 1.3.0, `tools/hermes-render-worker.py` 1.3.0) — FLUX.2 Klein is real and verified end-to-end, but stays opt-in behind an explicit flag rather than becoming the default; SDXL's long track record is why. |
+| 1.4.3 | 2026-12-22 | Pointed 3D-printable parts at `cad-part`, now that this tool also accepts `--type cad`. |

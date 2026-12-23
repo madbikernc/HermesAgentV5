@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# Version: 1.6.0
+# Version: 1.7.0
+#
+# 1.7.0 (2026-12-22, HermesAgentV7 §3d) — CAD requests route to `media` deterministically
+# (hermes_cad_common.is_cad_request()), without a classifier call, and the classifier's own `media`
+# description mentions CAD parts so follow-ups land there too. Both only with CAD_ENABLED=1; off
+# (the default), the routing prompt is byte-for-byte what it was.
 #
 # 1.6.0 (2026-12-06) — Follow-on to 1.5.0 below: tools/hermes-screen.py (the `screen` Buzz topic's
 # only subscriber) is itself HermesGuard exposed as an on-demand classification service -- once
@@ -183,6 +188,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hermes_cad_common  # noqa: E402
 import hermes_conversation_common  # noqa: E402
 
 SPARK_IP = os.environ.get("SPARK_LAN_IP", "10.129.1.15")
@@ -240,6 +246,12 @@ TOPIC_DESCRIPTIONS = {
                  "logs/griefing/abuse history (that's `logs`) -- this is only for a request to "
                  "actually change something on one of these two servers.",
 }
+
+# Off until HomeD13's cad worker is live; hermes-media.py and hermes-presenter.py read the same one.
+CAD_ENABLED = os.environ.get("CAD_ENABLED", "0") == "1"
+if CAD_ENABLED:
+    TOPIC_DESCRIPTIONS["media"] += (", or design a 3D-printable CAD part (an STL), including a change "
+                                    "to a part already being discussed")
 
 ROUTING_SYSTEM_PROMPT = (
     "You are a routing classifier. Given a piece of text (optionally preceded by recent "
@@ -375,7 +387,12 @@ def process_one():
     conv_id = hermes_conversation_common.fetch_conv_id(MEMORY_URL, MEMORY_TOKEN, task_id, memory_ref)
     history = hermes_conversation_common.fetch_history(
         MEMORY_URL, MEMORY_TOKEN, conv_id, limit=ROUTING_HISTORY_TURNS) if conv_id else []
-    topic = choose_topic(raw_text, history=history)
+    # Checked before the classifier, which reads "design a bracket" as a coding question. The same
+    # function decides in hermes-media.py, so what is sent there is always recognised there.
+    if CAD_ENABLED and hermes_cad_common.is_cad_request(raw_text):
+        topic = "media"
+    else:
+        topic = choose_topic(raw_text, history=history)
     if not topic:
         log(f"claim {claim_id}: task {task_id!r} — dispatch model gave no valid topic, "
             f"leaving claim unacked for retry after lease expiry")

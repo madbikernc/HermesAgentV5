@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Version: 3.6.0
+# Version: 3.7.0
+#
+# 3.7.0 (2026-12-22, HermesAgentV7 §3d) — HomeD13's stack gains hermes-cad-worker.service, only where
+# that unit is installed, so a pull that lands before the worker is set up restarts nothing new.
 #
 # 3.6.0 (2026-12-21) — Correction to 3.5.0, same session: that change was unnecessary and is
 # reverted here. `--node`'s accepted values (`spark`/`spark2`/`homed13`) are abstract node
@@ -459,6 +462,14 @@ run_spark2_stack() {
   sleep "$PAUSE_SECONDS"
 }
 
+homed13_unit_installed() {
+  if [ "$RUN_LOCAL_HOMED13" -eq 1 ]; then
+    systemctl cat "$1" >/dev/null 2>&1
+  else
+    ssh "$HOMED13_SSH" "systemctl cat $1" >/dev/null 2>&1
+  fi
+}
+
 run_homed13_stack() {
   if [ "$RUN_LOCAL_HOMED13" -eq 1 ]; then
     log "== HomeD13: render workers (local) =="
@@ -472,6 +483,11 @@ run_homed13_stack() {
   restart_homed13_unit hermes-render-worker.service render
   sleep "$PAUSE_SECONDS"
   restart_homed13_unit hermes-render-worker-video.service video
+  # Optional: a fleet that has not installed the cad worker must not report a failed restart.
+  if homed13_unit_installed hermes-cad-worker.service; then
+    sleep "$PAUSE_SECONDS"
+    restart_homed13_unit hermes-cad-worker.service cad
+  fi
 }
 
 # NODE_FILTER dispatch (added 3.1.0): empty (default) runs the full fleet exactly as this script

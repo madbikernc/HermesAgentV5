@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-22, HermesAgentV7 §3d) — job previews. A worker may POST /jobs/<id>/preview (one
+# PNG, while the job is still running); when that job reaches `done` it is posted to FleetOps as an
+# m.image, and GET /jobs/<id>/preview serves it so hermes-presenter can put a copy in the room that
+# asked. This is deliberately independent of BROKER_QUIET_TYPES: a `cad` STL is quiet (NAS2 is where
+# a human gets it), its picture is not. No schema change; jobs without a preview behave as before.
 #
 # 1.4.0 (2026-09-05) — `/jobs/claim` gains an optional `roles` filter (comma-separated), applied as
 # `json_extract(payload,'$.role') IN (...)` — prep for `coder2`'s `hermes-model-wake-worker.py`
@@ -156,6 +162,11 @@ FLEETOPS_TOKEN = os.environ.get("FLEETOPS_MATRIX_TOKEN", "")
 FLEETOPS_ROOM = os.environ.get("FLEETOPS_ROOM", "")
 QUIET_TYPES = {t.strip() for t in os.environ.get("BROKER_QUIET_TYPES", "embed").split(",") if t.strip()}
 
+# A job's optional preview image lives in its own subdirectory, so it can never collide with the
+# artifact's own (worker-chosen) filename.
+MAX_PREVIEW = 20 * 1024 * 1024
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
 MAX_BODY = 256 * 1024 * 1024  # 256MB — generous for a video artifact, bounded
 
 # Job ids are either server-generated (uuid4 hex) or caller-supplied for
@@ -175,6 +186,12 @@ def safe_artifact_filename(name):
     if base in ("", ".", ".."):
         return "artifact.bin"
     return base
+
+
+def preview_paths(job_id):
+    """(png, caption) paths for a job's preview. job_id is always JOB_ID_RE-checked first."""
+    folder = os.path.join(ARTIFACT_DIR, job_id, "preview")
+    return os.path.join(folder, "preview.png"), os.path.join(folder, "caption.txt")
 
 
 _db_lock = threading.Lock()
@@ -414,6 +431,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file(row["artifact"])
             return
 
+        if parsed.path.startswith("/jobs/") and parsed.path.endswith("/preview"):
+            job_id = parsed.path.split("/")[2]
+            if not JOB_ID_RE.match(job_id):
+                self._send(400, {"error": "invalid job id"})
+                return
+            with connect() as conn:
+                row = conn.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
+            png = preview_paths(job_id)[0]
+            if not row or row["state"] != "done" or not os.path.isfile(png):
+                self._send(404, {"error": "job has no preview"})
+                return
+            self._send_file(png)
+            return
+
         if parsed.path.startswith("/jobs/"):
             job_id = parsed.path.split("/")[2]
             with connect() as conn:
@@ -463,6 +494,10 @@ class Handler(BaseHTTPRequestHandler):
             self._result(parsed.path.split("/")[2])
             return
 
+        if parsed.path.startswith("/jobs/") and parsed.path.endswith("/preview"):
+            self._preview(parsed.path.split("/")[2])
+            return
+
         self._send(404, {"error": "no such route"})
 
     # ---- operations -------------------------------------------------------
@@ -505,10 +540,42 @@ class Handler(BaseHTTPRequestHandler):
                 (time.time(), worker, row["id"]),
             )
             conn.execute("COMMIT")
+        # A preview left by an earlier attempt would be a picture of a different result.
+        shutil.rmtree(os.path.dirname(preview_paths(row["id"])[0]), ignore_errors=True)
         log(f"job {row['id']} claimed by {worker} (attempt {row['attempts'] + 1})")
         return {"job": {"id": row["id"], "type": row["type"],
                         "payload": json.loads(row["payload"]),
                         "attempt": row["attempts"] + 1}}
+
+    def _preview(self, job_id):
+        """Stores a running job's preview PNG. Nothing is posted here: _result() does that once the
+        job is really done, so a preview never announces work that then fails."""
+        if not JOB_ID_RE.match(job_id):
+            self._send(400, {"error": "invalid job id"})
+            return
+        try:
+            blob = self._body()
+        except ValueError as exc:
+            self._send(413, {"error": str(exc)})
+            return
+        if len(blob) > MAX_PREVIEW or not blob.startswith(PNG_MAGIC):
+            self._send(400, {"error": f"preview must be a PNG of at most {MAX_PREVIEW} bytes"})
+            return
+        if hashlib.sha256(blob).hexdigest() != self.headers.get("X-Sha256", ""):
+            self._send(400, {"error": "preview sha256 mismatch"})
+            return
+        with connect() as conn:
+            row = conn.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not row or row["state"] != "running":
+            self._send(409, {"error": "job is not running"})
+            return
+        png, caption = preview_paths(job_id)
+        os.makedirs(os.path.dirname(png), exist_ok=True)
+        with open(png, "wb") as fh:
+            fh.write(blob)
+        with open(caption, "w", encoding="utf-8") as fh:
+            fh.write(self.headers.get("X-Caption", "") or f"Preview of job {job_id}")
+        self._send(200, {"id": job_id})
 
     def _result(self, job_id):
         """Worker reports real process output. Artifact bytes arrive raw in the body;
@@ -626,6 +693,12 @@ class Handler(BaseHTTPRequestHandler):
                           f"(exit {exit_code}): {error[:400]}")
         else:
             log(f"job {job_id} requeued for retry (attempt {row['attempts']} of {MAX_ATTEMPTS})")
+
+        # Independent of QUIET_TYPES: a type can keep its files out of the room and still show them.
+        png, caption_path = preview_paths(job_id)
+        if state == "done" and os.path.isfile(png):
+            with open(caption_path, encoding="utf-8") as fh:
+                matrix_deliver(job_id, png, fh.read())
 
         self._send(200, {"id": job_id, "state": state})
 

@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.11.0
+# Version: 1.12.0
+#
+# 1.12.0 (2026-12-22, HermesAgentV7 §3d) — the CAD path's chat side, all behind CAD_ENABLED (default
+# off): a finished part's preview image is posted in the room that asked, fetched from the broker by
+# job id; /help describes it. Not gated, because they are correct regardless: a task in state
+# `designing` gets CAD_TASK_TIMEOUT_SECONDS (4800 — three broker attempts of 1500s, with margin)
+# instead of the generic 300s, after which the real answer was never delivered at all; and a reply
+# containing a \\server\share path is passed through unstyled.
 #
 # 1.11.0 (2026-12-08) -- real bug found live chasing "I accepted the tools room invite, it did
 # not respond to a message" (the room split above worked correctly -- it reached and dispatched
@@ -429,6 +436,10 @@ SYNC_STATE_FILE = Path(os.environ.get("SYNC_STATE_FILE", str(Path.home() / ".her
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "5"))
 TASK_TIMEOUT_SECONDS = int(os.environ.get("TASK_TIMEOUT_SECONDS", "300"))
 PROBE_TASK_TIMEOUT_SECONDS = int(os.environ.get("PROBE_TASK_TIMEOUT_SECONDS", "2100"))
+CAD_ENABLED = os.environ.get("CAD_ENABLED", "0") == "1"
+CAD_TASK_TIMEOUT_SECONDS = int(os.environ.get("CAD_TASK_TIMEOUT_SECONDS", "4800"))
+BROKER_URL = os.environ.get("BROKER_URL", f"http://{SPARK_IP}:8100").rstrip("/")
+BROKER_TOKEN = os.environ.get("BROKER_TOKEN", "")
 DEBUG_ATTRIBUTION = os.environ.get("DEBUG_ATTRIBUTION", "0") == "1"
 
 ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080").rstrip("/")
@@ -505,6 +516,15 @@ HELP_MESSAGE = os.environ.get("HELP_MESSAGE", (
 ))
 
 
+if CAD_ENABLED:
+    HELP_MESSAGE = HELP_MESSAGE.replace("• Network probe", (
+        "• 3D-printable parts — describe the part and its sizes (\"design a 3D printable bracket, 40 x "
+        "30 x 30 mm, with 4.5 mm screw holes\"), or start with \"!cad\" to be explicit. I'll post a "
+        "preview here and tell you where the STL is on NAS2. Usually minutes; best for brackets, "
+        "mounts, boxes and spacers, not figures.\n"
+        "• Network probe"), 1)
+
+
 def log(msg):
     print(f"[hermes-presenter] {msg}", flush=True)
 
@@ -559,6 +579,45 @@ def send_room_message(room_id, body):
     txn = f"presenter-{int(time.time() * 1000)}"
     _matrix_put(f"/_matrix/client/v3/rooms/{urllib.parse.quote(room_id)}/send/m.room.message/{txn}",
                 {"msgtype": "m.text", "body": body})
+
+
+def send_preview(room_id, task_id):
+    """Posts the preview image of the job behind this task, if it has one, to the room that asked.
+    The bytes come from the broker, so what is shown is the real job's real image. Never raises:
+    the reply it goes with must be delivered either way."""
+    if not CAD_ENABLED:
+        return
+    try:
+        job_id = _get(f"{MEMORY_URL}/state/media/preview:{task_id}", MEMORY_TOKEN)["value"]["job_id"]
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:  # 404: an ordinary task, with nothing to show
+            log(f"task {task_id}: preview lookup failed: {exc}")
+        return
+    except Exception as exc:
+        log(f"task {task_id}: preview lookup failed: {exc}")
+        return
+    try:
+        req = urllib.request.Request(f"{BROKER_URL}/jobs/{urllib.parse.quote(job_id)}/preview",
+                                     headers={"Authorization": f"Bearer {BROKER_TOKEN}"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            png = resp.read()
+        req = urllib.request.Request(
+            f"{MATRIX_HOMESERVER}/_matrix/media/v3/upload?filename=preview-{job_id}.png",
+            data=png, method="POST", headers={"Authorization": f"Bearer {MATRIX_ACCESS_TOKEN}",
+                                              "Content-Type": "image/png"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            mxc = json.loads(resp.read())["content_uri"]
+        _matrix_put(f"/_matrix/client/v3/rooms/{urllib.parse.quote(room_id)}/send/m.room.message/"
+                    f"presenter-preview-{task_id}",
+                    {"msgtype": "m.image", "body": f"preview-{job_id}.png", "url": mxc,
+                     "info": {"mimetype": "image/png", "size": len(png)}})
+        log(f"task {task_id}: preview delivered to {room_id}")
+    except Exception as exc:
+        log(f"task {task_id}: preview not delivered: {exc}")
+        try:
+            send_room_message(room_id, "(The preview image could not be attached here.)")
+        except Exception as inner:
+            log(f"task {task_id}: preview failure notice not delivered: {inner}")
 
 
 def join_room(room_id):
@@ -837,6 +896,7 @@ _STACK_TRACE_RE = re.compile(
     r"\.(?:py|java|js|go|rb):\d+",
     re.MULTILINE,
 )
+_UNC_PATH_RE = re.compile(r"\\\\[\w.-]+\\\w")
 _TIMESTAMP_LINE_RE = re.compile(r"^\s*\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}", re.MULTILINE)
 
 
@@ -848,6 +908,8 @@ def looks_technical(text):
         return True
     if _STACK_TRACE_RE.search(text):
         return True
+    if _UNC_PATH_RE.search(text):
+        return True  # a restyled path is a wrong path
     stripped = text.strip()
     if stripped[:1] in "{[" and stripped[-1:] in "}]":
         try:
@@ -931,6 +993,7 @@ def check_outstanding():
             send_room_message(room_id, format_reply(task.get("topic"), text))
             _mark_delivered(task_id, value)
             log(f"task {task_id}: delivered to {room_id}")
+            send_preview(room_id, task_id)
         elif state == "no-match":
             turns = _get(f"{MEMORY_URL}/turns?task_id={task_id}&limit=50", MEMORY_TOKEN).get("turns", [])
             user_turn = next((t for t in turns if t["agent"] == "presenter" and t["role"] == "user"), None)
@@ -967,7 +1030,8 @@ def check_outstanding():
             send_room_message(room_id, "Something went wrong recording this request — it was never actually dispatched.")
             _mark_delivered(task_id, value)
         elif now - value.get("requested_at", now) > (
-                PROBE_TASK_TIMEOUT_SECONDS if task.get("topic") == "probe" else TASK_TIMEOUT_SECONDS):
+                PROBE_TASK_TIMEOUT_SECONDS if task.get("topic") == "probe"
+                else CAD_TASK_TIMEOUT_SECONDS if state == "designing" else TASK_TIMEOUT_SECONDS):
             send_room_message(room_id, "No specialist has completed this request yet — it may still be in flight, "
                                         "or nothing is currently watching the topic it was routed to.")
             _mark_delivered(task_id, value)

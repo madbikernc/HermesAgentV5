@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-22, HermesAgentV7 §3d) — two additions for the `cad` worker on HomeD13:
+# screen_artifact() accepts `cad` (same structural STL check as `mesh`, with a lower size floor,
+# since a plain box is a real part at 684 bytes), and a generation script that leaves
+# <artifact stem>.png beside its artifact has it sent to the broker as the job's preview. No script
+# but hermes-generate-cad.py does that, so no other job type's behaviour changes.
 #
 # 1.7.0 (2026-09-27, HermesAgentV5 S19b, pre-node) — two additions for the `mesh` worker on Anvil:
 # payload `source_job` (the render job whose image becomes the mesh) passes through as
@@ -203,6 +209,7 @@ def run_job(job):
 # target §8.1 puts deterministic checks first for exactly this kind of file anyway.
 IMAGE_SIGNATURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")  # PNG, JPEG (WEBP checked separately)
 MIN_ARTIFACT_BYTES = 1024                  # a real render is never this small
+MIN_CAD_BYTES = 84 + 4 * 50                # binary STL of a tetrahedron, the smallest solid
 MAX_ARTIFACT_BYTES = 2 * 1024 * 1024 * 1024  # 2GB — generous, still a real bound
 
 
@@ -212,14 +219,16 @@ def screen_artifact(path, job_type):
     worker; see the try/except around this call in main()."""
     try:
         size = os.path.getsize(path)
-        if size < MIN_ARTIFACT_BYTES:
+        # A plain box is a real part and 684 bytes of binary STL; screen_mesh()'s size identity is
+        # the check that matters for it. Every other type keeps the original floor.
+        if size < (MIN_CAD_BYTES if job_type == "cad" else MIN_ARTIFACT_BYTES):
             return f"artifact is {size} bytes — smaller than a real render could plausibly be"
         if size > MAX_ARTIFACT_BYTES:
             return f"artifact is {size} bytes — larger than the {MAX_ARTIFACT_BYTES} byte bound"
         with open(path, "rb") as fh:
             head = fh.read(84)
 
-        if job_type == "mesh":
+        if job_type in ("mesh", "cad"):
             return screen_mesh(path, size, head)
 
         head = head[:16]
@@ -271,6 +280,31 @@ def screen_mesh(path, size, head):
             "not an ASCII STL")
 
 
+def send_preview(job_id, artifact, caption):
+    """A generation script may leave <artifact stem>.png beside its artifact (cad does). It goes to
+    the broker as the job's preview, which posts it to FleetOps once the job is done and serves it
+    to hermes-presenter for the room that asked. Best-effort: a lost picture never fails a job
+    whose artifact is good, and an older broker without the route just answers 404."""
+    png = os.path.splitext(artifact)[0] + ".png"
+    if png == artifact or not os.path.isfile(png):
+        return
+    try:
+        reject_reason = screen_artifact(png, "render")
+        if reject_reason:
+            raise ValueError(f"rejected by screening: {reject_reason}")
+        with open(png, "rb") as fh:
+            blob = fh.read()
+        text = f"Preview of {os.path.basename(artifact)} - {caption}"
+        request("POST", f"/jobs/{job_id}/preview", data=blob, headers={
+            "Content-Type": "image/png",
+            "X-Sha256": hashlib.sha256(blob).hexdigest(),
+            "X-Caption": text.replace("\n", " ")[:400].encode("ascii", "replace").decode("ascii"),
+        })
+        log(f"job {job_id}: preview sent ({len(blob)} bytes)")
+    except Exception as exc:
+        log(f"job {job_id}: preview not sent: {exc}")
+
+
 def report(job_id, exit_code, path, error, caption):
     blob, sha, filename = b"", "", ""
     if path:
@@ -313,6 +347,9 @@ def main():
                 if reject_reason:
                     log(f"job {job['id']}: REJECTED by screening: {reject_reason}")
                     exit_code, path, error = 4, None, f"rejected by screening: {reject_reason}"
+                else:
+                    # Before the result: the broker only takes a preview for a job still running.
+                    send_preview(job["id"], path, job.get("payload", {}).get("prompt", ""))
             report(job["id"], exit_code, path, error,
                    job.get("payload", {}).get("prompt", ""))
         except Exception as exc:

@@ -1,7 +1,7 @@
 ---
 name: mesh-gen
 description: "Turn a description or an existing render into a real, watertight STL for 3D printing, via the fleet's job broker. Use this when The Boss wants an actual printable 3D model file, not a picture of one."
-version: 1.1.0
+version: 1.1.1
 author: HermesAgentV5
 license: MIT
 platforms: [linux]
@@ -14,7 +14,7 @@ prerequisites:
 
 # Mesh Generation
 
-**Version:** 1.1.0
+**Version:** 1.1.1
 
 > **Not live yet.** The mesh node (`Anvil`, IMPLEMENTATION_PLAN.md S19) has not been stood up. Until it
 > is, a mesh job is accepted by the broker and then waits for a worker that does not exist, and the
@@ -24,8 +24,10 @@ prerequisites:
 
 The fleet makes a real STL in two broker jobs: a normal render (on `Kiln`) of the object on a plain
 background, then a `mesh` job (on `Anvil`) that turns that image into a 3D mesh with TRELLIS.2 and
-repairs it into a single watertight, manifold solid. There is no other way to produce a real mesh, and
-nothing about writing OpenSCAD, "blueprints" or descriptive text produces one.
+repairs it into a single watertight, manifold solid. This is the route for organic shapes: figures,
+animals, sculpted objects. **For a functional part with real dimensions (a bracket, a box, a spacer), use
+`cad-part` instead**; it works in millimetres, which this route cannot. Either way only a real broker job
+produces a mesh: OpenSCAD source, "blueprints" or descriptive text in a reply is not one.
 
 ## How to use it
 
@@ -96,3 +98,4 @@ A failure is a real result. Report the error verbatim and stop. The common ones:
 |---|---|---|
 | 1.0.0 | 2026-09-27 | Initial version, written before `Anvil` exists and marked not-live accordingly. Documents `hermes-render-request.sh` 1.4.0's `--type mesh`, the two-job render-then-mesh shape, the S19c viability guarantee, no units, no slicing, and the real failure modes found building the repair chain. |
 | 1.1.0 | 2026-09-27 | STLs are stored on NAS2 (`Private/Hermes/Meshes`, with their repair report) and not posted to FleetOps — operator decision, same day. Added where to find them. |
+| 1.1.1 | 2026-12-22 | Corrected the claim that OpenSCAD cannot produce a real mesh. It can, through a `cad` job (`skills/cad-part`), and that is now where parts with real dimensions are sent. |
