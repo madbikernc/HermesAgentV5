@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
-# Version: 3.1.0
+# Version: 3.2.0
+#
+# 3.2.0 (2026-12-22) — added --engine yaai as a third engine: the Illustrious-XL anime
+# checkpoint YAAI_v2.0.safetensors (full fine-tune of WAI-NSFW v15, itself an Illustrious-XL
+# merge — uncensored by lineage, no abliteration step involved). Same single-checkpoint
+# CheckpointLoaderSimple graph shape as SDXL, so it reuses the SDXL branch with a different
+# ckpt_name and Illustrious-appropriate defaults. Verified end-to-end 2026-12-22: real image,
+# direct against ComfyUI on HomeD13. sdxl stays the default engine.
 #
 # 3.1.0 (HermesAgentV5 S14) — renamed from amy-generate-image.sh. Amy is retired (S8); this
 # script's own logic was already persona-agnostic (Migration Stage 3's rewrite, see 46-53 below —
@@ -26,9 +33,8 @@
 # 2.1.0 — security-review fix: --resolution now validates WIDTH/HEIGHT are
 # digits-only before they're spliced unquoted into the ComfyUI JSON workflow
 # below — a crafted value could otherwise alter the request structure.
-# hermes-render-worker.py already validates this before invoking this
-# script; checked again here too since it's also directly invokable.
-#
+#   hermes-render-worker.py — same allowlist discipline: ENGINE_RE must learn "yaai" too,
+#   or the worker rejects the payload before this script ever runs.
 # HomeD13's real ComfyUI generation step, invoked by hermes-render-worker (never
 # directly by an identity — see IMPLEMENTATION_PLAN.md §4c and skills/image-gen/SKILL.md).
 # Submits a real SDXL (default) or FLUX.2 Klein (--engine flux2) generation to ComfyUI and
@@ -37,12 +43,17 @@
 # Usage (positional): hermes-generate-image.sh "<prompt>" ["<negative prompt>"] ["<room-id>"]
 # Usage (flags, also accepted):
 #   hermes-generate-image.sh --prompt "<text>" [--style "<text>"] [--negative "<text>"]
-#                          [--resolution WxH] [--engine sdxl|flux2] [--output <ignored, cosmetic>] [--room <id>]
+#                          [--resolution WxH] [--engine sdxl|flux2|yaai] [--output <ignored, cosmetic>] [--room <id>]
 # --style text is appended to the prompt. --room/positional room-id is accepted but unused —
 # hermes-render-worker always passes it because the broker's job payload carries a room, but
 # delivery is the broker's job now (see below), not this script's. --engine is flags-only —
 # no positional equivalent, since the positional form predates FLUX.2 and SDXL stays its
 # implicit default regardless.
+#
+# Engine "yaai" (added 3.2.0): YAAI v2.0 ("Yet Another Anime Illustrious", a full fine-tune of
+# WAI-NSFW v15 — an uncensored-by-lineage Illustrious-XL anime checkpoint, 6.46GB). Prompts are
+# Danbooru-style tags on this family, and the default negative prompt below is already suitable.
+# Native resolution is up to 1536; pass --resolution beyond 1024x1024 if wanted.
 #
 # Defaults: negative prompt is a general-purpose SDXL negative prompt covering the common
 # failure modes (see DEFAULT_NEGATIVE below) — pass --negative/a second positional arg to
@@ -79,8 +90,8 @@ if [ "${1:-}" != "" ] && [[ "$1" == --* ]]; then
       --negative) NEGATIVE="$2"; shift 2 ;;
       --engine)
         ENGINE="$2"
-        [ "$ENGINE" = "sdxl" ] || [ "$ENGINE" = "flux2" ] || {
-          echo "[hermes-generate-image] ERROR: --engine must be 'sdxl' or 'flux2', got '$2'" >&2
+        [ "$ENGINE" = "sdxl" ] || [ "$ENGINE" = "flux2" ] || [ "$ENGINE" = "yaai" ] || {
+          echo "[hermes-generate-image] ERROR: --engine must be 'sdxl', 'flux2' or 'yaai', got '$2'" >&2
           exit 1
         }
         shift 2 ;;
@@ -137,6 +148,25 @@ if [ "$ENGINE" = "flux2" ]; then
     "64": {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["73", 0], "guider": ["63", 0], "sampler": ["61", 0], "sigmas": ["62", 0], "latent_image": ["66", 0]}},
     "65": {"class_type": "VAEDecode", "inputs": {"samples": ["64", 0], "vae": ["72", 0]}},
     "9": {"class_type": "SaveImage", "inputs": {"images": ["65", 0], "filename_prefix": "hermes_gen"}}
+  }
+}
+JSON
+)
+elif [ "$ENGINE" = "yaai" ]; then
+  log "Engine: yaai (YAAI v2.0, Illustrious-XL anime checkpoint)"
+  # Same graph shape as SDXL (single all-in-one checkpoint via CheckpointLoaderSimple),
+  # different ckpt_name. Illustrious-family settings: Euler, CFG ~5-6 per the model card
+  # (SDXL's 7.0 oversaturates anime checkpoints), Danbooru-style quality tags prepended.
+  WORKFLOW=$(cat <<JSON
+{
+  "prompt": {
+    "3": {"class_type": "KSampler", "inputs": {"cfg": 5.5, "denoise": 1.0, "latent_image": ["5", 0], "model": ["4", 0], "negative": ["7", 0], "positive": ["6", 0], "sampler_name": "euler", "scheduler": "normal", "seed": $RANDOM, "steps": 25}},
+    "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "YAAI_v2.0.safetensors"}},
+    "5": {"class_type": "EmptyLatentImage", "inputs": {"batch_size": 1, "height": $HEIGHT, "width": $WIDTH}},
+    "6": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["4", 1], "text": $(jq -Rn --arg t "masterpiece, best quality, amazing quality, absurdres, $PROMPT" '$t')}},
+    "7": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["4", 1], "text": $(jq -Rn --arg t "$NEGATIVE" '$t')}},
+    "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
+    "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "hermes_gen", "images": ["8", 0]}}
   }
 }
 JSON

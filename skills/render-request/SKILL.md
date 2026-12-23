@@ -1,13 +1,13 @@
 ---
 name: render-request
 description: "Submit a real image or video render to the fleet's job broker and get back a real artifact path and checksum. Use this when The Boss wants an actual image or video, not just a description of one."
-version: 1.4.2
+version: 1.5.0
 author: HermesAgentV5
 license: MIT
 platforms: [linux]
 metadata:
   hermes:
-    tags: [ComfyUI, SDXL, Wan2.1, image-generation, video-generation, job-broker, Matrix, NAS]
+    tags: [ComfyUI, SDXL, Wan2.1, Illustrious, image-generation, video-generation, job-broker, Matrix, NAS]
 prerequisites:
   commands: [curl, jq]
 ---
@@ -33,14 +33,16 @@ or the flag form:
 
 ```bash
 ~/HermesAgentV5/tools/hermes-render-request.sh --prompt "<text>" [--style "<text>"] \
-  [--negative "<text>"] [--resolution WxH] [--room <id>] [--engine sdxl|flux2]
+  [--negative "<text>"] [--resolution WxH] [--room <id>] [--engine sdxl|flux2|yaai]
 ```
 
 **`--engine` defaults to `sdxl`** — the long-proven checkpoint, unchanged. `--engine flux2` is a
 real, working alternative (FLUX.2 Klein 4B, verified end-to-end 2026-08-21: real image, 78s,
 ~7.4GB peak GPU) but is opt-in, not the default, since that verification was one synthetic test
 image, not a track record across real requests. Reach for it only when actually asked to try it or
-compare — don't switch a normal request to it unprompted.
+compare — don't switch a normal request to it unprompted. `--engine yaai` (added 2026-12-22) is
+the YAAI v2.0 Illustrious-XL anime checkpoint (Danbooru-style tag prompts, native sizes to 1536,
+verified end-to-end 2026-12-22) — also opt-in, same rule.
 
 Video (Stage 6, 2026-08-09 — Wan2.1 T2V 1.3B, 832x480, ~24fps .webm):
 
@@ -118,6 +120,7 @@ archive above is the real, working answer.
 |---|---|---|
 | 1.4.1 | 2026-08-30 | HermesAgentV5 consolidation: author: field and in-body usage-example paths repointed from HermesAgentV4 to HermesAgentV5. |
 | 1.4.2 | 2026-12-05 | NAS2 moved the image archive out of `PMoney/Private/Hermes/Images` to its own top-level `Hermes` share. Updated the "finding a render from a past turn" lookup command from `/mnt/nas2-hermes-backup/Private/Hermes/Images/` to the new dedicated mount, `/mnt/nas2Hermes/Images/`. |
+| 1.5.0 | 2026-12-22 | Documented `--engine yaai` (YAAI v2.0 Illustrious-XL anime checkpoint; `hermes-generate-image.sh` 3.2.0, `hermes-render-worker.py` 1.8.0, `hermes-render-request.sh` 1.5.0) — verified end-to-end 2026-12-22, opt-in like flux2, sdxl stays the default. |
 | 1.0.0 | 2026-08-01 | Initial version. `tools/hermes-render-request.sh` already existed (built for Amy's own Stage 3f post-migration fix) and was already proven working end to end; this skill just makes it a real, discoverable capability for Sintra too, closing a gap where she had no verified way to produce an actual image at all. |
 | 1.1.0 | 2026-08-09 | Stage 6 (video generation): adds `--type video`/`--frames`. Real model (Wan2.1 T2V 1.3B) verified against a live Hugging Face listing and ComfyUI's own official example workflow before downloading anything; generation graph verified field-by-field against the live ComfyUI instance's `/object_info` schema. Verified end to end through the real broker, not just directly against ComfyUI — see `IMPLEMENTATION_PLAN.md` §6 Stage 6 for the full account. |
 | 1.2.0 | 2026-08-10 | Direct question ("what is the longest video that can be made") led to real frame-count-vs-time measurement: 33/65/121 frames took ~4/~9/~24 min, an accelerating (not linear) cost curve. 121 frames (~1415s) exceeded the then-current 1200s worker timeout — raised to 1800s, with the poll budgets here and in `hermes-generate-video.sh` raised to match. Documented 121 frames (~5s) as the confirmed practical maximum; going meaningfully beyond it is unverified. |

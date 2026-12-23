@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-22) — ENGINE_RE learns "yaai": hermes-generate-image.sh 3.2.0 gained the
+# YAAI v2.0 Illustrious-XL anime checkpoint as a third engine. Same allowlist-regex discipline;
+# no other behaviour change (sdxl stays the default, flux2 unchanged).
 #
 # 1.7.0 (2026-09-27, HermesAgentV5 S19b, pre-node) — two additions for the `mesh` worker on Anvil:
 # payload `source_job` (the render job whose image becomes the mesh) passes through as
@@ -102,7 +106,8 @@ RESOLUTION_RE = re.compile(r"^\d{2,5}x\d{2,5}$")
 FRAMES_RE = re.compile(r"^\d{1,4}$")
 # V4: same allowlist discipline, for amy-generate-image.sh's new --engine flag
 # (IMPLEMENTATION_PLAN.md §6 Stage 3/6 — SDXL stays the default, flux2 is opt-in).
-ENGINE_RE = re.compile(r"^(sdxl|flux2)$")
+# 1.8.0: "yaai" joined (YAAI v2.0 Illustrious-XL anime checkpoint, see the script's header).
+ENGINE_RE = re.compile(r"^(sdxl|flux2|yaai)$")
 # S19: a mesh job names the render job whose image it turns into a mesh. Same charset the broker
 # itself enforces on job ids (hermes-broker.py JOB_ID_RE).
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")

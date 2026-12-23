@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Version: 1.4.0
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-22) — --engine learns "yaai" (YAAI v2.0 Illustrious-XL anime checkpoint,
+# hermes-generate-image.sh 3.2.0 / hermes-render-worker.py 1.8.0). Passthrough only; render
+# stays the default engine.
 #
 # 1.4.0 (2026-09-27, HermesAgentV5 S19b, pre-node) — `--type mesh`. TRELLIS.2 is image-to-3D, so a
 # mesh job carries `source_job` (a finished render job) rather than an image: with --source-job the
@@ -44,7 +48,7 @@
 # Usage (flags, matching amy-generate-image.sh's syntax so nothing new has to be guessed):
 #   hermes-render-request.sh --prompt "<text>" [--style "<text>"] [--negative "<text>"]
 #                             [--resolution WxH] [--room <id>] [--type render|video|mesh] [--frames N]
-#                             [--engine sdxl|flux2] [--source-job <render-job-id>] [--keep-largest]
+#                             [--engine sdxl|flux2|yaai] [--source-job <render-job-id>] [--keep-largest]
 #
 # Room defaults to FleetOps (!dWwEG90OYi7hvMugzS:spark) — the broker delivers there as itself,
 # never as the calling persona (IMPLEMENTATION_PLAN.md §4c point 3).
@@ -82,8 +86,8 @@ if [ "${1:-}" != "" ] && [[ "$1" == --* ]]; then
       --frames) FRAMES="$2"; shift 2 ;;
       --engine)
         ENGINE="$2"
-        [ "$ENGINE" = "sdxl" ] || [ "$ENGINE" = "flux2" ] || {
-          echo "[hermes-render-request] ERROR: --engine must be 'sdxl' or 'flux2', got '$2'" >&2
+        [ "$ENGINE" = "sdxl" ] || [ "$ENGINE" = "flux2" ] || [ "$ENGINE" = "yaai" ] || {
+          echo "[hermes-render-request] ERROR: --engine must be 'sdxl', 'flux2' or 'yaai', got '$2'" >&2
           exit 1
         }
         shift 2 ;;
@@ -91,7 +95,7 @@ if [ "${1:-}" != "" ] && [[ "$1" == --* ]]; then
     esac
   done
   [ -n "$STYLE" ] && PROMPT="$PROMPT, $STYLE"
-  : "${PROMPT:?usage: hermes-render-request.sh --prompt \"<text>\" [--style ...] [--negative ...] [--room ...] [--resolution WxH] [--type render|video|mesh] [--frames N] [--engine sdxl|flux2] [--source-job ID] [--keep-largest]}"
+  : "${PROMPT:?usage: hermes-render-request.sh --prompt \"<text>\" [--style ...] [--negative ...] [--room ...] [--resolution WxH] [--type render|video|mesh] [--frames N] [--engine sdxl|flux2|yaai] [--source-job ID] [--keep-largest]}"
 else
   PROMPT="${1:?usage: hermes-render-request.sh <prompt> [negative prompt] [room-id]}"
   NEGATIVE="${2:-$DEFAULT_NEGATIVE}"

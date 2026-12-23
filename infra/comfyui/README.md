@@ -1,6 +1,6 @@
 # ComfyUI setup — recreate checklist
 
-**Version:** 2.2.0
+**Version:** 2.3.0
 
 Ordered steps to stand up HomeD13's image-generation stack (originally Phase 9). For the full narrative —
 why ComfyUI/SDXL over the alternatives, the reasoning behind the firewall approach — see
@@ -152,6 +152,32 @@ own internal poll ceiling raised in step (1200 tries × 2s = 40min, kept safely 
 timeout so that timeout — not a premature local giveup — is what actually bounds a real job) and
 `hermes-render-request.sh`'s client-side poll budget raised to match (360 tries × 5s = 1800s).
 
+## 8. Anime checkpoint (2026-12-22) — YAAI v2.0, Illustrious-XL
+
+Third engine for `tools/hermes-generate-image.sh` (`--engine yaai`, script 3.2.0): the YAAI v2.0
+("Yet Another Anime Illustrious") checkpoint — a full fine-tune of WAI-NSFW v15, itself an
+Illustrious-XL (SDXL-anime-family) merge. Uncensored by lineage/training, no abliteration step
+involved — "abliterated" is an LLM-refusal-direction term and doesn't really apply to diffusion
+checkpoints; this family is simply trained without that filtering. Same single-checkpoint
+`CheckpointLoaderSimple` graph shape as SDXL, so it slots into the existing service unchanged.
+Danbooru-style tag prompting, Euler, CFG ~5-6 per the model card, native sizes to 1536.
+
+Download (6.46 GB, sha256 `ee543de21469f961d4b7e20b91a4f0d7d0c5d1a9582efd7fd90c106edda3a8cb`,
+mirrored on Hugging Face since CivitAI needs an account/API key):
+
+```bash
+curl -fL -o /opt/comfyui/models/checkpoints/YAAI_v2.0.safetensors \
+  "https://huggingface.co/troro/test2025-06-28/resolve/main/yaaiYetAnotherAnimeIllustrious_v20.safetensors"
+sha256sum /opt/comfyui/models/checkpoints/YAAI_v2.0.safetensors   # must match the hash above
+```
+
+Note the disk cost: this checkpoint (~6.5GB on disk, ~6.8GB resident in VRAM like SDXL) joins
+SDXL base, Juggernaut-XL, FLUX.2 Klein and the Wan2.1 stack on the same 12GB card. VRAM holds
+one big checkpoint at a time — ComfyUI's internal model manager evicts/reloads on engine switch
+(measured behaviour since Stage 6, §7), so an engine switch mid-session pays a cold-load (~13s).
+The `comfyui-warmup.sh` ExecStartPost still warms SDXL only — a yaai job right after a service
+restart pays the cold-load itself; acceptable, SDXL remains the default engine.
+
 ## History: the VRAM dual-mode swap (superseded by Stage 3, no longer operative)
 
 **This section describes a real bug from when this node also ran a reasoning model (`llama-amy-core`,
@@ -182,3 +208,4 @@ curl -s -X POST http://<homed13-LAN-IP>:8188/free -H "Content-Type: application/
 | 2.0.0 | 2026-07-31 | **Reversal.** Migration Stage 3 removed the reasoning model this node used to share the GPU with, so the VRAM dual-mode swap section is no longer operative — marked as history rather than left to be found wrong later (§7 standing rule). Added §4: the checkpoint now stays resident, warmed at startup by the new `comfyui-warmup.sh` via `ExecStartPost`. |
 | 2.1.0 | 2026-08-09 | Added §7: Stage 6 video generation (Wan2.1 T2V 1.3B), native ComfyUI support, exact model filenames/sizes verified against a live Hugging Face listing, node graph verified against the live `/object_info` schema. Real finding: the resident SDXL checkpoint does not coexist with the video model on this 12GB card — ComfyUI's own internal model manager evicts it automatically (no manual coordination needed), confirmed from real `nvidia-smi` and journal output, not assumed. Real generation time recorded: 3m33s direct, 3m55s through the full broker round-trip. |
 | 2.2.0 | 2026-08-10 | Direct question ("what is the longest video that can be made") answered with real measurement, not assumption: 33/65/121-frame runs took ~4/~9/~24 min — an accelerating cost curve, not linear. 121 frames (1415s) exceeded the original 1200s `JOB_TIMEOUT`, a real bug that would have silently killed a legitimate ~5s generation through the real pipeline — raised to 1800s with matching poll-budget increases in `hermes-generate-video.sh` and `hermes-render-request.sh`. Documented 121 frames (~5s) as the confirmed practical maximum. |
+| 2.3.0 | 2026-12-22 | Added §8: YAAI v2.0 Illustrious-XL anime checkpoint as the third engine (`--engine yaai`, `hermes-generate-image.sh` 3.2.0 / `hermes-render-worker.py` 1.8.0). Download URL + sha256 recorded, disk/VRAM cost noted, warmup still SDXL-only. |

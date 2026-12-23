@@ -1,13 +1,13 @@
 ---
 name: image-gen
 description: "Request a render from the fleet's job broker and get back a real artifact path and checksum. Use this for an actual delegated rendering request in this fleet, not general ComfyUI workflow work."
-version: 2.3.1
+version: 2.4.0
 author: HermesAgentV5
 license: MIT
 platforms: [linux]
 metadata:
   hermes:
-    tags: [ComfyUI, SDXL, image-generation, Matrix, job-broker]
+    tags: [ComfyUI, SDXL, Illustrious, image-generation, Matrix, job-broker]
 prerequisites:
   commands: [curl, jq]
 ---
@@ -47,11 +47,13 @@ or the flag form:
 
 ```bash
 ~/HermesAgentV5/tools/hermes-render-request.sh --prompt "<text>" [--style "<text>"] \
-  [--negative "<text>"] [--resolution WxH] [--room <id>] [--engine sdxl|flux2]
+  [--negative "<text>"] [--resolution WxH] [--room <id>] [--engine sdxl|flux2|yaai]
 ```
 
 `--engine` defaults to `sdxl` (unchanged, long-proven). `--engine flux2` is real and verified
-end-to-end (2026-08-21) but opt-in — reach for it only when actually asked, not by default.
+end-to-end (2026-08-21) but opt-in — reach for it only when asked, not by default. `--engine
+yaai` (added 2026-12-22) is the YAAI v2.0 Illustrious-XL anime checkpoint — Danbooru-style tag
+prompts, native sizes up to 1536, verified end-to-end 2026-12-22 — also opt-in, same rule.
 
 Same syntax as the old script, deliberately — nothing new to guess. Room defaults to
 `FleetOps` (`!dWwEG90OYi7hvMugzS:spark`); the broker delivers there as itself, never as you, so
@@ -82,6 +84,7 @@ to `hermes-render-worker`, not to you.
 | Version | Date | Change |
 |---|---|---|
 | 2.3.1 | 2026-08-30 | HermesAgentV5 consolidation: author: field and in-body usage-example paths repointed from HermesAgentV4 to HermesAgentV5. |
+| 2.4.0 | 2026-12-22 | Documented `--engine yaai` (YAAI v2.0 Illustrious-XL anime checkpoint; `hermes-generate-image.sh` 3.2.0, `hermes-render-worker.py` 1.8.0, `hermes-render-request.sh` 1.5.0) — verified end-to-end 2026-12-22, opt-in like flux2, sdxl stays the default. |
 | 1.0.0 | 2026-07-28 | Initial version, written after `tools/amy-generate-image.sh` was built and verified end to end (Phase 10) — manual invocation confirmed the full swap-generate-swap-deliver sequence works on the first try. |
 | 1.1.0 | 2026-07-28 | Noted the NAS2 archive copy added to the script (best-effort, non-fatal) — every generated image now also lands in `PMoney/Private/Hermes/Images`. |
 | 1.2.0 | 2026-07-28 | Documented the flag-style syntax and symlinked paths added after a real recurrence of the fake-tool fabrication incident (see `IMPLEMENTATION_PLAN.md` §3h). Added an explicit rule against writing a placeholder replacement when the real script fails. |
