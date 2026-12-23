@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
-# Version: 3.7.0
+# Version: 3.8.0
+#
+# 3.8.0 (2026-12-22) — A unit that is disabled and not running is no longer restarted. `systemctl
+# restart` STARTS a stopped unit, and the lists below still name units retired on Spark1/Spark2
+# (llama-dispatch, hermes-dispatch, hermes-router, llama-omni). Found right after merging
+# HermesAgentV7 §3d's code: that pull would have started Spark1's old hermes-dispatch, a second classifier
+# competing with Spark0's live one, and llama-dispatch, whose memory use blocked GLM's restart on
+# 2026-12-15. Same principle hermes-node-health.py 1.4.0 already follows: disabled is not broken.
+# Also mapped hermes_cad_common.py to the two services that import it.
 #
 # 3.7.0 (2026-12-22, HermesAgentV7 §3d) — HomeD13's stack gains hermes-cad-worker.service, only where
 # that unit is installed, so a pull that lands before the worker is set up restarts nothing new.
@@ -213,9 +221,9 @@ declare -A SERVICE_PATHS=(
   [hermes-buzz.service]="tools/hermes-buzz.py tools/hermes-buzz-wrapper.sh infra/hermes-buzz/"
   [hermes-memory.service]="tools/hermes-memory.py infra/hermes-memory/"
   [hermes-router.service]="tools/hermes-router.py tools/hermes-router-wrapper.sh tools/hermes_alert_common.py tools/hermes_egress_guard.py tools/hermes_usage_log.py infra/hermes-router/"
-  [hermes-dispatch.service]="tools/hermes-dispatch.py tools/hermes_conversation_common.py infra/hermes-dispatch/"
+  [hermes-dispatch.service]="tools/hermes-dispatch.py tools/hermes_cad_common.py tools/hermes_conversation_common.py infra/hermes-dispatch/"
   [hermes-presenter.service]="tools/hermes-presenter.py tools/hermes_conversation_common.py infra/hermes-presenter/"
-  [hermes-media.service]="tools/hermes-media.py tools/hermes_conversation_common.py infra/hermes-media/"
+  [hermes-media.service]="tools/hermes-media.py tools/hermes_cad_common.py tools/hermes_conversation_common.py infra/hermes-media/"
   [llama-omni.service]="infra/hermes-omni/"
   [llama-muse.service]="infra/hermes-muse/"
 )
@@ -293,10 +301,26 @@ check_luks_mount() {
   fi
 }
 
+# True if a unit is deliberately off: disabled (or masked, or gone) AND not running. $1 is the unit,
+# the rest is a command prefix for reaching its node (`env` locally, `ssh <alias>` remotely). An empty
+# answer (SSH down) is not "retired": the restart below then fails and says so, as it always did.
+unit_retired() {
+  local svc="$1" enabled; shift
+  enabled="$("$@" systemctl is-enabled "$svc" 2>/dev/null || true)"
+  case "$enabled" in
+    disabled|masked|masked-runtime|not-found) ! "$@" systemctl is-active --quiet "$svc" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+
 restart_unit() {
   local svc="$1"
   if ! service_touched "$svc"; then
     log "SKIPPED $svc: nothing in its own mapped paths changed between $DIFF_SINCE and $DIFF_TO"
+    return 0
+  fi
+  if unit_retired "$svc" env; then
+    log "SKIPPED $svc: disabled and not running -- restarting would start it"
     return 0
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -316,6 +340,12 @@ restart_spark2_unit() {
   local svc="$1"
   if ! service_touched "$svc"; then
     log "SKIPPED $svc: nothing in its own mapped paths changed between $DIFF_SINCE and $DIFF_TO"
+    return 0
+  fi
+  local -a reach=(ssh "$SPARK2_SSH")
+  [ "$RUN_LOCAL_SPARK2" -eq 1 ] && reach=(env)
+  if unit_retired "$svc" "${reach[@]}"; then
+    log "SKIPPED spark-2:$svc: disabled and not running -- restarting would start it"
     return 0
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
