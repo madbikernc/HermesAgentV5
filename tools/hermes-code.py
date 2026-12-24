@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.3.1
+#
+# 1.3.1 (2026-12-24) — 1.3.0's own startup banner was missed: still hardcoded "model=coder" in its
+# log line, found live after the fleet-health check that deployed 1.3.0 for real. Cosmetic only
+# (never fed into an API call) — "model=coder" -> "model=polymath".
 #
 # 1.3.0 (2026-12-22) — Direct operator request, fleet-wide role-naming honesty pass: `coder` was
 # a legacy V5 alias onto the shared GLM-5.3-Flash TP2 backend, now renamed `polymath`
@@ -218,7 +222,7 @@ def process_one():
 def main():
     if not BUZZ_TOKEN or not MEMORY_TOKEN:
         sys.exit("BUZZ_TOKEN and MEMORY_TOKEN are required")
-    log(f"watching Buzz topic 'code', polling every {POLL_SECONDS}s, model=coder (text-only, no tool access)")
+    log(f"watching Buzz topic 'code', polling every {POLL_SECONDS}s, model=polymath (text-only, no tool access)")
     while True:
         try:
             did_work = process_one()
