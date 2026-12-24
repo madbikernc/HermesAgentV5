@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.0.1
 #
+# 1.0.1 (2026-12-23) — cad_preview's own docstring still named the design-writer backend "coder",
+#   the pre-rename name (CLAUDE.md 1.66.0: dispatcher.py's "coder" renamed "polymath" fleet-wide).
+#   This string ships straight to every MCP client as part of this server's tool definitions, so a
+#   client reading it would have been told to check against a role name the dispatcher now rejects
+#   outright. Corrected to "polymath". Found auditing the fleet's MCP servers for stale role names.
 # 1.0.0 (2026-12-22, HermesAgentV7 IMPLEMENTATION_PLAN.md §3d) — initial version, direct operator
 # request: every OpenCode harness (PMWin11, PMWin11-2, HomeNUC) can ask for a 3D-printable part.
 # Same transport as hermes-rag-mcp.py and hermes-status-mcp.py: stdio over SSH to Spark1, so no new
@@ -134,7 +139,7 @@ def cad_result(job_id: str, wait_seconds: int = 120) -> dict:
           structured_output=False)
 def cad_preview(job_id: str) -> Image:
     """The finished part's preview image (four views). Only for a model that can see images: the
-    fleet's coder role is text-only, and the user already has this picture in FleetOps and on NAS2."""
+    fleet's polymath role is text-only, and the user already has this picture in FleetOps and on NAS2."""
     if cad_job(job_id)["state"] != "done":
         raise ToolError("the part is not finished; call cad_result first")
     return Image(data=broker(f"/jobs/{job_id}/preview"), format="png")

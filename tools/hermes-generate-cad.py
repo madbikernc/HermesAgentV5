@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
-# Version: 1.0.1
+# Version: 1.0.2
 #
+# 1.0.2 (2026-12-23) — CAD_MODEL's default was still "coder", the pre-rename name for this backend
+#   (CLAUDE.md 1.66.0/1.66.1: dispatcher.py's GLM_ALIASES removed outright, "coder" renamed
+#   "polymath" everywhere else). Never actually hit live traffic — this feature is still gated off
+#   by CAD_ENABLED and the worker was never deployed (infra/hermes-cad/README.md's own "not
+#   deployed" status) — but every design/fix call would have gotten a clean 400 the moment it was.
+#   Found auditing MCP servers for stale role names; default corrected to "polymath", comments too.
 # 1.0.1 (2026-12-22) — the preview render reliably segfaulted inside the sandbox on HomeD13 (real
 #   NVIDIA GPU, glvnd finds its EGL/GBM vendor library under the read-only /usr bind but the
 #   sandboxed /dev has no /dev/dri for it to probe): sandbox() now blanks
@@ -14,11 +20,11 @@
 # failure, and no file means no success.
 #
 # A description becomes a dimensioned, printable STL:
-#   1. `coder` (Polymath) writes one self-contained OpenSCAD file
+#   1. `polymath` writes one self-contained OpenSCAD file
 #   2. OpenSCAD renders it, sandboxed (below); any warning is a failure (--hardwarnings), because
 #      OpenSCAD otherwise "succeeds" on an undefined variable and quietly drops the geometry
 #   3. hermes-mesh-verify.py — the same independent check every mesh STL has to pass
-#   4. a failure in 2-3 goes back to `coder` with the real error, up to CAD_MAX_ATTEMPTS
+#   4. a failure in 2-3 goes back to `polymath` with the real error, up to CAD_MAX_ATTEMPTS
 #   5. OpenSCAD renders a four-view preview of the *verified STL*, not of the source
 #   6. `observer` compares that preview with the request — once per job, last, because waking it on
 #      Spark0 can displace Author. Advisory: it never fails a job, and it is reported in the
@@ -41,8 +47,8 @@
 #   CAD_OUTPUT_MOUNT    if set, must be a live mount point — otherwise a dropped NFS mount would
 #                       leave STLs on the local disk under a path that looks like NAS2
 #   CAD_WORK_DIR        default ~/hermes-cad-out
-#   CAD_MODEL           default coder
-#   CAD_MAX_ATTEMPTS    default 3 — `coder` calls per job
+#   CAD_MODEL           default polymath
+#   CAD_MAX_ATTEMPTS    default 3 — `polymath` calls per job
 #   CAD_RENDER_TIMEOUT  default 120 (seconds, per OpenSCAD run)
 #   CAD_REVIEW          default 1 — 0 skips the observer call
 # Usage: hermes-generate-cad.py --prompt "<part>"
@@ -73,11 +79,11 @@ ROUTER_URL = os.environ.get("ROUTER_URL", "http://10.129.1.14:8080").rstrip("/")
 CAD_OUTPUT_DIR = os.environ.get("CAD_OUTPUT_DIR", "")
 CAD_OUTPUT_MOUNT = os.environ.get("CAD_OUTPUT_MOUNT", "")
 CAD_WORK_DIR = Path(os.environ.get("CAD_WORK_DIR", str(Path.home() / "hermes-cad-out")))
-CAD_MODEL = os.environ.get("CAD_MODEL", "coder")
+CAD_MODEL = os.environ.get("CAD_MODEL", "polymath")
 CAD_MAX_ATTEMPTS = int(os.environ.get("CAD_MAX_ATTEMPTS", "3"))
 CAD_RENDER_TIMEOUT = int(os.environ.get("CAD_RENDER_TIMEOUT", "120"))
 CAD_REVIEW = os.environ.get("CAD_REVIEW", "1") == "1"
-# The dispatcher allows a coder call 8s, then retries it once at 120s; wait out both.
+# The dispatcher allows a polymath call 8s, then retries it once at 120s; wait out both.
 MODEL_TIMEOUT = 150
 # Observer is on-demand: up to ~150s to wake, then the call itself.
 REVIEW_TIMEOUT = 280

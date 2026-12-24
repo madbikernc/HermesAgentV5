@@ -1,9 +1,9 @@
 # hermes-cad — recreate checklist
 
-**Version:** 1.0.0
+**Version:** 1.0.1
 
 Printable CAD parts from a description (`HermesAgentV7/IMPLEMENTATION_PLAN.md` §3d is the design; this
-is the recipe). A `cad` broker job runs on HomeD13: `coder` writes OpenSCAD, OpenSCAD renders it in a
+is the recipe). A `cad` broker job runs on HomeD13: `polymath` writes OpenSCAD, OpenSCAD renders it in a
 sandbox, `hermes-mesh-verify.py` checks the STL, `observer` reviews a preview. CPU only.
 
 **Status: built and tested off-fleet, not deployed.** The chat side is off until `CAD_ENABLED=1` (§4)
@@ -147,9 +147,9 @@ differs from the live one, so HomeNUC needs it added by hand. `CAD_ENABLED` is n
 
 - **A changed part is redesigned from its description, not edited.** "Make it 5 mm wider" works, but
   details nobody specified may move. For a precise edit, change the `.scad` in `Source`.
-- **`coder` calls over 8 s run twice.** `dispatcher.py` gives GLM roles an 8 s first try, then one
+- **`polymath` calls over 8 s run twice.** `dispatcher.py` gives `polymath` an 8 s first try, then one
   120 s retry, so nearly every CAD call abandons its first try. Each also counts one failure toward
-  the rank0 alert until the retry succeeds. That is existing behaviour for every long `coder` call;
+  the rank0 alert until the retry succeeds. That is existing behaviour for every long `polymath` call;
   it is not changed here.
 - **The media agent handles one request at a time.** An image request made in chat during a chat CAD
   job waits. OpenCode and command-line jobs go straight to the broker and do not block it.
@@ -165,8 +165,8 @@ python3 infra/hermes-cad/tests/test_cad.py
 ```
 
 Runs real OpenSCAD in the real sandbox, and the real broker, worker, client and (where the `mcp`
-package is installed) MCP server on loopback. `coder`, `observer`, Matrix and hermes-memory are faked,
-so model quality is **not** covered. That is `tools/hermes-cad-eval.py`, against the live backend:
+package is installed) MCP server on loopback. `polymath`, `observer`, Matrix and hermes-memory are
+faked, so model quality is **not** covered. That is `tools/hermes-cad-eval.py`, against the live backend:
 
 ```bash
 python3 tools/hermes-cad-eval.py --endpoint http://10.129.1.15:8020
@@ -177,3 +177,4 @@ python3 tools/hermes-cad-eval.py --endpoint http://10.129.1.15:8020
 | Version | Date | Change |
 |---|---|---|
 | 1.0.0 | 2026-12-22 | Initial version, written with the code and before any deployment. |
+| 1.0.1 | 2026-12-23 | Corrected every `coder` reference to `polymath` — stale from before `dispatcher.py`'s 2.0.0 rename (`CLAUDE.md` 1.66.0); `CAD_MODEL`'s own default in `hermes-generate-cad.py` had the identical staleness, fixed in the same pass. Found auditing the fleet's MCP servers for deprecated role names; this feature is still gated off and undeployed, so there was no live impact. |

@@ -14,7 +14,7 @@ Environment="WORKER_NAME=homed13-cad"
 Environment="JOB_TYPE=cad"
 Environment="GENERATE_SCRIPT=/home/pmoney/HermesAgentV5/tools/hermes-generate-cad.py"
 Environment="POLL_SECONDS=10"
-# Worst case: three 130s coder calls, three 120s renders, a 120s preview, a 280s observer call.
+# Worst case: three 130s polymath calls, three 120s renders, a 120s preview, a 280s observer call.
 # Must stay under the broker's fleet-wide BROKER_LEASE_SECONDS (2400).
 Environment="JOB_TIMEOUT=1500"
 Environment="ROUTER_URL=http://10.129.1.14:8080"
