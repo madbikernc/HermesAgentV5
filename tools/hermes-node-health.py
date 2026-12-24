@@ -1,5 +1,34 @@
 #!/usr/bin/env python3
-# Version: 1.9.1
+# Version: 1.10.0
+#
+# 1.10.0 (2026-12-24) — Direct operator request, prompted by a real incident the same day: a repo
+# sync pass across all four fleet nodes found Spark1's `hermes-generate-cad.py` carrying an
+# independent, conflicting live edit of the exact fix a separate session had just committed, and
+# Spark1's `hermes-model-wake-worker.py` silently reverted to a dead `"super"` reference a prior
+# commit had already removed — neither visible anywhere until an operator asked for a manual audit.
+# New `_git_sync_checks()`, called from section_identity(): for each configured `git_repos` entry,
+# `git fetch` then report (a) HEAD vs `origin/<branch>` — ahead/behind commit counts, `warn` past
+# `max_commits_behind` (default 3) or if any local commits are unpushed; (b) working-tree content
+# vs `origin/<branch>` via `git diff --name-only origin/<branch>` (comparing file *content*
+# directly against the branch tip, deliberately not `git status`/bare `HEAD` — this project's own
+# normal workflow is live-edit-then-commit-later, so a HEAD-behind-but-content-already-matching
+# checkout, the common case found while resolving today's incident, must read clean, not warn).
+# Both checks are `warn`, never `critical` — drift here is a thing to look at, not an outage, and
+# it's often legitimate in-progress work (confirmed today: HomeD13's staged ComfyUI/image-gen
+# changes genuinely differ from origin and should keep showing up here, same as a stray edit
+# would — this check reports facts, judging "WIP" vs "problem" is left to whoever reads it). A
+# fetch failure (no network, no auth) reports `unknown`, matching every other network-dependent
+# probe in this file; a configured path that isn't a git checkout reports `warn`. Shipped with
+# `git_repos` defaulting to this fleet's one real checkout (`~/HermesAgentV5`, confirmed present
+# on all four current nodes before shipping this default, same bar DEFAULT_CONFIG's
+# `benign_failed_units` default was held to at 1.6.0/1.8.0) — a node without it can set
+# `git_repos: []` to opt out, same shape `cron_patterns: []` already established for Amy's case at
+# 1.1.2. Flows through unmodified: hermes-fleet-health.py's `_identity_failed_checks()` and
+# hermes-fleetops-ui.py's `_report_failed_checks()`/`render_fleet_failed_checks()` already iterate
+# every section's checks generically, so a warn here reaches the fleetops /status page's "Failed
+# health checks" table with no change needed in either file. No existing test suite for this file
+# to extend (same note as every prior entry that's touched it). Benchmark-evaluation call: not
+# needed — a health-check addition to an existing specialist, no model-role capability touched.
 #
 # 1.9.1 (2026-12-22) — Same work as 1.9.0: added an opt-in `model_name` passthrough on a
 # `services` config entry, for fleetops-ui's new "models loaded/active" table. Needed because
@@ -271,6 +300,10 @@ DEFAULT_CONFIG = {
         r"^snap\.firmware-updater\.",
         r"^update-notifier-(crash|livepatch|release)\.service$",
     ],
+    "git_repos": [
+        {"name": "HermesAgentV5", "path": "~/HermesAgentV5", "branch": "master",
+         "max_commits_behind": 3, "fetch": True},
+    ],
 }
 
 
@@ -360,6 +393,8 @@ def section_identity(cfg):
     env = cfg.get("operational_environment") or "not configured"
     checks.append(check("Operational environment", "ok" if cfg.get("operational_environment") else "na", env))
 
+    checks.extend(_git_sync_checks(cfg))
+
     return {
         "checks": checks,
         "hostname": hostname,
@@ -393,6 +428,75 @@ def _detect_hardware_model():
             if lines:
                 return lines[0]
     return None
+
+
+def _git_sync_checks(cfg):
+    """Per configured `git_repos` entry: is this checkout's HEAD and working-tree content in sync
+    with `origin/<branch>`? Deliberately content-based (git diff against the branch tip), not a
+    bare `git status`/HEAD comparison -- this project's normal workflow edits a live file first and
+    commits later, so a checkout that's a few commits behind HEAD but whose file content already
+    matches origin's tip must read clean, not warn. What it does report, by design: a real content
+    difference (a conflicting concurrent edit, a stale revert, legitimate uncommitted WIP -- all
+    three happened on this fleet the same day this check was written) and a HEAD that's genuinely
+    behind by more than routine daily lag."""
+    checks = []
+    if not which("git"):
+        if cfg.get("git_repos"):
+            checks.append(check("Git repo sync", "na", "git not installed on this platform"))
+        return checks
+
+    for repo in cfg.get("git_repos", []):
+        name = repo.get("name") or repo.get("path", "?")
+        path = Path(repo.get("path", "")).expanduser()
+        branch = repo.get("branch", "master")
+
+        if not (path / ".git").exists():
+            checks.append(check(f"Git repo: {name}", "warn", "not a git checkout",
+                                 f"configured path {path} has no .git"))
+            continue
+
+        if repo.get("fetch", True):
+            _, fetch_rc = run(["git", "-C", str(path), "fetch", "--quiet", "origin", branch], timeout=20)
+            if fetch_rc != 0:
+                checks.append(check(f"Git HEAD sync: {name}", "unknown", "fetch failed",
+                                     f"could not fetch origin/{branch} in {path} — network or auth issue"))
+                continue
+
+        out, rc = run(["git", "-C", str(path), "rev-list", "--left-right", "--count",
+                        f"HEAD...origin/{branch}"], timeout=10)
+        parts = out.split() if rc == 0 else []
+        if len(parts) != 2 or not all(p.isdigit() for p in parts):
+            checks.append(check(f"Git HEAD sync: {name}", "unknown", "could not compare HEAD",
+                                 f"is origin/{branch} a valid ref in {path}?"))
+        else:
+            ahead, behind = int(parts[0]), int(parts[1])
+            max_behind = repo.get("max_commits_behind", 3)
+            if behind > max_behind:
+                checks.append(check(f"Git HEAD sync: {name}", "warn",
+                                     f"{behind} commit(s) behind origin/{branch}",
+                                     f"{ahead} ahead, {behind} behind — `git pull --ff-only` in {path}"))
+            elif ahead:
+                checks.append(check(f"Git HEAD sync: {name}", "warn",
+                                     f"{ahead} unpushed commit(s)",
+                                     f"HEAD has {ahead} commit(s) not on origin/{branch} yet"))
+            else:
+                checks.append(check(f"Git HEAD sync: {name}", "ok", f"up to date with origin/{branch}"))
+
+        diff_out, diff_rc = run(["git", "-C", str(path), "diff", "--name-only", f"origin/{branch}"],
+                                 timeout=10)
+        if diff_rc != 0:
+            checks.append(check(f"Git working tree: {name}", "unknown", "diff failed",
+                                 f"could not diff the working tree against origin/{branch}"))
+            continue
+        files = [l for l in diff_out.splitlines() if l.strip()]
+        if files:
+            shown = ", ".join(files[:10]) + (f" (+{len(files) - 10} more)" if len(files) > 10 else "")
+            checks.append(check(f"Git working tree: {name}", "warn",
+                                 f"{len(files)} file(s) differ from origin/{branch}", shown))
+        else:
+            checks.append(check(f"Git working tree: {name}", "ok", f"matches origin/{branch}"))
+
+    return checks
 
 
 def _detect_hermes_version():
