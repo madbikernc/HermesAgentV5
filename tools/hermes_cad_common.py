@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
 #
+# 1.2.0 (2026-12-24) — `!cadkit` in chat (Fleet Tools): is_kit_request(), kit_job_prompt(), and
+#   is_cad_request() accepts it, so hermes-dispatch.py routes it to media without the classifier.
 # 1.1.0 (2026-12-24) — KIT_PREFIX and describe_kit(): a kit job (hermes-generate-cad-kit.py, sent by
 #   hermes-cad-mcp.py's cad_kit_create) returns its assembled view, inside the kit's own folder.
 # 1.0.0 (2026-12-22, HermesAgentV7 IMPLEMENTATION_PLAN.md §3d) — initial version.
@@ -51,6 +53,8 @@ def strip_prefix(text):
 
 def is_cad_request(text):
     text = text or ""
+    if is_kit_request(text):
+        return bool(kit_job_prompt(text))
     if PREFIX_RE.match(text):
         return bool(strip_prefix(text))
     if PICTURE_RE.search(text) or QUESTION_RE.match(text):
@@ -108,3 +112,21 @@ def describe_kit(artifact):
         warning = "The parts fit; the automatic review did not run on every part. Check them before printing."
     return {"path": f"{OUTPUT_LABEL}\\{folder}", "fit": fit, "review": review, "warning": warning,
             "assembled_view": view, "kit": True}
+
+
+# `!cadkit <kit file in 3D-Prints>` or `!cadkit {kit JSON}` in chat. Phone keyboards turn quotes into
+# curly ones, which JSON does not accept; a kit is never prose, so straightening them changes nothing
+# a person meant.
+KIT_CHAT_RE = re.compile(r"^\s*!cadkit\b[:,]?\s*", re.IGNORECASE)
+STRAIGHTEN = str.maketrans({"\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2018": "'", "\u2019": "'",
+                            "\u00a0": " "})
+
+
+def is_kit_request(text):
+    return bool(KIT_CHAT_RE.match(text or ""))
+
+
+def kit_job_prompt(text):
+    """The cad job prompt for a `!cadkit` message, or "" if it names no kit."""
+    body = KIT_CHAT_RE.sub("", text or "", count=1).strip().translate(STRAIGHTEN)
+    return KIT_PREFIX + body if body else ""

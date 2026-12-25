@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-# Version: 1.6.1
+# Version: 1.7.0
 #
+# 1.7.0 (2026-12-24) — `!cadkit` (hermes-generate-cad-kit.py): a kit of parts that fit together, sent
+#   as typed (never through the history rewrite, which would mangle JSON or a file name), and a
+#   reply that names the kit's folder and whether every fit check passed. Behind CAD_ENABLED.
 # 1.6.1 (2026-12-22) — Direct operator request ("Make the role names honest to current state. Stop
 # masking old names on top of new capabilities."): evaluate_image()'s own docstring still cited
 # "hermes-dispatch.py calling `super`/`coder` directly already established" as design precedent --
@@ -313,23 +316,37 @@ def submit_cad_job(prompt):
     return _post(f"{BROKER_URL}/jobs", {"type": "cad", "payload": {"prompt": prompt}}, BROKER_TOKEN)
 
 
-def finish_cad(task_id, memory_ref, job_id):
+def finish_cad(task_id, memory_ref, job_id, kit=False):
     """The cad worker's filename carries everything worth saying: <what>_<size>mm_<time>, plus
-    _review-fail or _unreviewed when the preview did not get a clean pass."""
+    _review-fail or _unreviewed when the preview did not get a clean pass. A kit's names its folder
+    (hermes_cad_common.describe_kit())."""
     status = wait_for_job(job_id)
     if status.get("state") == "dead":
+        what = "No kit was made" if kit else "No STL was made"
         publish_result(task_id, memory_ref, False,
-                       f"No STL was made: {hermes_cad_common.failure_reason(status.get('error'))[:600]}")
+                       f"{what}: {hermes_cad_common.failure_reason(status.get('error'))[:600]}")
         log(f"cad job {job_id}: dead, task {task_id!r} closed with failure")
         return
-    part = hermes_cad_common.describe(os.path.basename(status.get("artifact") or ""))
-    lines = ["Your STL is ready:", part["path"],
-             f"Size: {' x '.join(f'{v:g}' for v in part['size_mm'])} mm (X x Y x Z). Import it as "
-             "millimetres." if part["size_mm"] else "Units are millimetres."]
-    if part["warning"]:
-        lines.append(part["warning"])
-    lines.append(f"The editable .scad and the build report are in the "
-                 f"{hermes_cad_common.SUPPORT_SUBDIR} folder there.")
+    if kit:
+        found = hermes_cad_common.describe_kit(status.get("artifact"))
+        lines = ["Your kit is ready:", found["path"],
+                 "Every fit check passed." if found["fit"] == "passed" else "",
+                 "One STL per part there; print each as many times as it has copies. The "
+                 "assembled-view STL is for looking at, not printing. Units are millimetres."]
+        if found["warning"]:
+            lines.append(found["warning"])
+        lines.append(f"Each part's .scad, the assembly and the kit report are in the "
+                     f"{hermes_cad_common.SUPPORT_SUBDIR} folder there.")
+        lines = [ln for ln in lines if ln]
+    else:
+        part = hermes_cad_common.describe(os.path.basename(status.get("artifact") or ""))
+        lines = ["Your STL is ready:", part["path"],
+                 f"Size: {' x '.join(f'{v:g}' for v in part['size_mm'])} mm (X x Y x Z). Import it as "
+                 "millimetres." if part["size_mm"] else "Units are millimetres."]
+        if part["warning"]:
+            lines.append(part["warning"])
+        lines.append(f"The editable .scad and the build report are in the "
+                     f"{hermes_cad_common.SUPPORT_SUBDIR} folder there.")
     try:
         # hermes-presenter attaches this job's preview to the reply, in the room that asked.
         # Recorded before publish_result(), which is what lets the reply go out.
@@ -444,6 +461,26 @@ def process_media_request():
         return True
 
     asked = prompt
+    # A kit is sent exactly as typed: the history rewrite below exists for prose follow-ups and
+    # would mangle JSON or a file name.
+    if CAD_ENABLED and hermes_cad_common.is_kit_request(prompt):
+        kit = hermes_cad_common.kit_job_prompt(prompt)
+        if not kit:
+            publish_result(task_id, memory_ref, False, "A !cadkit message needs a kit: a .json kit file "
+                           "in the 3D-Prints share (\"!cadkit kits/lamp.json\") or the kit's JSON.")
+            ack_claim(claim_id)
+            return True
+        try:
+            job = submit_cad_job(kit)
+        except Exception as exc:
+            log(f"claim {claim_id}: cad kit submit failed: {exc} — leaving unacked for retry")
+            return True
+        set_task_state(task_id, "designing", topic="media")
+        ack_claim(claim_id)
+        log(f"claim {claim_id}: task {task_id!r} -> cad kit job {job['id']}, acked, polling")
+        finish_cad(task_id, memory_ref, job["id"], kit=True)
+        return True
+
     conv_id = hermes_conversation_common.fetch_conv_id(MEMORY_URL, MEMORY_TOKEN, task_id, memory_ref)
     history = hermes_conversation_common.fetch_history(
         MEMORY_URL, MEMORY_TOKEN, conv_id, limit=ANSWER_HISTORY_TURNS) if conv_id else []

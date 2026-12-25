@@ -1,6 +1,6 @@
 # hermes-cad — recreate checklist
 
-**Version:** 1.3.0
+**Version:** 1.4.0
 
 Printable CAD parts from a description (`HermesAgentV7/IMPLEMENTATION_PLAN.md` §3d is the design; this
 is the recipe). A `cad` broker job runs on HomeD13: `polymath` writes OpenSCAD, OpenSCAD renders it in a
@@ -129,6 +129,12 @@ On Spark0 the unit file is `hermes-dispatch-spark0.service`; use the name it is 
 Then, in **Fleet Tools**: `!cad a 20 mm cube with a 5 mm hole through it`. Expect the "routing" ack,
 then the STL's location, then its preview, all in that room.
 
+**Kits in chat:** `!cadkit kits/lamp.json` runs kit mode (§9) on a kit file already in the 3D-Prints
+share, named relative to it; `!cadkit {...}` takes the kit's JSON instead, with a phone's curly quotes
+straightened. The message is sent as typed, never through `hermes-media`'s history rewrite. The reply
+names the kit's folder and whether every fit check passed, and the assembly picture follows. A kit
+file is the easier way from a phone: write it with OpenCode (or any editor) into the share first.
+
 To turn chat off again, remove the flag from the same three.
 
 ## 5. OpenCode (PMWin11, PMWin11-2, HomeNUC)
@@ -216,8 +222,8 @@ python3 tools/hermes-cad-eval.py --endpoint http://10.129.1.15:8020 --tier hard
 ## 9. Kit mode — parts that fit together
 
 `tools/hermes-generate-cad-kit.py` designs several parts and checks that they fit. OpenCode reaches it
-through `cad_kit_create` (§5), with the kit as a JSON object; on HomeD13 it also runs from the
-command line. Chat does not reach it.
+through `cad_kit_create` (§5), with the kit as a JSON object; Fleet Tools through `!cadkit` (§4); on
+HomeD13 it also runs from the command line.
 
 ```bash
 CAD_OUTPUT_DIR=/mnt/nas2Hermes/3D-Prints CAD_OUTPUT_MOUNT=/mnt/nas2Hermes \
@@ -264,7 +270,7 @@ The kit file names the parts, where each copy sits in the assembled object, and 
   STL per part and `Source/` holding each part's `.scad`, `assembly.scad` (every copy placed, for
   viewing), `assembly.png` and `kit-report.json`. Exit 0 when every check passed, 5 when not.
 
-**From OpenCode,** `cad_kit_create` sends the kit as an ordinary `cad` job whose prompt starts `KIT `,
+**From OpenCode,** `cad_kit_create` (and from Fleet Tools, `!cadkit`, §4) sends the kit as an ordinary `cad` job whose prompt starts `KIT `,
 so the broker and worker are unchanged; `hermes-generate-cad.py` hands it to kit mode. Differences from
 the command line:
 - A ready-made `stl` must be inside the 3D-Prints share, given relative to it (for example a part from
@@ -293,3 +299,4 @@ coordinates, not angles in words).
 | 1.1.0 | 2026-12-24 | Complex parts (`hermes-generate-cad.py` 1.1.0): OpenSCAD 2026.10.11 snapshot (Manifold) under `/opt/hermes-cad`, install steps in §1; errors now quote the lines they name and locate loose pieces (§7); 5 attempts per job; eval `--tier`/`--generator` in §8; font packages in §1, named in the prompt (Noto Music for music symbols), an uninstalled font refused. Also corrected the status line, still "not deployed" though the path has been live since 2026-12-22. |
 | 1.2.0 | 2026-12-24 | §9 kit mode (`tools/hermes-generate-cad-kit.py` 1.0.0): the kit file, the checks, who is sent back to fix a misfit, the advisory Observer review of each part that fits, and the output folder. Direct operator requests. |
 | 1.3.0 | 2026-12-24 | Kit mode reachable from OpenCode: `cad_kit_create` in §5 and §9 (the `KIT ` job prompt, STLs only from inside the share, the assembled view as the artifact, a misfit delivered not failed, `KIT_SECONDS`); recipe parts checked for sitting on z = 0. Direct operator request. |
+| 1.4.0 | 2026-12-24 | Kits in Fleet Tools chat: `!cadkit` with a kit file in the share or the kit's JSON (§4, §9). Direct operator request. |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Version: 1.3.0
+# Version: 1.4.0
 #
 # Checks for the CAD path (HermesAgentV7 IMPLEMENTATION_PLAN.md §3d). Real: OpenSCAD in the real
 # sandbox, hermes-mesh-verify.py, hermes-broker.py, hermes-render-worker.py, hermes-render-request.sh,
@@ -22,6 +22,8 @@
 #                   1.3.0 | 2026-12-24 | Kit jobs (hermes-cad-mcp.py cad_kit_create): only STLs inside the share,
 #                   a misfit delivered and marked, a kit through the real broker and worker, a part built off
 #                   z = 0 told to move, and cad_kit_create over MCP where the `mcp` package is installed.
+#                   1.4.0 | 2026-12-24 | !cadkit in Fleet Tools: a kit file or curly-quoted JSON, through
+#                   the real dispatch, media and presenter code; a path outside the share is refused.
 import asyncio
 import hashlib
 import importlib.util
@@ -181,6 +183,9 @@ def requests_recognised():
                  "a red bicycle at sunset", "check the camera", "pfsense status", "the academy: a history", ""):
         assert not common.is_cad_request(text), text
     assert common.strip_prefix("!cad  a hook") == "a hook" and common.strip_prefix("CAD: a hook") == "a hook"
+    assert common.is_cad_request("!cadkit kits/lamp.json") and not common.is_cad_request("!cadkit ")
+    assert common.kit_job_prompt("!cadkit {\u201cname\u201d: 1}") == 'KIT {"name": 1}'
+    assert not common.is_kit_request("!cad a hook")
 
 
 # ---- OpenSCAD -----------------------------------------------------------------------------------
@@ -433,6 +438,28 @@ def fleet_tools_creates_and_previews():
     assert "20 x 20 x 20 mm" in answer["body"]
     assert picture["msgtype"] == "m.image" and Fake.uploads[picture["url"]].startswith(PNG)
     assert [r for r, _ in Fake.events].count("!fleetops") == 1
+
+
+def fleet_tools_kit():
+    # `!cadkit` with a kit file in the share, and with the JSON itself in phone-style curly quotes;
+    # neither goes through the history rewrite, and the reply names the kit's folder.
+    place_socket()
+    kit = kit_prompt()[len(common.KIT_PREFIX):]
+    (OUT / "kits").mkdir(exist_ok=True)
+    (OUT / "kits" / "peg.json").write_text(kit)
+    curly = "".join(("\u201c" if i % 2 == 0 else "\u201d") if c == '"' else c
+                    for i, c in enumerate(kit) for _ in [0])
+    for text in ("!cadkit kits/peg.json", "!cadkit " + curly):
+        fleet_tools_round_trip(coder=peg(9.6), text=text)
+        ack, answer, picture = room_events()
+        assert "routing this to media" in ack["body"], ack
+        lines = answer["body"].splitlines()
+        assert lines[0] == "Your kit is ready:" and "Every fit check passed." in answer["body"], answer
+        folder = lines[1].rsplit("\\", 1)[1]
+        assert (OUT / folder / "peg.stl").is_file(), lines
+        assert picture["msgtype"] == "m.image"
+    fleet_tools_round_trip(coder=peg(9.6), text="!cadkit ../outside.json")
+    assert "No kit was made" in room_events()[1]["body"], room_events()
 
 
 def fleet_tools_failure():
@@ -725,6 +752,7 @@ try:
     check("the preview route refuses wrong states, types, checksums and ids", preview_route_guarded)
     check("Fleet Tools: a message becomes an ack, the STL's location and its preview", fleet_tools_creates_and_previews)
     check("Fleet Tools: a failure is reported as one", fleet_tools_failure)
+    check("Fleet Tools: !cadkit with a kit file or curly-quoted JSON names the kit's folder", fleet_tools_kit)
     check("Fleet Tools: a lost preview does not lose the answer", lost_preview_still_answers)
     check("Fleet Tools: a slow part is not abandoned at 300 s", slow_part_not_abandoned)
     check("a NAS path is never sent through the styling model", paths_never_restyled)

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# Version: 1.13.0
+# Version: 1.14.0
+#
+# 1.14.0 (2026-12-24) — /help names `!cadkit` (kits of parts that fit together) when CAD_ENABLED.
 #
 # 1.13.0 (2026-12-22) — Direct operator request, fleet-wide role-naming honesty pass: removed the
 # /help text's "Rigorous code review" bullet advertising a "bounded, multi-round coder/coder2
@@ -527,6 +529,10 @@ if CAD_ENABLED:
         "30 x 30 mm, with 4.5 mm screw holes\"), or start with \"!cad\" to be explicit. I'll post a "
         "preview here and tell you where the STL is on NAS2. Usually minutes; best for brackets, "
         "mounts, boxes and spacers, not figures.\n"
+        "• Parts that fit together — \"!cadkit kits/lamp.json\" with a kit file in the 3D-Prints share "
+        "(or the kit's JSON after \"!cadkit\"). The fleet builds each part, checks they fit and fixes "
+        "the ones that don't; I'll tell you the kit's folder. The kit says each part's recipe, where it "
+        "goes and which parts touch (infra/hermes-cad/README.md §9).\n"
         "• Network probe"), 1)
 
 

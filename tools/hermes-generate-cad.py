@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
 #
+# 1.3.0 (2026-12-24) — a kit job may name a .json kit file inside the 3D-Prints share instead of
+#   carrying the JSON (`!cadkit kits/lamp.json` in Fleet Tools), and curly quotes are straightened.
 # 1.2.0 (2026-12-24) — a prompt starting "KIT " carries a kit, sent by hermes-cad-mcp.py's
 #   cad_kit_create, and goes to hermes-generate-cad-kit.py: OpenCode can ask for parts that fit
 #   together, through the same broker job type and worker as one part. See kit_job().
@@ -614,6 +616,16 @@ def kit_job(text):
     designs and checks it, and the job's artifact is its assembled view. A kit that still misfits is
     a delivered result, marked in its folder's name: a non-zero exit would have the broker run the
     whole kit again, up to its attempt limit."""
+    text = text.strip().translate(hermes_cad_common.STRAIGHTEN)
+    if not text.startswith("{"):
+        # A kit file already in the 3D-Prints share, named relative to it (`!cadkit kits/lamp.json`).
+        root = Path(CAD_OUTPUT_DIR).resolve()
+        where = (root / text).resolve()
+        if root not in where.parents or where.suffix.lower() != ".json" or not where.is_file():
+            log(f"FAILED: bad kit: {text[:120]!r} is neither kit JSON nor a .json kit file inside "
+                f"the 3D-Prints share, named relative to it")
+            return 2
+        text = where.read_text(encoding="utf-8", errors="replace").translate(hermes_cad_common.STRAIGHTEN)
     try:
         kit = json.loads(text)
     except ValueError as exc:
