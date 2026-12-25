@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
-# Version: 3.8.0
+# Version: 3.9.0
+#
+# 3.9.0 (2026-12-25) — Direct operator request: `--node spark0`. hermes-repo-sync.sh has passed that
+# since Spark0 joined the fleet, and this script refused it, so every pull there reported RESTART
+# FAILED and left the old code running, the `dispatch` classifier included. Spark0's list is the two
+# services that run from the checkout. Everything else there runs from /opt or a container, which a
+# pull does not change, so restarting it would only interrupt it. The full-fleet run now covers
+# Spark0 too, after spark (it needs spark's broker, Buzz and memory).
+# Also closes a hole in 3.8.0: an on-demand unit has no [Install] section, so systemd calls it
+# `static`, not `disabled`, and a pull on 2026-12-22 woke Spark2's retired llama-omni. A `static` unit
+# that is not running is now left alone as well. Tests: infra/hermes-repo-sync/tests/.
 #
 # 3.8.0 (2026-12-22) — A unit that is disabled and not running is no longer restarted. `systemctl
 # restart` STARTS a stopped unit, and the lists below still name units retired on Spark1/Spark2
@@ -177,12 +187,14 @@ set -uo pipefail
 
 PAUSE_SECONDS="${PAUSE_SECONDS:-10}"
 BROKER_URL="${BROKER_URL:-http://10.129.1.15:8100}"
-PMONEY_REPO="/home/pmoney/HermesAgentV5"
+PMONEY_REPO="${PMONEY_REPO:-/home/pmoney/HermesAgentV5}"
 HOMED13_SSH="homed13"
 SPARK2_SSH="spark2"
+SPARK0_SSH="spark0"
 FORCE=0
 DRY_RUN=0
-NODE_FILTER=""          # "" = full fleet (default, unchanged); spark|spark2|homed13 = that node only
+NODE_FILTER=""          # "" = full fleet (default, unchanged); spark|spark0|spark2|homed13 = that node only
+RUN_LOCAL_SPARK0=0      # 1 when --node spark0: restart Spark0's own services locally, no SSH
 RUN_LOCAL_SPARK2=0      # 1 when --node spark2: restart spark-2's own services locally, no SSH
 RUN_LOCAL_HOMED13=0     # 1 when --node homed13: restart homed13's own services locally, no SSH
 DIFF_SINCE=""           # 3.2.0: with --to, enables the skip-if-untouched check below
@@ -195,14 +207,14 @@ while [ $# -gt 0 ]; do
     --node)
       NODE_FILTER="${2:-}"
       case "$NODE_FILTER" in
-        spark|spark2|homed13) ;;
-        *) echo "ERROR: --node must be one of spark|spark2|homed13 (got '${NODE_FILTER}')" >&2; exit 2 ;;
+        spark|spark0|spark2|homed13) ;;
+        *) echo "ERROR: --node must be one of spark|spark0|spark2|homed13 (got '${NODE_FILTER}')" >&2; exit 2 ;;
       esac
       shift 2
       ;;
     --since) DIFF_SINCE="${2:-}"; shift 2 ;;
     --to) DIFF_TO="${2:-}"; shift 2 ;;
-    *) echo "Usage: $0 [--force] [--dry-run] [--node spark|spark2|homed13] [--since <sha> --to <sha>]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--force] [--dry-run] [--node spark|spark0|spark2|homed13] [--since <sha> --to <sha>]" >&2; exit 2 ;;
   esac
 done
 
@@ -218,10 +230,11 @@ declare -A SERVICE_PATHS=(
   [continuwuity.service]="infra/continuwuity/"
   [hermes-broker.service]="tools/hermes-broker.py tools/hermes-broker-wrapper.sh infra/hermes-broker/"
   [hermes-model-wake-worker.service]="tools/hermes-model-wake-worker.py infra/hermes-router/"
+  [hermes-model-wake-worker-spark0.service]="tools/hermes-model-wake-worker.py tools/hermes-model-wake-worker-wrapper.sh infra/hermes-router/hermes-model-wake-worker-spark0.service"
   [hermes-buzz.service]="tools/hermes-buzz.py tools/hermes-buzz-wrapper.sh infra/hermes-buzz/"
   [hermes-memory.service]="tools/hermes-memory.py infra/hermes-memory/"
   [hermes-router.service]="tools/hermes-router.py tools/hermes-router-wrapper.sh tools/hermes_alert_common.py tools/hermes_egress_guard.py tools/hermes_usage_log.py infra/hermes-router/"
-  [hermes-dispatch.service]="tools/hermes-dispatch.py tools/hermes_cad_common.py tools/hermes_conversation_common.py infra/hermes-dispatch/"
+  [hermes-dispatch.service]="tools/hermes-dispatch.py tools/hermes-dispatch-wrapper.sh tools/hermes_cad_common.py tools/hermes_conversation_common.py infra/hermes-dispatch/"
   [hermes-presenter.service]="tools/hermes-presenter.py tools/hermes_conversation_common.py infra/hermes-presenter/"
   [hermes-media.service]="tools/hermes-media.py tools/hermes_cad_common.py tools/hermes_conversation_common.py infra/hermes-media/"
   [llama-omni.service]="infra/hermes-omni/"
@@ -288,6 +301,14 @@ SPARK2_SERVICES=(
   hermes-media.service
 )
 
+# Spark0 services that run from this checkout. NOT listed, because a pull does not change what they
+# run: hermes-dispatcher (runs /opt/hermes-dispatch/dispatcher.py, a hand-deployed copy) and every
+# model backend (/opt start scripts or a container).
+SPARK0_SERVICES=(
+  hermes-model-wake-worker-spark0.service
+  hermes-dispatch.service
+)
+
 # llama-dispatch.service and hermes-broker.service both live inside the LUKS container at
 # /mnt/hermes-data, which is never auto-mounted (IMPLEMENTATION_PLAN.md §3a: "The Spark's LUKS
 # container is never auto-mounted"). If it's not mounted, systemd's RequiresMountsFor makes both
@@ -301,14 +322,15 @@ check_luks_mount() {
   fi
 }
 
-# True if a unit is deliberately off: disabled (or masked, or gone) AND not running. $1 is the unit,
+# True if a unit is deliberately off: disabled, masked, gone, or on-demand (`static`: no [Install]
+# section, started only when wanted), AND not running. $1 is the unit,
 # the rest is a command prefix for reaching its node (`env` locally, `ssh <alias>` remotely). An empty
 # answer (SSH down) is not "retired": the restart below then fails and says so, as it always did.
 unit_retired() {
   local svc="$1" enabled; shift
   enabled="$("$@" systemctl is-enabled "$svc" 2>/dev/null || true)"
   case "$enabled" in
-    disabled|masked|masked-runtime|not-found) ! "$@" systemctl is-active --quiet "$svc" 2>/dev/null ;;
+    disabled|masked|masked-runtime|not-found|static) ! "$@" systemctl is-active --quiet "$svc" 2>/dev/null ;;
     *) return 1 ;;
   esac
 }
@@ -320,7 +342,7 @@ restart_unit() {
     return 0
   fi
   if unit_retired "$svc" env; then
-    log "SKIPPED $svc: disabled and not running -- restarting would start it"
+    log "SKIPPED $svc: switched off or on-demand, and not running -- restarting would start it"
     return 0
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -345,7 +367,7 @@ restart_spark2_unit() {
   local -a reach=(ssh "$SPARK2_SSH")
   [ "$RUN_LOCAL_SPARK2" -eq 1 ] && reach=(env)
   if unit_retired "$svc" "${reach[@]}"; then
-    log "SKIPPED spark-2:$svc: disabled and not running -- restarting would start it"
+    log "SKIPPED spark-2:$svc: switched off or on-demand, and not running -- restarting would start it"
     return 0
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -492,6 +514,36 @@ run_spark2_stack() {
   sleep "$PAUSE_SECONDS"
 }
 
+run_spark0_stack() {
+  local svc
+  local -a reach=(ssh "$SPARK0_SSH")
+  [ "$RUN_LOCAL_SPARK0" -eq 1 ] && reach=(env)
+  log "== Spark0: classifier + wake worker (via ${reach[0]}) =="
+  for svc in "${SPARK0_SERVICES[@]}"; do
+    if ! service_touched "$svc"; then
+      log "SKIPPED spark0:$svc: nothing in its own mapped paths changed between $DIFF_SINCE and $DIFF_TO"
+      continue
+    fi
+    # Both are meant to be installed, so a missing one is a fault to report, not a retired unit.
+    if [ "$("${reach[@]}" systemctl is-enabled "$svc" 2>/dev/null)" != "not-found" ] \
+        && unit_retired "$svc" "${reach[@]}"; then
+      log "SKIPPED spark0:$svc: switched off or on-demand, and not running -- restarting would start it"
+      continue
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log "DRY RUN: would restart spark0:$svc"
+      continue
+    fi
+    if "${reach[@]}" sudo systemctl restart "$svc"; then
+      log "restarted spark0:$svc"
+    else
+      log "ERROR: restart failed for spark0:$svc — check on Spark0: systemctl status $svc"
+      exit_code=1
+    fi
+    sleep "$PAUSE_SECONDS"
+  done
+}
+
 homed13_unit_installed() {
   if [ "$RUN_LOCAL_HOMED13" -eq 1 ]; then
     systemctl cat "$1" >/dev/null 2>&1
@@ -527,11 +579,16 @@ run_homed13_stack() {
 case "$NODE_FILTER" in
   "")
     run_spark_stack
+    run_spark0_stack
     run_spark2_stack
     run_homed13_stack
     ;;
   spark)
     run_spark_stack
+    ;;
+  spark0)
+    RUN_LOCAL_SPARK0=1
+    run_spark0_stack
     ;;
   spark2)
     RUN_LOCAL_SPARK2=1

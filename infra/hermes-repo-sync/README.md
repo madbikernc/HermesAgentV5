@@ -1,8 +1,8 @@
 # hermes-repo-sync — recreate checklist
 
-**Version:** 3.0.0
+**Version:** 3.1.0
 
-Keeps each of the fleet's three real nodes (spark, spark-2, HomeD13) current with `origin/master`
+Keeps each of the fleet's four nodes (Spark0, Spark1, Spark2, HomeD13) current with `origin/master`
 and, when a pull actually moves that node's own HEAD, restarts exactly that node's own services and
 posts a FleetOps notice reporting what happened.
 
@@ -40,13 +40,13 @@ discovered later.
 
 ## What runs today
 
-One timer, one service, one script, identical on all three nodes:
+One timer, one service, one script, identical on all four nodes:
 
 ```
-hermes-repo-autopull.timer  (every 30 min, all 3 nodes independently)
+hermes-repo-autopull.timer  (every 30 min, all 4 nodes independently)
   -> hermes-repo-sync.service
     -> tools/hermes-repo-sync.sh
-       1. detect this node's identity from `hostname` (spark|spark-2|HomeD13)
+       1. detect this node's identity from `hostname` (spark0|spark1|spark2|HomeD13)
        2. git pull --ff-only (fails loudly, never merges/rebases, on a diverged/dirty checkout)
        3. if HEAD didn't move: done, nothing else happens
        4. if HEAD moved: tools/hermes-restart-fleet.sh --node <this-node>  (3.1.0 — restarts
@@ -71,7 +71,7 @@ moves where a burst of concurrent `bw` calls could come from).
 
 ## Install
 
-Deployed identically on all three nodes (spark, spark-2, HomeD13) — same files, same paths, no
+Deployed identically on all four nodes — same files, same paths, no
 per-node variation:
 
 ```bash
@@ -94,7 +94,7 @@ To restart one node's own services without waiting for a pull to trigger it (e.g
 change with no code change):
 
 ```bash
-sudo -u pmoney /home/pmoney/HermesAgentV5/tools/hermes-restart-fleet.sh --node spark   # or spark2 | homed13
+sudo -u pmoney /home/pmoney/HermesAgentV5/tools/hermes-restart-fleet.sh --node spark   # Spark1; or spark0 | spark2 | homed13
 ```
 
 For a full, manual, human-run restart of the whole fleet in dependency order (the original
@@ -109,7 +109,7 @@ sudo -u pmoney /home/pmoney/HermesAgentV5/tools/hermes-restart-fleet.sh
 ```bash
 systemctl status hermes-repo-autopull.timer --no-pager
 journalctl -u hermes-repo-sync.service --no-pager -n 50
-git -C /home/pmoney/HermesAgentV5 log -1 --oneline          # run this on each of the 3 nodes
+git -C /home/pmoney/HermesAgentV5 log -1 --oneline          # run this on each of the 4 nodes
 ```
 
 The real end-to-end test: make a trivial commit, push it, then on the node you want to verify:
@@ -141,6 +141,11 @@ Matrix naming the commit and the restart outcome.
 
 ## What this deliberately does NOT do
 
+- **Does not update anything that runs outside the checkout.** On Spark0 that includes the dispatcher:
+  it runs `/opt/hermes-dispatch/dispatcher.py`, a copy deployed by hand (`infra/hermes-dispatcher/README.md`
+  §1), so a pull that changes `dispatcher.py` leaves the old one running. The `/opt/llama.cpp` start scripts
+  are the same.
+- **Does not start a unit that is off.** Disabled units, and on-demand ones that are asleep, are skipped.
 - **Does not touch periodic timers** (RAG ingest, news digest, usage/pfsense reports, backups,
   canary/game-server monitors, ...) — those are one-shot jobs a restart order doesn't apply to,
   same scope boundary `hermes-restart-fleet.sh` has always had.
@@ -149,6 +154,14 @@ Matrix naming the commit and the restart outcome.
 - **Does not force past a diverged or dirty checkout.** A failed fast-forward pull fails loudly,
   notifies FleetOps, and stops — same "never silently resolve a divergence" rule the 1.x design
   already established, unchanged here.
+
+## Tests
+
+```bash
+python3 infra/hermes-repo-sync/tests/test_restart_fleet.py
+```
+
+Runs the real restart script with stand-ins for `systemctl` and `ssh`; it touches no real service.
 
 ## Revision History
 
@@ -162,3 +175,4 @@ Matrix naming the commit and the restart outcome.
 | 2.1.0 | 2026-08-29 | HermesAgentV5 S14: HomeD13's sync had gone stale when `hermes-repo-sync.path` was correctly disabled at S8 (retiring Sintra/Amy) as an unintended side effect. Fixed by deploying `hermes-repo-autopull.timer` independently on all three nodes — no cascade, no restart step. The old per-identity reactive cascade was left in place but disabled, not deleted, "for if Sintra/Amy-style per-identity checkouts are ever needed again." |
 | 2.1.1 | 2026-08-30 | HermesAgentV5 consolidation: path repointed from HermesAgentV4 to HermesAgentV5. |
 | **3.0.0** | **2026-09-05** | **Full re-imagining for the current ecosystem, direct request.** The old per-identity cascade (`hermes-repo-sync.path`, the Sintra/Amy `sudo -u`/SSH fan-out) is retired for real — deleted, not left disabled — since the accounts it served no longer exist and autopull already replaced its actual job (keeping each node current). The real standing gap it left (nothing restarts services after a pull, nothing reports when one landed) is now closed: `hermes-repo-sync.sh` is rewritten to pull, detect movement, restart *this node's own* services via the new `hermes-restart-fleet.sh --node <name>` (3.1.0), and notify FleetOps — auto-restart chosen explicitly over notify-only, a deliberate, confirmed reversal of this project's own prior stated caution on that exact point. `hermes-repo-autopull.service` (the old bare-pull oneshot) is retired too, folded into the one script above; the timer now targets `hermes-repo-sync.service` directly.
+| 3.1.0 | 2026-12-25 | Spark0 covered (`hermes-restart-fleet.sh` 3.9.0): pulls there now restart the classifier and wake worker instead of reporting RESTART FAILED. Sleeping on-demand units are no longer woken. Named what a pull does not update, chiefly the dispatcher. First tests. |
