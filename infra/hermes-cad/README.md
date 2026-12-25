@@ -1,6 +1,6 @@
 # hermes-cad — recreate checklist
 
-**Version:** 1.1.0
+**Version:** 1.2.0
 
 Printable CAD parts from a description (`HermesAgentV7/IMPLEMENTATION_PLAN.md` §3d is the design; this
 is the recipe). A `cad` broker job runs on HomeD13: `polymath` writes OpenSCAD, OpenSCAD renders it in a
@@ -211,6 +211,57 @@ python3 tools/hermes-cad-eval.py --endpoint http://10.129.1.15:8020 --tier hard
 `--generator <file>` scores another copy of `hermes-generate-cad.py` (e.g. the previous version, from
 `git show`) on the same cases, for a like-for-like comparison.
 
+## 9. Kit mode — parts that fit together
+
+`tools/hermes-generate-cad-kit.py` designs several parts and checks that they fit. It runs on HomeD13
+from the command line (it needs the same OpenSCAD and sandbox); chat and OpenCode do not reach it yet.
+
+```bash
+CAD_OUTPUT_DIR=/mnt/nas2Hermes/3D-Prints CAD_OUTPUT_MOUNT=/mnt/nas2Hermes \
+  python3 ~/HermesAgentV5/tools/hermes-generate-cad-kit.py --kit my-kit.json
+```
+
+The kit file names the parts, where each copy sits in the assembled object, and the joints:
+
+```json
+{"name": "lamp-kit",
+ "parts": [
+  {"id": "base", "recipe": "A 60 mm square base, 10 mm tall, with a 20 by 20 mm socket 6 mm deep in the middle of the top.",
+   "size": [60, 60, 10]},
+  {"id": "post", "recipe": "A 19.6 by 19.6 mm square post, 80 mm tall, standing on z = 0.",
+   "place": [{"translate": [20.2, 20.2, 4]}]},
+  {"id": "shade", "stl": "shade.stl", "place": [{"translate": [0, 0, 84], "rotate": [0, 0, 45]}]}],
+ "joints": [
+  {"a": "base", "b": "post", "push": [0, 0, -0.2], "why": "it bottoms out in the socket"}]}
+```
+
+- **A part** is a `recipe`, which Polymath designs like any single part, or a ready-made `stl` (a path
+  relative to the kit file), which is checked but never changed. `size` (optional) is its own
+  bounding box, checked to 0.3 mm.
+- **`place`** puts each copy into the assembly: `translate` after `rotate`, as OpenSCAD writes
+  `translate(t) rotate(r)`, or a 4×4 `matrix`. One entry per copy; a joint names a copy as `id#2`.
+- **Every two copies that come near each other must not overlap.** **Each joint must touch:** copy `b`,
+  moved by `push`, must then overlap copy `a`, while unmoved it does not. Use a small push (0.2 mm)
+  towards the surface it should rest on.
+- **A failure goes back to the part at fault,** with the problem in that part's own coordinates (where
+  it clashes; which way it must move and how far it is off; which axis is too large and by how much) and
+  its previous file, so the fix can be an edit. The part at fault is the joint's `fix` if given, else
+  the one that is a recipe, else the later one in `parts`: list the reference parts first. Up to
+  `KIT_ROUNDS` (3) rounds.
+- **Observer looks at each recipe part once it fits** (the same four-view preview and request as a single
+  part), because the fit checks can't see inside a part: a redesigned plaque with its two lines of text
+  stacked on each other passed every one of them. A FAIL goes back to Polymath like any other problem
+  while rounds remain. It stays advisory: one still standing after the last round adds `_review-fail`
+  to the folder name but never fails the kit. `_unreviewed` means a part got no verdict. `CAD_REVIEW=0`
+  skips it.
+- **Output:** a folder in `3D-Prints`, `<name>_<time>/` (`_misfit` added if a check still fails), with one
+  STL per part and `Source/` holding each part's `.scad`, `assembly.scad` (every copy placed, for
+  viewing), `assembly.png` and `kit-report.json`. Exit 0 when every check passed, 5 when not.
+
+The recipes still need the mating sizes worked out: kit mode checks a fit and sends back what is
+wrong, it does not design how parts join. Give each part exact shapes and positions (corner
+coordinates, not angles in words).
+
 ## Revision History
 
 | Version | Date | Change |
@@ -218,3 +269,4 @@ python3 tools/hermes-cad-eval.py --endpoint http://10.129.1.15:8020 --tier hard
 | 1.0.0 | 2026-12-22 | Initial version, written with the code and before any deployment. |
 | 1.0.1 | 2026-12-23 | Corrected every `coder` reference to `polymath` — stale from before `dispatcher.py`'s 2.0.0 rename (`CLAUDE.md` 1.66.0); `CAD_MODEL`'s own default in `hermes-generate-cad.py` had the identical staleness, fixed in the same pass. Found auditing the fleet's MCP servers for deprecated role names; this feature is still gated off and undeployed, so there was no live impact. |
 | 1.1.0 | 2026-12-24 | Complex parts (`hermes-generate-cad.py` 1.1.0): OpenSCAD 2026.10.11 snapshot (Manifold) under `/opt/hermes-cad`, install steps in §1; errors now quote the lines they name and locate loose pieces (§7); 5 attempts per job; eval `--tier`/`--generator` in §8; font packages in §1, named in the prompt (Noto Music for music symbols), an uninstalled font refused. Also corrected the status line, still "not deployed" though the path has been live since 2026-12-22. |
+| 1.2.0 | 2026-12-24 | §9 kit mode (`tools/hermes-generate-cad-kit.py` 1.0.0): the kit file, the checks, who is sent back to fix a misfit, the advisory Observer review of each part that fits, and the output folder. Direct operator requests. |

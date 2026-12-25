@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
 #
 # Checks for the CAD path (HermesAgentV7 IMPLEMENTATION_PLAN.md §3d). Real: OpenSCAD in the real
 # sandbox, hermes-mesh-verify.py, hermes-broker.py, hermes-render-worker.py, hermes-render-request.sh,
@@ -15,6 +15,10 @@
 #                   loose pieces and edge-only contacts are located, text() renders in the sandbox, an
 #                   uninstalled font is refused and Noto Music renders, 5 attempts per job; the
 #                   runaway check uses a loop, since Manifold finishes the old minkowski() in time.
+#                   1.2.0 | 2026-12-24 | Kit mode (hermes-generate-cad-kit.py 1.0.0): a fitting kit is stored
+#                   with its report; a misfit goes back with its clash, size and previous file and is fixed;
+#                   a joint's gap is measured; a misfit kit is marked; Observer reviews a part that fits,
+#                   and its FAIL is sent back but stays advisory. Found by it: same-second folder clash.
 import asyncio
 import hashlib
 import importlib.util
@@ -531,6 +535,92 @@ def mcp_round_trip():
     asyncio.run(asyncio.wait_for(go(), 180))
 
 
+# ---- kit mode -----------------------------------------------------------------------------------
+
+def peg(side, z=5.0):
+    return f"```openscad\ntranslate([{(20 - side) / 2}, {(20 - side) / 2}, {z}]) cube([{side}, {side}, 8]);\n```"
+
+
+def run_kit(parts, joints):
+    kit_mod = load("hermes-generate-cad-kit.py")
+    socket_stl = gen.render("difference() { cube([20, 20, 10]); translate([5, 5, 5]) cube([10, 10, 6]); }",
+                            workdir())
+    d = workdir()
+    shutil_copy = __import__("shutil").copy
+    shutil_copy(socket_stl, d / "socket.stl")
+    spec = {"name": "test-kit", "parts": [{"id": "socket", "stl": "socket.stl"}] + parts, "joints": joints}
+    (d / "kit.json").write_text(json.dumps(spec))
+    out, ok = kit_mod.run(d / "kit.json")
+    return out, ok, json.loads((out / common.SUPPORT_SUBDIR / "kit-report.json").read_text())
+
+
+SEATED = [{"a": "socket", "b": "peg", "push": [0, 0, -0.2], "why": "it sits on the pocket floor"}]
+
+
+def polymath_asks():
+    return [b["messages"][1]["content"] for b in Fake.asked if b["model"] != "observer"]
+
+
+def kit_fits_and_stores():
+    Fake.coder, Fake.asked = [peg(9.6)], []
+    out, ok, report = run_kit([{"id": "peg", "recipe": "a 9.6 mm square peg", "size": [9.6, 9.6, 8]}], SEATED)
+    assert ok and out.name.startswith("test-kit_") and not out.name.endswith("_misfit"), out
+    assert sorted(p.name for p in out.glob("*.stl")) == ["peg.stl", "socket.stl"]
+    assert {"assembly.scad", "kit-report.json", "peg.scad"} <= {p.name for p in (out / common.SUPPORT_SUBDIR).iterdir()}
+    assert [r["check"] for r in report["checks"]] == ["size", "no overlap", "joint"], report["checks"]
+    assert len(polymath_asks()) == 1 and report["reviews"]["peg"]["outcome"] == "pass", report["reviews"]
+
+
+def kit_misfit_sent_back_and_fixed():
+    # Round 1's peg is too big for its pocket; round 2 gets the clash, in the peg's own coordinates,
+    # with the previous file, and fixes it. The ready-made socket is never the one asked to change.
+    Fake.coder, Fake.asked = [peg(10.4), peg(9.6)], []
+    out, ok, report = run_kit([{"id": "peg", "recipe": "a square peg", "size": [9.6, 9.6, 8]}], SEATED)
+    assert ok and len(report["rounds"]) == 2 and report["rounds"][1]["built"] == ["peg"], report["rounds"]
+    ask = polymath_asks()[-1]
+    assert "overlaps 'socket'" in ask and "came out 10.40 x 10.40 x 8.00 mm" in ask and "x is 0.80 mm too large" in ask, ask
+    assert "cube([10.4, 10.4, 8])" in ask, ask
+
+
+def kit_gap_located():
+    # A peg built 1 mm too high never touches the floor; the report says how far off it is, and a
+    # kit that still misfits after its rounds is stored, marked, with a non-zero exit.
+    Fake.coder, Fake.asked = [peg(9.6, z=6.0)], []
+    os.environ["KIT_ROUNDS"] = "2"
+    try:
+        out, ok, report = run_kit([{"id": "peg", "recipe": "a square peg"}], SEATED)
+    finally:
+        os.environ.pop("KIT_ROUNDS")
+    joint = report["checks"][-1]
+    assert not ok and out.name.endswith("_misfit") and joint["gap_mm"] == 1.0, joint
+    assert "first touches when moved about 1.0 mm" in polymath_asks()[-1]
+    assert "direction [0.00, 0.00, -1.00]" in polymath_asks()[-1]
+
+
+def kit_review_sends_back_but_never_fails():
+    # Observer looks at a part only once it fits. A FAIL goes back to Polymath as one more problem;
+    # one still standing after the last round marks the folder, never the kit's result.
+    Fake.coder, Fake.asked, Fake.verdict = [peg(9.6)], [], "FAIL. The two lines of text overlap."
+    os.environ["KIT_ROUNDS"] = "2"
+    try:
+        out, ok, report = run_kit([{"id": "peg", "recipe": "a square peg"}], SEATED)
+    finally:
+        os.environ.pop("KIT_ROUNDS")
+        Fake.verdict = "PASS. A cube with one hole."
+    asks = polymath_asks()
+    assert ok and out.name.endswith("_review-fail") and len(asks) == 2, (out, len(asks))
+    assert "The two lines of text overlap." in asks[1] and "cube([9.6, 9.6, 8])" in asks[1], asks[1]
+    assert [len(r["reviews"]) for r in report["rounds"]] == [1, 1], report["rounds"]
+    # A part that never fits is never shown to Observer.
+    Fake.coder, Fake.asked = [peg(10.4)], []
+    os.environ["KIT_ROUNDS"] = "1"
+    try:
+        out, ok, report = run_kit([{"id": "peg", "recipe": "a square peg"}], SEATED)
+    finally:
+        os.environ.pop("KIT_ROUNDS")
+    assert not ok and out.name.endswith("_misfit") and not any(b["model"] == "observer" for b in Fake.asked)
+
+
 try:
     check("CAD requests are recognised; pictures, questions and organic shapes are not", requests_recognised)
     check("an invalid part is refused with an error the model can act on", bad_parts_explained)
@@ -540,6 +630,11 @@ try:
     check("a broken first draft is fixed; the STL lands alone in the operator's folder", loop_fixes_and_stores)
     check("the review never blocks a part, and always shows in its name", review_is_advisory)
     check("each failure has its own exit code and leaves no STL", failures_are_honest)
+    check("kit mode: parts that fit are stored together with their report", kit_fits_and_stores)
+    check("kit mode: a misfitting part goes back with its clash and is fixed", kit_misfit_sent_back_and_fixed)
+    check("kit mode: a joint that does not touch reports its gap; a misfit is marked", kit_gap_located)
+    check("kit mode: Observer's FAIL goes back once more and marks the folder, never fails the kit",
+          kit_review_sends_back_but_never_fails)
     start_pipeline()
     check("client -> broker -> worker -> NAS folder, with the preview in FleetOps", client_to_fleetops)
     check("a plain 684-byte box is not rejected as too small", plain_box_survives)
