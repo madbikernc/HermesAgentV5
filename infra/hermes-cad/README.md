@@ -1,13 +1,13 @@
 # hermes-cad — recreate checklist
 
-**Version:** 1.0.1
+**Version:** 1.1.0
 
 Printable CAD parts from a description (`HermesAgentV7/IMPLEMENTATION_PLAN.md` §3d is the design; this
 is the recipe). A `cad` broker job runs on HomeD13: `polymath` writes OpenSCAD, OpenSCAD renders it in a
 sandbox, `hermes-mesh-verify.py` checks the STL, `observer` reviews a preview. CPU only.
 
-**Status: built and tested off-fleet, not deployed.** The chat side is off until `CAD_ENABLED=1` (§4)
-and the worker does not exist until §3, so merging this enables nothing by itself.
+**Status: live on HomeD13 since 2026-12-22** (`HermesAgentV7/MACHINIST_RUNBOOK.md`), chat enabled with
+`CAD_ENABLED=1` (§4).
 
 ## 0. Where things land
 
@@ -25,11 +25,39 @@ and the worker does not exist until §3, so merging this enables nothing by itse
 
 ```bash
 sudo apt install openscad bubblewrap xvfb xauth python3-numpy
+sudo apt install fonts-liberation fonts-freefont-ttf fonts-noto-core
 bwrap --unshare-all --ro-bind / / true && echo sandbox ok
 ```
 
+The font packages give the generator the fonts its prompt names (`TEXT_FONTS` in
+`hermes-generate-cad.py`), including Noto Music and FreeSerif for music symbols. The sandbox sees them
+through its read-only `/usr` and `/etc/fonts`. A font name not installed is refused before rendering,
+because OpenSCAD would otherwise substitute another font without a warning.
+
 If that last line fails, stop: unprivileged user namespaces are off, and the worker has no unsandboxed
 fallback by design.
+
+The worker does not use Debian's `openscad` (2021.01, the last stable release). Its CGAL backend failed a
+real job outright ("The given mesh is not closed! Unable to convert to CGAL_Nef_Polyhedron") and is slow
+on heavy boolean work. The worker uses a pinned development snapshot with the Manifold backend under
+`/opt/hermes-cad`, bound read-only into the sandbox. The apt package stays installed only because it
+pulls in the system libraries the snapshot links against.
+
+```bash
+mkdir -p ~/cad-staging && cd ~/cad-staging
+f=OpenSCAD-2026.10.11-x86_64.AppImage
+curl -sSfLO https://files.openscad.org/snapshots/$f
+sha256sum $f    # must be 35b7248e033563cbb6dc0dbe562ef37deeca13bc98de27f64ec9126f13ecad0c (published: $f.sha256)
+chmod +x $f && ./$f --appimage-extract >/dev/null    # no FUSE needed
+sudo mkdir -p /opt/hermes-cad
+sudo cp -a squashfs-root /opt/hermes-cad/openscad-2026.10.11
+sudo chown -R root:root /opt/hermes-cad && sudo chmod -R a+rX,go-w /opt/hermes-cad
+/opt/hermes-cad/openscad-2026.10.11/usr/bin/openscad --version    # 2026.10.11
+```
+
+To move to another snapshot, change the path here and `CAD_OPENSCAD`'s default in
+`hermes-generate-cad.py`, then run §8 and the eval: error wording changes between versions, and the
+fix loop passes it straight to the model.
 
 ## 2. HomeD13 — the NAS2 mount
 
@@ -145,6 +173,13 @@ differs from the live one, so HomeNUC needs it added by hand. `CAD_ENABLED` is n
 
 ## 7. Limits worth knowing
 
+- **Errors are made actionable, not just reported.** An OpenSCAD error that names a line comes back with
+  that line quoted, and a part in several pieces comes back with each loose piece's position and its
+  gap to the main body. The model still has to make the fix: five tries per job, then the broker's
+  three retries start again from nothing.
+- **Isolated features need their own connectors.** A "grid of squares" or lettering that floats in an
+  open frame is several pieces until something joins them. Say how they should be joined, or expect a
+  fix attempt to choose.
 - **A changed part is redesigned from its description, not edited.** "Make it 5 mm wider" works, but
   details nobody specified may move. For a precise edit, change the `.scad` in `Source`.
 - **`polymath` calls over 8 s run twice.** `dispatcher.py` gives `polymath` an 8 s first try, then one
@@ -153,8 +188,8 @@ differs from the live one, so HomeNUC needs it added by hand. `CAD_ENABLED` is n
   it is not changed here.
 - **The media agent handles one request at a time.** An image request made in chat during a chat CAD
   job waits. OpenCode and command-line jobs go straight to the broker and do not block it.
-- **Failures are retried by the broker** (three attempts), so a part that cannot be made can take
-  several minutes to say so.
+- **Failures are retried by the broker** (three attempts, each with up to five model tries), so a part
+  that cannot be made can take half an hour or more to say so.
 - **The review is advisory.** `observer`'s accuracy on CAD previews has not been measured.
 - "Verified" means one closed solid. It says nothing about fit or strength.
 
@@ -170,7 +205,11 @@ faked, so model quality is **not** covered. That is `tools/hermes-cad-eval.py`, 
 
 ```bash
 python3 tools/hermes-cad-eval.py --endpoint http://10.129.1.15:8020
+python3 tools/hermes-cad-eval.py --endpoint http://10.129.1.15:8020 --tier hard
 ```
+
+`--generator <file>` scores another copy of `hermes-generate-cad.py` (e.g. the previous version, from
+`git show`) on the same cases, for a like-for-like comparison.
 
 ## Revision History
 
@@ -178,3 +217,4 @@ python3 tools/hermes-cad-eval.py --endpoint http://10.129.1.15:8020
 |---|---|---|
 | 1.0.0 | 2026-12-22 | Initial version, written with the code and before any deployment. |
 | 1.0.1 | 2026-12-23 | Corrected every `coder` reference to `polymath` — stale from before `dispatcher.py`'s 2.0.0 rename (`CLAUDE.md` 1.66.0); `CAD_MODEL`'s own default in `hermes-generate-cad.py` had the identical staleness, fixed in the same pass. Found auditing the fleet's MCP servers for deprecated role names; this feature is still gated off and undeployed, so there was no live impact. |
+| 1.1.0 | 2026-12-24 | Complex parts (`hermes-generate-cad.py` 1.1.0): OpenSCAD 2026.10.11 snapshot (Manifold) under `/opt/hermes-cad`, install steps in §1; errors now quote the lines they name and locate loose pieces (§7); 5 attempts per job; eval `--tier`/`--generator` in §8; font packages in §1, named in the prompt (Noto Music for music symbols), an uninstalled font refused. Also corrected the status line, still "not deployed" though the path has been live since 2026-12-22. |

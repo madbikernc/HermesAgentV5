@@ -1,5 +1,5 @@
 {
- "_version": "1.0.0 (2026-12-22)",
+ "_version": "1.1.0 (2026-12-24) — seven `hard` cases added; a case with no `tier` is `base`",
  "_provenance": "Synthetic. Expected values are derived by hand from each prompt; `reference` is one correct solution, used only by test_cad.py to prove the case is solvable. It is never shown to a model.",
  "cases": [
   {
@@ -97,6 +97,69 @@
    "volume_mm3": 9000,
    "through_holes": 0,
    "reference": "rotate([90,0,90]) linear_extrude(20) polygon([[0,0],[30,0],[0,30]]);"
+  },
+  {
+   "name": "vent-cover",
+   "tier": "hard",
+   "prompt": "A flat vent cover 100 mm x 60 mm x 3 mm thick, with a grid of 6 mm diameter holes straight through it: 5 columns 15 mm apart and 3 rows 15 mm apart, the grid centred on the plate.",
+   "size_mm": [100, 60, 3],
+   "volume_mm3": 16727.7,
+   "through_holes": 15,
+   "reference": "$fn=64; difference(){cube([100,60,3]); for(i=[0:4],j=[0:2]) translate([20+15*i,15+15*j,-1]) cylinder(d=6,h=5);}"
+  },
+  {
+   "name": "rounded-tray",
+   "tier": "hard",
+   "prompt": "An open-top tray with rounded corners: 80 mm x 50 mm outside and 20 mm tall, the four vertical outside corners rounded to a 5 mm radius. Walls and floor are 2 mm thick; the inside corners are rounded to a 3 mm radius so the wall stays 2 mm thick all round.",
+   "size_mm": [80, 50, 20],
+   "volume_mm3": 16781.9,
+   "through_holes": 0,
+   "reference": "$fn=64; module rr(w,d,r,h){translate([r,r,0]) linear_extrude(h) offset(r=r) square([w-2*r,d-2*r]);} difference(){rr(80,50,5,20); translate([2,2,2]) rr(76,46,3,20);}"
+  },
+  {
+   "name": "gusset-bracket",
+   "tier": "hard",
+   "prompt": "An L-bracket 40 mm wide, 50 mm deep overall and 50 mm tall overall, both legs 5 mm thick. A solid triangular gusset 5 mm thick, centred across the width, fills the inside corner; its two right-angle sides run 40 mm along the inside faces of the two legs, starting from the inside corner. Each leg has two 5 mm holes straight through it, 10 mm in from each side edge: the base leg's holes are 30 mm from the back face, the upright leg's holes are 30 mm above the bottom face.",
+   "size_mm": [40, 50, 50],
+   "volume_mm3": 22607.3,
+   "through_holes": 4,
+   "reference": "$fn=64; difference(){union(){cube([40,50,5]); cube([40,5,50]); translate([17.5,5,5]) rotate([90,0,90]) linear_extrude(5) polygon([[0,0],[40,0],[0,40]]);} for(x=[10,30]){translate([x,30,-1]) cylinder(d=5,h=7); translate([x,-1,30]) rotate([-90,0,0]) cylinder(d=5,h=7);}}"
+  },
+  {
+   "name": "counterbored-plate",
+   "tier": "hard",
+   "prompt": "A plate 50 mm x 50 mm x 10 mm thick with four holes on a 36 mm square pattern centred on the plate. Each hole is 4.5 mm diameter straight through, with an 8 mm diameter counterbore 4.5 mm deep from the top face.",
+   "size_mm": [50, 50, 10],
+   "volume_mm3": 23745.3,
+   "through_holes": 4,
+   "reference": "$fn=64; difference(){cube([50,50,10]); for(x=[7,43],y=[7,43]) translate([x,y,0]){translate([0,0,-1]) cylinder(d=4.5,h=12); translate([0,0,5.5]) cylinder(d=8,h=5);}}"
+  },
+  {
+   "name": "hex-standoff",
+   "tier": "hard",
+   "prompt": "A hexagonal standoff 20 mm long, 10 mm across the flats, with a 3.4 mm hole along its full length.",
+   "size_mm": [10, 11.547, 20],
+   "volume_mm3": 1550.5,
+   "through_holes": 1,
+   "reference": "difference(){cylinder(d=10/cos(30),h=20,$fn=6); translate([0,0,-1]) cylinder(d=3.4,h=22,$fn=64);}"
+  },
+  {
+   "name": "standoff-box",
+   "tier": "hard",
+   "prompt": "An open-top electronics box 70 mm x 50 mm x 25 mm tall outside, 2 mm walls and a 2 mm floor, square corners. Inside, four round standoffs stand on the floor, 6 mm diameter and 8 mm tall above the floor, each centred 6 mm in from both inside walls at a corner. Each standoff has a 2.5 mm hole down its centre that goes all the way through the floor.",
+   "size_mm": [70, 50, 25],
+   "volume_mm3": 18380.4,
+   "through_holes": 4,
+   "reference": "$fn=64; difference(){union(){difference(){cube([70,50,25]); translate([2,2,2]) cube([66,46,25]);} for(x=[8,62],y=[8,42]) translate([x,y,1]) cylinder(d=6,h=9);} for(x=[8,62],y=[8,42]) translate([x,y,-1]) cylinder(d=2.5,h=12);}"
+  },
+  {
+   "name": "bolt-flange",
+   "tier": "hard",
+   "prompt": "A round flange 60 mm diameter and 6 mm thick, with a 20 mm diameter centre hole and six 5 mm holes equally spaced on a 45 mm diameter circle.",
+   "size_mm": [60, 60, 6],
+   "volume_mm3": 14372.8,
+   "through_holes": 7,
+   "reference": "$fn=64; difference(){cylinder(d=60,h=6); translate([0,0,-1]) cylinder(d=20,h=8); for(a=[0:60:300]) rotate(a) translate([22.5,0,-1]) cylinder(d=5,h=8);}"
   }
  ]
 }

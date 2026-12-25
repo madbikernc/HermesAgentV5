@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
 #
 # Checks for the CAD path (HermesAgentV7 IMPLEMENTATION_PLAN.md §3d). Real: OpenSCAD in the real
 # sandbox, hermes-mesh-verify.py, hermes-broker.py, hermes-render-worker.py, hermes-render-request.sh,
@@ -11,6 +11,10 @@
 #   python3 infra/hermes-cad/tests/test_cad.py
 #
 # Revision History: 1.0.0 | 2026-12-22 | Initial checks.
+#                   1.1.0 | 2026-12-24 | hermes-generate-cad.py 1.1.0: errors quote the lines they name,
+#                   loose pieces and edge-only contacts are located, text() renders in the sandbox, an
+#                   uninstalled font is refused and Noto Music renders, 5 attempts per job; the
+#                   runaway check uses a loop, since Manifold finishes the old minkowski() in time.
 import asyncio
 import hashlib
 import importlib.util
@@ -180,6 +184,25 @@ def bad_parts_explained():
     assert "not a 3D object" in bad("square(5);")
     assert "self-contained" in bad("include </etc/passwd>\ncube(5);")
     assert "self-contained" in bad('import("/etc/passwd"); cube(5);')
+    # The line an error names is quoted, with its neighbours, since the model sees no line numbers.
+    msg = bad("a = 1;\nb = 2;\nc = 3;\ncube([1, 2, height]);\nd = 4;\ne = 5;\nf = 6;")
+    assert ">   4| cube([1, 2, height]);" in msg and "   2| b = 2;" in msg and "   7|" not in msg, msg
+    # A loose piece is located, with its real gap, not just counted.
+    msg = bad("cube(5); translate([5.5, 0, 0]) cube(5);")
+    assert "comes within 0.50 mm of the main body" in msg and "x 5.5..10.5" in msg, msg
+    assert "sealed hollow" in bad("difference() { cube(20, center = true); cube(10, center = true); }")
+    # Shapes that only touch along an edge are located too: the shared edge runs x=y=10, z 0..10.
+    msg = bad("cube(10); translate([10, 10, 0]) cube(10);")
+    assert "only touch" in msg and "near (10.0, 10.0, " in msg, msg
+    # Fonts reach the sandbox: raised lettering on a plaque is one solid.
+    gen.verify(gen.render('cube([40, 15, 3]); translate([20, 7.5, 2.9]) linear_extrude(1) '
+                          'text("Hi!", size = 6, halign = "center", valign = "center");', workdir()))
+    # A font that is not installed is refused with the installed list, since OpenSCAD would silently
+    # substitute one; the music font renders a treble clef as one solid.
+    msg = bad('linear_extrude(2) text("\\U01D11E", size = 20, font = "Bravura");')
+    assert "'Bravura' is not installed" in msg and "Noto Music" in msg, msg
+    gen.verify(gen.render('linear_extrude(2) text("\\U01D11E", size = 20, font = "Noto Music");', workdir()))
+    gen.render('f = "Liberation Sans:style=Bold"; linear_extrude(2) text("Hi", size = 8, font = f);', workdir())
     # Mentioning them in a comment is fine.
     gen.verify(gen.render("// no import(...) or include <x> here\ncube(5);", workdir()))
 
@@ -197,7 +220,9 @@ def sandbox_holds():
 def runaway_stopped():
     gen.CAD_RENDER_TIMEOUT = 3
     try:
-        assert "did not finish" in bad("$fn = 200; minkowski() { sphere(30); minkowski() { sphere(9); sphere(8); } }")
+        # 10^10 loop steps and no memory. (The old nested minkowski() of spheres finishes inside 3s on
+        # the Manifold backend, so it no longer runs away.)
+        assert "did not finish" in bad("x = [for (i = [0:1e5]) for (j = [0:1e5]) if (i < 0) i];\ncube(5);")
     finally:
         gen.CAD_RENDER_TIMEOUT = 120
 
@@ -222,7 +247,8 @@ def loop_fixes_and_stores():
     stl = gen.generate("a 20 mm cube with a 5 mm hole")
     assert re.fullmatch(r"cube-hole_20x20x20mm_\d{8}-\d{6}\.stl", stl.name), stl.name
     fix = Fake.asked[1]["messages"][-1]["content"]
-    assert "unknown variable 'height'" in fix, fix
+    assert re.search(r"unknown variable ['\"]height['\"]", fix), fix   # 2021.01 quotes ', 2026 "
+    assert ">   1| cube([20, 20, height]);" in fix, "the named line is quoted"
     assert [p.name for p in OUT.glob("*.*")] == [stl.name], "only STLs belong in the operator's folder"
     support = OUT / common.SUPPORT_SUBDIR
     assert {p.suffix for p in support.iterdir()} == {".scad", ".png", ".json"}
@@ -260,6 +286,9 @@ def failures_are_honest():
     count = len(list(OUT.glob("*.stl")))
     Fake.coder = [BROKEN]
     assert code() == 5
+    asked = len(Fake.asked)
+    assert code(CAD_DESIGN_SECONDS=0) == 5
+    assert len(Fake.asked) - asked == 1, "the design budget stops new attempts"
     Fake.coder = [BLOCK]
     assert code(ROUTER_URL="http://127.0.0.1:9") == 7
     assert code(CAD_OUTPUT_DIR="") == 2
@@ -330,7 +359,7 @@ def plain_box_survives():
 def failed_job_shows_nothing():
     Fake.coder, Fake.events = [BROKEN], []
     proc = request_cli("a hook")
-    assert proc.returncode == 1 and "FAILED: no viable part after 3 attempts" in proc.stderr, proc.stderr
+    assert proc.returncode == 1 and "FAILED: no viable part after 5 attempts" in proc.stderr, proc.stderr
     assert not Fake.events
 
 
@@ -402,7 +431,7 @@ def fleet_tools_creates_and_previews():
 def fleet_tools_failure():
     fleet_tools_round_trip(coder=BROKEN)
     ack, answer = room_events()
-    assert answer["body"].startswith("No STL was made: no viable part after 3 attempts"), answer
+    assert answer["body"].startswith("No STL was made: no viable part after 5 attempts"), answer
 
 
 def lost_preview_still_answers():
