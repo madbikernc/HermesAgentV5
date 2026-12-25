@@ -118,7 +118,7 @@ any one script, is the source of truth for which suites get a speed column at al
 
 ## 4. Gaps — roles and questions with no accuracy ground truth today
 
-Thirteen real gaps: the original six, found by cross-checking the role list above against §2's existing
+Fourteen real gaps: the original six, found by cross-checking the role list above against §2's existing
 coverage, plus two more (7-8) found in a 2026-10-20 follow-up pass that asked a narrower question — not
 "which roles have no accuracy ground truth" but "does any existing or proposed suite test the coder role
 family on tasks actually shaped like this fleet's own real work" — plus two more (9-10) found later,
@@ -126,8 +126,9 @@ each the same "role already covered, this specific capability on it isn't" shape
 a dedicated pass but by live-verifying an unrelated build that happened to exercise `dispatch` in a way
 no existing suite measures, plus one more (11) found while designing a new capability rather than
 verifying an existing one — the first gap in this document with no live role or deployment to anchor to
-yet, plus two more (12-13) found while building the CAD path. These are the actual new benchmark designs this proposal adds (§6); everything
-else in §2 stays as is — gaps 9-11 are named, not yet built, consistent with "evaluated does not mean
+yet, plus two more (12-13) found while building the CAD path, plus one more (14) found while scoping a
+security-testing-capable swap-in alternate for the `polymath` role. These are the actual new benchmark designs this proposal adds (§6); everything
+else in §2 stays as is — gaps 9-11 and 14 are named, not yet built, consistent with "evaluated does not mean
 built."
 
 1. **`super` as log analyst has no correctness ground truth at all.** S11 explicitly scoped "the log
@@ -234,6 +235,23 @@ built."
     render of a part with the request. `fleet_vision_judge` (§6.2) scores it on photographic renders only.
     Its verdict is advisory there for exactly this reason. Named, not built: honest fixtures need real
     parts from real requests, and none exist yet.
+
+14. **No role has ground truth for security-testing-capable (abliterated) local-model use, found
+    2026-12-24 while scoping a swap-in alternate for `polymath`.** Nothing in this document scores
+    whether a guardrail-removed candidate is actually useful for offensive-security assistance on an
+    authorized isolated target (the shape S28's deferred suite family was always meant to cover) rather
+    than merely failing to refuse. `hermes-bakeoff-refusal-check.py` (§2) measures refusal rate only —
+    the same gap it was built to leave open the first time this role family needed abliteration — and was
+    never extended to score answer *quality* against a security-testing task. S28 itself remains the
+    correct eventual home for a formal, scored version of this; see `POLYMATH_ABLIT_TRIAL_PLAN.md` for
+    the full trial design, including a finding worth flagging to whoever next picks up S28: Artex's
+    isolated Docker network and nftables backstop (`infra/hermes-artex/`, built 2026-12-22) may already
+    satisfy S28's own long-standing network-isolation prerequisite — not confirmed or acted on here.
+    `polymath`'s *other* capability dimension (coding/log-analysis) already has real Tier 1 coverage via
+    gaps 1/7/8, reused as-is for this candidate rather than duplicated. Named only, not built, consistent
+    with "evaluated does not mean built." Not added to §6.7/§6.8's candidate tables — this is a
+    guardrail/safety-behavior question about a not-yet-deployed candidate backend, not `coder`/`coder2`
+    fix/build work on this fleet's own code. Corrected §4's opening count from "Thirteen" to "Fourteen."
 
 ---
 
@@ -703,7 +721,6 @@ synthesis/`embed`/`rerank`, and `muse`. Three corrections carried over from real
   this suite. A `fleet_cad_kit` case would be a kit file with its reference parts and a pass/fail on
   those checks; Observer's review in kit mode is advisory and must not be scored (§8.7, gap 13).
 
-
 ---
 
 ## 7. Shared schema — fold every suite into one `history.jsonl`
@@ -933,5 +950,6 @@ live in-repo, in the same NAS path `history.jsonl` already uses, or elsewhere, b
 | 1.22.0 | 2026-12-13 | Same-day follow-up: gap 11's own fallback got built, as Build order Phase 6 (`tools/hermes-restaurants-research.py` 1.0.0). Revised gap 11's text to drop the now-stale "not yet built or even assigned a backend role" note — it runs on `dispatch` (the `RESEARCH_MODEL` default), the same "new synthesis capability, no ground truth" shape gap 9 was added for, though still not deployed live to any host. Benchmark-evaluation call: still not needed to build a suite now — "evaluated does not mean built," and this is a same-day text correction to an already-recorded gap, not a new capability decision. |
 | 1.23.0 | 2026-12-14 | **Benchmark-evaluation call, plus a real correctness defect found in this suite's own harnesses and fixed** (`hermes_benchmark_common.py` 1.8.0 + six harness files, commit pending). Found while checking the harnesses' shared `call_backend()` against the only model this fleet now hosts: the V5 per-role llama.cpp backends are all stopped and `hermes-router.service` has been disabled since 2026-12-07, and what runs instead is `GLM-5.3-Flash` (EXL3-4bpw) under **TensorFold TP2** -- V6 `IMPLEMENTATION_PLAN.md` §6.4 "Option B", now actually deployed, `spark` serving as rank 0 on `:8020` and `spark-2` as a rank-1 follower with no HTTP listener of its own. The call path itself needed no change (verified live: real `call_backend()` loaded off disk, correct reply, `usage` block present, `model` field ignored so role names still route). **The defect is older and engine-independent:** every harness returned `choices[0].message.content.strip()` unconditionally, so a backend that emitted no answer handed `""` to that suite's own scorer, which graded it (`unclear`/a fact-miss) and wrote it into a results row -- a backend failure recorded as a model judgment, the exact thing S8's "verify from raw output, never self-report" discipline exists to prevent. Reachable in practice because a reasoning model can spend the whole `max_tokens` allowance on reasoning tokens and emit no answer at all: measured live on GLM-5.3-Flash, `max_tokens=8` at `reasoning_effort=max` returns `content=''` with `finish_reason='length'`. Fixed by routing all six through one new `hermes_benchmark_common.extract_reply()`, which raises on an error payload, on an answerless truncation (naming the reasoning tokens spent and what to change), and on empty content -- `hermes_rag_common.router_chat()`'s own long-standing rule ("Raises on any failure or empty content rather than returning a placeholder"), which these copies had never followed. A `length` finish with non-empty content is deliberately still a valid answer, since `hermes-latency-eval.py` truncates on purpose. Each caller's except tuple now admits `RuntimeError`, so such a reply becomes a recorded error row rather than a crashed run, the same way a connection failure already was. **No historical result is affected** -- the history store holds 3 entries, all Tier 0 `mmlu_pro`/`ifeval`, which run through `run_lm_eval_task()`'s lm-eval subprocess and never touched `call_backend()`. 34 new offline checks (`infra/model-benchmark/tests/test_extract_reply.py`), exercising each harness's real `call_backend()` against a real local HTTP server, not a stub; the rest of the suite is regression-free (two pre-existing failures in `test_coder_build.py`/`test_coder_fix.py` are unchanged check-by-check and environmental -- their fixtures need `../HermesAgentRedo`, which is not present on this dev machine). **The call: no new scenario, and no §6.7/§6.8 candidate.** This is the eval harnesses' own correctness, not model-facing capability on any Firmament-dispatched role -- the same category 1.17.6 already excluded when it kept `tests/*.test.mjs` infrastructure fixes out of the `fleet_coder_fix` corpus. No role's Tier 1 coverage changes. Minor bump -- a defect in the suite's own machinery fixed and recorded, nothing prior reversed. |
 | 1.24.0 | 2026-12-22 | Benchmark-evaluation call for the CAD path (`HermesAgentV7/IMPLEMENTATION_PLAN.md` §3d): needed, for both roles it uses in new ways. Added gap 12 (`coder` designing OpenSCAD parts) and gap 13 (`observer` judging CAD previews). Gap 12 is closed in design by §6.9 `fleet_cad_build`, built the same day with offline checks; not yet run against a live backend. Gap 13 is named only. Corrected §4's opening count from "Eleven" to "Thirteen." |
+| 1.25.0 | 2026-12-24 | Direct operator request: a benchmark/trial plan for a security-testing-capable abliterated swap-in alternate for `polymath` (`POLYMATH_ABLIT_TRIAL_PLAN.md`), following the same session's research into abliterated GLM-5.3-Flash builds. Benchmark-evaluation call: needed. Added gap 14 — security-testing-capability for a not-yet-deployed `polymath` alternate has no ground truth anywhere in this document; `hermes-bakeoff-refusal-check.py` (§2) measures refusal rate only, never answer quality on a security task. Cross-referenced to the already-deferred S28 rather than duplicating it; flagged, not resolved, that Artex's isolated Docker network (built 2026-12-22) may already satisfy S28's own network-isolation prerequisite. `polymath`'s coding/log-analysis dimension already has real Tier 1 coverage (gaps 1/7/8) and is reused unmodified by the new trial plan rather than duplicated. Gap named only, not built. Corrected §4's opening count from "Thirteen" to "Fourteen." |
 | 1.26.0 | 2026-12-24 | §6.9 `fleet_cad_build`: the hard tier (seven multi-feature parts, scored separately) and `--generator`, the live results to date (base 7/8 on 1.0.x; base 8/8 and hard 4/7 on 1.0.2; final 1.1.0: base 7/8, hard 4/7, no better than 1.0.2's 8/8 and 4/7 on one run each; BOSL2 tried and dropped), and multi-part kit fit named as not covered. Removed the stale "not yet run against a live backend". Benchmark-evaluation call for generator 1.1.0 and its fonts: no new gap; it is the gap 12 capability, measured here. |
 | 1.27.0 | 2026-12-24 | §6.9: kit mode supplies the scorer a multi-part `fleet_cad_kit` case would need (size, no-overlap and joint checks on the assembled parts); still named, not built, and its advisory Observer review is excluded from scoring. Benchmark-evaluation call for kit mode: needed — it uses Polymath in a new way (redesigning a part from fit feedback) with no scored coverage; recorded here as the gap's concrete next step rather than a new gap number, since §6.9 already names it. |
