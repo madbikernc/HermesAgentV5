@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
 #
+# 1.1.0 (2026-12-24) — reachable from OpenCode (hermes-cad-mcp.py cad_kit_create), direct operator
+#   request. A kit arrives as an ordinary `cad` job whose prompt carries it; hermes-generate-cad.py
+#   hands it to run(job=True), which also writes the job's one artifact: every copy placed, as an
+#   STL named <folder>-assembled-view-do-not-print_<size>mm.stl, with assembly.png beside it as the
+#   job's preview. Its name starts with the folder's because the broker keeps its own copy of the
+#   artifact, so the name is all cad_result has. A kit from a job may only use ready-made STLs inside
+#   CAD_OUTPUT_DIR (the 3D-Prints share), given relative to it, so a request cannot have this host
+#   copy any other file it can read to NAS2; and its size is bounded (MAX_PARTS and the rest).
+#   KIT_SECONDS (1000) stops new rounds and reviews in time to finish inside the worker's 1500 s
+#   JOB_TIMEOUT: a killed job is rerun from scratch. Malformed values are a bad kit, not a crash.
+#   Every recipe part is checked for sitting on z = 0: the first live kit through OpenCode had a post
+#   written as cube(..., center = true), right in size, z -15..15, and "keep it clear" got it notched
+#   instead of moved, so it never fit. Overlap feedback now also says to move a misplaced part.
 # 1.0.0 (2026-12-24) — kit mode for the CAD path (HermesAgentV7 IMPLEMENTATION_PLAN.md §3d), direct
 #   operator request. Two trophy kits built by hand on 2026-12-24 showed the split that works: the
 #   fleet builds one simple part reliably from an explicit recipe, and does not work out how parts
@@ -41,7 +54,7 @@
 # part, whatever its copies), and Source/ beside them: each part's .scad, assembly.scad (the parts
 # placed, for viewing), assembly.png and kit-report.json.
 #
-# Config: as hermes-generate-cad.py, plus KIT_ROUNDS (default 3).
+# Config: as hermes-generate-cad.py, plus KIT_ROUNDS (default 3) and KIT_SECONDS (default 1000).
 # Usage: hermes-generate-cad-kit.py --kit kit.json
 # Exit: 0 every check passed, 5 a part could not be designed or the kit still misfits after
 #       KIT_ROUNDS (the folder is still written, marked _misfit), 2 bad kit file or config,
@@ -68,6 +81,12 @@ gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gen)
 
 KIT_ROUNDS = int(gen.os.environ.get("KIT_ROUNDS", "3"))
+# No new round, redesign or review starts after this. Through the broker a job is killed at the
+# worker's JOB_TIMEOUT (1500 s) and then rerun from scratch, so a kit stops in time to deliver what
+# it has, marked, instead.
+KIT_SECONDS = int(gen.os.environ.get("KIT_SECONDS", "1000"))
+# A kit that arrives over the network (cad_kit_create) is bounded.
+MAX_PARTS, MAX_COPIES, MAX_JOINTS, MAX_RECIPE = 20, 60, 100, 8000
 SIZE_TOLERANCE = 0.3   # mm, per axis
 OVERLAP_MM3 = 0.05     # more than this is a clash; exact face contact computes to ~0
 CONTACT_MM3 = 0.5
@@ -184,32 +203,58 @@ class Checker:
 
 # ---- the kit file -------------------------------------------------------------------------------
 
-def read_kit(path):
-    try:
-        kit = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise KitError(f"cannot read {path}: {exc}")
+def numbers(v, n=3):
+    return isinstance(v, list) and len(v) == n and all(isinstance(x, (int, float)) for x in v)
+
+
+def read_kit(source, stl_root=None):
+    """`source` is a kit file's path, or the kit itself. A kit's ready-made STLs are found beside its
+    file; with `stl_root` (a kit sent as a job) they must be inside that folder, the 3D-Prints share,
+    so a request cannot have this host copy any other file it can read."""
+    if isinstance(source, dict):
+        kit, base = source, Path(stl_root or ".")
+    else:
+        try:
+            kit, base = json.loads(Path(source).read_text(encoding="utf-8")), Path(source).parent
+        except (OSError, ValueError) as exc:
+            raise KitError(f"cannot read {source}: {exc}")
+        if stl_root:
+            base = Path(stl_root)
+    if not isinstance(kit, dict) or not isinstance(kit.get("parts"), list):
+        raise KitError("a kit is an object with \"name\", \"parts\" and optional \"joints\"")
+    if len(kit["parts"]) > MAX_PARTS or len(kit.get("joints") or []) > MAX_JOINTS:
+        raise KitError(f"at most {MAX_PARTS} parts and {MAX_JOINTS} joints")
     name = str(kit.get("name", "")).strip().lower()
     if not ID_RE.match(name):
         raise KitError("the kit needs a \"name\": lower-case letters, digits, - and _")
     parts, seen = [], set()
     for p in kit.get("parts", []):
+        if not isinstance(p, dict):
+            raise KitError("each part is an object")
         pid = str(p.get("id", ""))
         if not ID_RE.match(pid) or pid in seen:
             raise KitError(f"part id {pid!r}: needs a unique lower-case id")
         seen.add(pid)
         if ("recipe" in p) == ("stl" in p):
             raise KitError(f"part {pid!r}: give exactly one of \"recipe\" or \"stl\"")
+        if "recipe" in p and not (isinstance(p["recipe"], str) and 0 < len(p["recipe"]) <= MAX_RECIPE):
+            raise KitError(f"part {pid!r}: a recipe is text of at most {MAX_RECIPE} characters")
         if "stl" in p:
-            p["stl"] = str((Path(path).parent / p["stl"]).resolve())
-            if not Path(p["stl"]).is_file():
+            where = (base / str(p["stl"])).resolve()
+            if stl_root and (Path(stl_root).resolve() not in where.parents or where.suffix.lower() != ".stl"):
+                raise KitError(f"part {pid!r}: a ready-made STL must be a .stl file inside the "
+                               f"3D-Prints share, given relative to it")
+            if not where.is_file():
                 raise KitError(f"part {pid!r}: no file {p['stl']}")
-        if "size" in p and len(p["size"]) != 3:
-            raise KitError(f"part {pid!r}: \"size\" is [x, y, z]")
+            p["stl"] = str(where)
+        if "size" in p and not numbers(p["size"]):
+            raise KitError(f"part {pid!r}: \"size\" is [x, y, z] in mm")
         p["matrices"] = [placement(q) for q in (p.get("place") or [{}])]
         parts.append(p)
     if not parts:
         raise KitError("the kit has no parts")
+    if sum(len(p["matrices"]) for p in parts) > MAX_COPIES:
+        raise KitError(f"at most {MAX_COPIES} copies in all")
     joints = []
     for j in kit.get("joints", []):
         for side in ("a", "b"):
@@ -218,7 +263,7 @@ def read_kit(path):
             part = next((p for p in parts if p["id"] == pid), None)
             if not part or (copy and not (copy.isdigit() and 1 <= int(copy) <= len(part["matrices"]))):
                 raise KitError(f"joint {side} = {ref!r}: no such part or copy")
-        if len(j.get("push", [])) != 3 or not any(j["push"]):
+        if not numbers(j.get("push")) or not any(j["push"]):
             raise KitError(f"joint {j['a']} / {j['b']}: \"push\" is a non-zero [x, y, z]")
         joints.append(j)
     return name, parts, joints
@@ -262,6 +307,22 @@ def check_kit(parts, joints, checker):
         if len(recipes) == 1:
             return recipes[0]["id"]
         return max((a, b), key=parts.index)["id"]
+
+    for p in parts:
+        if "recipe" not in p:
+            continue
+        # Every part is built sitting on z = 0 (the generator's own rule) and placed from there, so a
+        # part that is right in size but built in the wrong place clashes, and "keep it clear" then
+        # gets it reshaped instead of moved: a post written as cube(..., center = true) came out
+        # z -15..15 and was notched (2026-12-24, live).
+        zmin = float(bbox(p["file_path"])[0][2])
+        ok = abs(zmin) <= SIZE_TOLERANCE
+        results.append({"check": "sits on z = 0", "part": p["id"], "ok": ok, "z_min": round(zmin, 2)})
+        if not ok:
+            problems.setdefault(p["id"], []).append(
+                f"Its lowest point is z = {zmin:.2f}, but every part must be built sitting on z = 0: the kit "
+                f"places it from there. Move it, do not reshape it; cube(..., center = true) centres z "
+                f"too, so give centre-in-X-and-Y parts a translate instead.")
 
     for p in parts:
         if "size" not in p:
@@ -315,7 +376,8 @@ def check_kit(parts, joints, checker):
             lo, hi = to_local(mine["matrices"][km], *box)
             problems.setdefault(fix, []).append(
                 f"In the assembled kit it overlaps '{other}' by {vol:.1f} mm3, in this part's own "
-                f"coordinates within {fmt_box(lo, hi)}. Keep it clear of '{other}' there.")
+                f"coordinates within {fmt_box(lo, hi)}. Keep it clear of '{other}' there. If the whole "
+                f"part is in the wrong place rather than the wrong shape, move it instead of cutting it.")
 
     for j in joints:
         a, ka, na = copy_ref(parts, j["a"])
@@ -409,8 +471,12 @@ def assembly_png(workdir, parts):
     return png if png.is_file() and png.read_bytes().startswith(b"\x89PNG") else None
 
 
-def run(kit_path):
-    name, parts, joints = read_kit(kit_path)
+def run(kit_source, job=False, stl_root=None):
+    """Returns (folder, every check passed, the job's artifact: the assembled view, job mode only)."""
+    try:
+        name, parts, joints = read_kit(kit_source, stl_root)
+    except (AttributeError, TypeError, ValueError) as exc:   # a value of the wrong kind somewhere
+        raise KitError(f"malformed kit: {exc}")
     for c in (gen.OPENSCAD, "bwrap", "prlimit", "xvfb-run"):
         if not shutil.which(c):
             raise gen.Failure(2, f"missing {c} (infra/hermes-cad/README.md)")
@@ -422,7 +488,13 @@ def run(kit_path):
     started = time.monotonic()
 
     rounds, problems, results = [], {}, []
+    def late():
+        return time.monotonic() - started > KIT_SECONDS
+
     for rnd in range(1, KIT_ROUNDS + 1):
+        if rnd > 1 and late():
+            log(f"stopping before round {rnd}: past the {KIT_SECONDS}s kit budget")
+            break
         todo = [p for p in parts if rnd == 1 or p["id"] in problems]
         for p in todo:
             log(f"round {rnd}: {'checking' if 'stl' in p else 'designing'} {p['id']}")
@@ -431,7 +503,7 @@ def run(kit_path):
         failed = [r for r in results if not r["ok"]]
         reviewed = []
         for p in todo:   # only parts that fit are worth a look; each look can wake Observer
-            if "recipe" in p and p["id"] not in problems:
+            if "recipe" in p and p["id"] not in problems and not late():
                 issue = review_part(p)
                 reviewed.append({"part": p["id"], **p["review"]})
                 if issue and rnd < KIT_ROUNDS:
@@ -495,7 +567,31 @@ def run(kit_path):
     for r in results:
         if not r["ok"]:
             log(f"MISFIT: {json.dumps(r)}")
-    return out, ok
+    artifact = assembled_view(workdir, parts, out, name, stem, tail, png) if job else None
+    return out, ok, artifact
+
+
+def assembled_view(workdir, parts, out, name, stem, tail, png):
+    """A job returns one STL: every copy placed, in the kit's folder, named so nobody prints it, with
+    the assembly picture beside it as the job's preview."""
+    (workdir / "assembly-preview.scad").write_text(assembly_scad(parts, "parts/"))
+    proc = gen.sandbox(workdir, [gen.OPENSCAD, "--backend", "manifold", "--export-format", "binstl",
+                                 "-o", "assembly.stl", "assembly-preview.scad"], gen.CAD_RENDER_TIMEOUT)
+    stl = workdir / "assembly.stl"
+    if not stl.is_file() or stl.stat().st_size < 84:
+        raise gen.Failure(1, f"assembled view did not render: {proc.stderr[-400:]}")
+    lo, hi = bbox(stl)
+    size = "x".join(f"{v:g}" for v in (hi - lo).round(1))
+    # Starts with the folder's own name: the broker keeps its own copy of the artifact, so the name
+    # is all hermes-cad-mcp.py has to tell the operator where the kit is.
+    dest = out / f"{out.name}{gen.hermes_cad_common.KIT_VIEW}{size}mm.stl"
+    try:
+        if png:
+            gen.store(png, dest.with_suffix(".png"))
+        gen.store(stl, dest)
+    except OSError as exc:
+        raise gen.Failure(8, f"NAS2 copy of the assembled view failed: {exc}")
+    return dest
 
 
 def main(argv):
@@ -503,7 +599,7 @@ def main(argv):
     ap.add_argument("--kit", required=True, help="the kit file (JSON)")
     args = ap.parse_args(argv)
     try:
-        out, ok = run(args.kit)
+        out, ok, _ = run(args.kit)
     except KitError as exc:
         log(f"FAILED: bad kit file: {exc}")
         return 2

@@ -1,6 +1,6 @@
 # hermes-cad — recreate checklist
 
-**Version:** 1.2.0
+**Version:** 1.3.0
 
 Printable CAD parts from a description (`HermesAgentV7/IMPLEMENTATION_PLAN.md` §3d is the design; this
 is the recipe). A `cad` broker job runs on HomeD13: `polymath` writes OpenSCAD, OpenSCAD renders it in a
@@ -134,8 +134,10 @@ To turn chat off again, remove the flag from the same three.
 ## 5. OpenCode (PMWin11, PMWin11-2, HomeNUC)
 
 `tools/hermes-cad-mcp.py` is an MCP server spawned over SSH on Spark1, like `hermes-rag-mcp.py`: no
-service, no port, and the broker token never leaves the fleet. Three tools: `cad_create` (starts a
-part, returns a job id), `cad_result` (waits for it), `cad_preview` (the image, for vision models).
+service, no port, and the broker token never leaves the fleet. Four tools: `cad_create` (starts a
+part, returns a job id), `cad_kit_create` (starts a kit, §9), `cad_result` (waits for either),
+`cad_preview` (the image, for vision models). A new tool needs no client change: OpenCode starts the
+server fresh for each session and lists whatever tools it has.
 
 It uses the venv the other two MCP servers use. On **each** machine, first:
 
@@ -213,8 +215,9 @@ python3 tools/hermes-cad-eval.py --endpoint http://10.129.1.15:8020 --tier hard
 
 ## 9. Kit mode — parts that fit together
 
-`tools/hermes-generate-cad-kit.py` designs several parts and checks that they fit. It runs on HomeD13
-from the command line (it needs the same OpenSCAD and sandbox); chat and OpenCode do not reach it yet.
+`tools/hermes-generate-cad-kit.py` designs several parts and checks that they fit. OpenCode reaches it
+through `cad_kit_create` (§5), with the kit as a JSON object; on HomeD13 it also runs from the
+command line. Chat does not reach it.
 
 ```bash
 CAD_OUTPUT_DIR=/mnt/nas2Hermes/3D-Prints CAD_OUTPUT_MOUNT=/mnt/nas2Hermes \
@@ -240,6 +243,9 @@ The kit file names the parts, where each copy sits in the assembled object, and 
   bounding box, checked to 0.3 mm.
 - **`place`** puts each copy into the assembly: `translate` after `rotate`, as OpenSCAD writes
   `translate(t) rotate(r)`, or a 4×4 `matrix`. One entry per copy; a joint names a copy as `id#2`.
+- **Every recipe part must be built sitting on z = 0** (the generator's own rule), since `place` moves
+  it from there. A part built off it is told to move, not reshape: a post written as
+  `cube(..., center = true)` came out z −15..15, clashed, and was notched instead of moved.
 - **Every two copies that come near each other must not overlap.** **Each joint must touch:** copy `b`,
   moved by `push`, must then overlap copy `a`, while unmoved it does not. Use a small push (0.2 mm)
   towards the surface it should rest on.
@@ -258,6 +264,22 @@ The kit file names the parts, where each copy sits in the assembled object, and 
   STL per part and `Source/` holding each part's `.scad`, `assembly.scad` (every copy placed, for
   viewing), `assembly.png` and `kit-report.json`. Exit 0 when every check passed, 5 when not.
 
+**From OpenCode,** `cad_kit_create` sends the kit as an ordinary `cad` job whose prompt starts `KIT `,
+so the broker and worker are unchanged; `hermes-generate-cad.py` hands it to kit mode. Differences from
+the command line:
+- A ready-made `stl` must be inside the 3D-Prints share, given relative to it (for example a part from
+  an earlier kit, `old-kit_20261224-1200/clef.stl`). Any other path is refused, since otherwise a request
+  could have HomeD13 copy a file of its choosing to NAS2. A kit is also bounded: 20 parts, 60 copies,
+  100 joints, 8000 characters per recipe.
+- The job's artifact is the assembled view, `<folder>-assembled-view-do-not-print_<size>mm.stl` inside
+  the kit's folder, with the assembly picture as the job's preview in FleetOps. `cad_result` returns the
+  folder, `fit` and `review`.
+- A kit that still misfits is a finished job, marked `_misfit`, not a failed one: the broker reruns a
+  failed job from scratch.
+- `KIT_SECONDS` (1000) stops new rounds and reviews in time to finish inside the worker's 1500 s
+  `JOB_TIMEOUT`, which would otherwise kill the job and have it rerun. A large kit can run out of rounds
+  for that reason; the command line has the same budget unless `KIT_SECONDS` is raised.
+
 The recipes still need the mating sizes worked out: kit mode checks a fit and sends back what is
 wrong, it does not design how parts join. Give each part exact shapes and positions (corner
 coordinates, not angles in words).
@@ -270,3 +292,4 @@ coordinates, not angles in words).
 | 1.0.1 | 2026-12-23 | Corrected every `coder` reference to `polymath` — stale from before `dispatcher.py`'s 2.0.0 rename (`CLAUDE.md` 1.66.0); `CAD_MODEL`'s own default in `hermes-generate-cad.py` had the identical staleness, fixed in the same pass. Found auditing the fleet's MCP servers for deprecated role names; this feature is still gated off and undeployed, so there was no live impact. |
 | 1.1.0 | 2026-12-24 | Complex parts (`hermes-generate-cad.py` 1.1.0): OpenSCAD 2026.10.11 snapshot (Manifold) under `/opt/hermes-cad`, install steps in §1; errors now quote the lines they name and locate loose pieces (§7); 5 attempts per job; eval `--tier`/`--generator` in §8; font packages in §1, named in the prompt (Noto Music for music symbols), an uninstalled font refused. Also corrected the status line, still "not deployed" though the path has been live since 2026-12-22. |
 | 1.2.0 | 2026-12-24 | §9 kit mode (`tools/hermes-generate-cad-kit.py` 1.0.0): the kit file, the checks, who is sent back to fix a misfit, the advisory Observer review of each part that fits, and the output folder. Direct operator requests. |
+| 1.3.0 | 2026-12-24 | Kit mode reachable from OpenCode: `cad_kit_create` in §5 and §9 (the `KIT ` job prompt, STLs only from inside the share, the assembled view as the artifact, a misfit delivered not failed, `KIT_SECONDS`); recipe parts checked for sitting on z = 0. Direct operator request. |

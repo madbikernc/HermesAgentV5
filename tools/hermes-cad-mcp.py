@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-# Version: 1.0.1
+# Version: 1.1.0
 #
+# 1.1.0 (2026-12-24) — cad_kit_create: a kit of parts that fit together (hermes-generate-cad-kit.py),
+#   direct operator request. Sent as an ordinary `cad` job whose prompt carries the kit, so the
+#   broker and HomeD13's worker are unchanged; cad_result and cad_preview serve it like one part, and
+#   cad_result reports the kit's folder. Checked here before it is queued, so a malformed kit fails at
+#   once instead of after a trip through the queue.
 # 1.0.1 (2026-12-23) — cad_preview's own docstring still named the design-writer backend "coder",
 #   the pre-rename name (CLAUDE.md 1.66.0: dispatcher.py's "coder" renamed "polymath" fleet-wide).
 #   This string ships straight to every MCP client as part of this server's tool definitions, so a
@@ -52,7 +57,8 @@ mcp = MCPServer(
     instructions=(
         "Designs functional 3D-printable parts (brackets, mounts, boxes, spacers) as STL files. "
         "Call cad_create once with a full description, then cad_result with the job_id until it is "
-        "done or failed. Not for figures or other organic shapes."
+        "done or failed. For several parts that must fit together, use cad_kit_create instead. "
+        "Not for figures or other organic shapes."
     ),
 )
 
@@ -109,13 +115,54 @@ def cad_create(description: str) -> dict:
     return {"job_id": job["id"], "status": "queued", "next": "call cad_result with this job_id"}
 
 
+MAX_KIT_BYTES = 100_000   # the worker passes the prompt as one argument; Linux caps one at 128 KiB
+
+
+@mcp.tool(annotations=ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False))
+def cad_kit_create(kit: dict) -> dict:
+    """Start designing a KIT: several 3D-printable parts that must fit together. Returns a job_id at
+    once; collect it with cad_result like one part. Takes several minutes per part.
+
+    `kit` is an object:
+      {"name": "lamp-kit",
+       "parts": [{"id": "base", "recipe": "A 60 mm square base, 10 mm tall, with a 20 by 20 mm socket 6 mm deep in the middle of the top.", "size": [60, 60, 10]},
+                 {"id": "post", "recipe": "A 19.6 by 19.6 mm square post, 80 mm tall, standing on z = 0.", "place": [{"translate": [20.2, 20.2, 4]}]}],
+       "joints": [{"a": "base", "b": "post", "push": [0, 0, -0.2], "why": "it bottoms out in the socket"}]}
+    - Each part: lower-case `id`; a `recipe` (a full single-part description, exact shapes and corner
+      coordinates, never angles in words) or `stl`, an existing STL given relative to the 3D-Prints
+      share (e.g. "old-kit_20261224-1200/clef.stl"); optional `size` [x, y, z] mm, checked.
+    - `place`: one entry per copy, moving the part from where it is built into the assembled object,
+      {"translate": [x, y, z], "rotate": [rx, ry, rz]} (rotate first) or {"matrix": 4x4}.
+    - `joints`: copy b moved by `push` (a small nudge, about 0.2 mm, toward a) must touch copy a;
+      name a copy as "post#2". Every two copies that come near each other must not overlap.
+    YOU work out the mating sizes (clearances, peg and socket sizes, positions): the fleet builds each
+    part and checks the fit, then sends a misfit part back, but it does not design how parts join.
+    List reference parts first; when two clash, the later one is changed."""
+    blob = json.dumps(kit, separators=(",", ":"))
+    if len(blob) > MAX_KIT_BYTES:
+        raise ToolError(f"the kit is {len(blob)} bytes; at most {MAX_KIT_BYTES}")
+    if not isinstance(kit, dict) or not kit.get("name") or not isinstance(kit.get("parts"), list) or not kit["parts"]:
+        raise ToolError('a kit needs "name" and a non-empty "parts" list (see this tool\'s description)')
+    for part in kit["parts"]:
+        stl = str(part.get("stl", "")) if isinstance(part, dict) else ""
+        if stl.startswith(("/", "\\")) or ".." in stl.replace("\\", "/").split("/") or ":" in stl:
+            raise ToolError(f"part {part.get('id')!r}: a ready-made stl is a path inside the 3D-Prints "
+                            f"share, relative to it, like \"old-kit_20261224-1200/clef.stl\"")
+    job = json.loads(broker("/jobs", {"type": "cad", "payload": {"prompt": hermes_cad_common.KIT_PREFIX + blob}}))
+    return {"job_id": job["id"], "status": "queued", "parts": len(kit["parts"]),
+            "next": "call cad_result with this job_id; a kit takes several minutes per part"}
+
+
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False))
 def cad_result(job_id: str, wait_seconds: int = 120) -> dict:
     """Get a part's result, waiting up to `wait_seconds` (0-240) for it to finish.
 
     `status` is queued, running, done or failed. If it is queued or running, call this again. When
     done, tell the user `path` (where the STL is) and `size_mm`, and always pass on `warning` if there
-    is one. A finished part is one closed, printable solid; that says nothing about fit or strength."""
+    is one. A finished part is one closed, printable solid; that says nothing about fit or strength.
+    For a kit (cad_kit_create), `path` is the kit's folder and `fit` says whether every fit check
+    passed; pass on `warning` the same way."""
     deadline = time.monotonic() + max(0, min(wait_seconds, MAX_WAIT))
     while True:
         job = cad_job(job_id)
@@ -126,6 +173,11 @@ def cad_result(job_id: str, wait_seconds: int = 120) -> dict:
         return {"job_id": job_id, "status": "failed", "error": hermes_cad_common.failure_reason(job.get("error"))}
     if job["state"] == "done":
         name = os.path.basename(job.get("artifact") or "")
+        if hermes_cad_common.KIT_VIEW in name:
+            return {"job_id": job_id, "status": "done",
+                    "note": "A kit: one STL per part in that folder, each printed once per copy it has. "
+                            "The assembled view is for looking at, not printing.",
+                    **hermes_cad_common.describe_kit(job.get("artifact"))}
         return {"job_id": job_id, "status": "done", "file": name, "sha256": job.get("sha256"),
                 **hermes_cad_common.describe(name)}
     result = {"job_id": job_id, "status": job["state"], "attempt": job.get("attempts"),

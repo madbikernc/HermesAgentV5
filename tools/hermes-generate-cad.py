@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
 #
+# 1.2.0 (2026-12-24) — a prompt starting "KIT " carries a kit, sent by hermes-cad-mcp.py's
+#   cad_kit_create, and goes to hermes-generate-cad-kit.py: OpenCode can ask for parts that fit
+#   together, through the same broker job type and worker as one part. See kit_job().
 # 1.1.0 (2026-12-24) — complex parts. Built from the real failures of the operator's trophy "focus"
 #   piece (an open bezel frame holding a {, a pixel grid and a }, joined by thin struts), which died
 #   in all four live jobs on 2026-12-24 (broker jobs 971e1f4609bc, f17bf8e36d84, b8b6806f8e78,
@@ -606,6 +609,31 @@ def generate(prompt):
     return workdir / f"{name}.stl"
 
 
+def kit_job(text):
+    """A cad job that carries a kit (hermes-cad-mcp.py's cad_kit_create): hermes-generate-cad-kit.py
+    designs and checks it, and the job's artifact is its assembled view. A kit that still misfits is
+    a delivered result, marked in its folder's name: a non-zero exit would have the broker run the
+    whole kit again, up to its attempt limit."""
+    try:
+        kit = json.loads(text)
+    except ValueError as exc:
+        log(f"FAILED: the kit is not valid JSON: {exc}")
+        return 2
+    spec = importlib.util.spec_from_file_location("hermes_generate_cad_kit", TOOLS / "hermes-generate-cad-kit.py")
+    kit_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kit_mod)
+    try:
+        _, _, artifact = kit_mod.run(kit, job=True, stl_root=CAD_OUTPUT_DIR)
+    except kit_mod.KitError as exc:
+        log(f"FAILED: bad kit: {exc}")
+        return 2
+    except Failure as exc:
+        log(f"FAILED: {exc}")
+        return exc.code
+    print(artifact)
+    return 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description="Design a printable part with OpenSCAD.")
     ap.add_argument("--prompt", required=True)
@@ -619,6 +647,8 @@ def main(argv):
     if not prompt:
         log("FAILED: the request describes no part")
         return 2
+    if prompt.startswith(hermes_cad_common.KIT_PREFIX):
+        return kit_job(prompt[len(hermes_cad_common.KIT_PREFIX):])
     try:
         path = generate(prompt)
     except Failure as exc:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Version: 1.2.0
+# Version: 1.3.0
 #
 # Checks for the CAD path (HermesAgentV7 IMPLEMENTATION_PLAN.md §3d). Real: OpenSCAD in the real
 # sandbox, hermes-mesh-verify.py, hermes-broker.py, hermes-render-worker.py, hermes-render-request.sh,
@@ -19,6 +19,9 @@
 #                   with its report; a misfit goes back with its clash, size and previous file and is fixed;
 #                   a joint's gap is measured; a misfit kit is marked; Observer reviews a part that fits,
 #                   and its FAIL is sent back but stays advisory. Found by it: same-second folder clash.
+#                   1.3.0 | 2026-12-24 | Kit jobs (hermes-cad-mcp.py cad_kit_create): only STLs inside the share,
+#                   a misfit delivered and marked, a kit through the real broker and worker, a part built off
+#                   z = 0 told to move, and cad_kit_create over MCP where the `mcp` package is installed.
 import asyncio
 import hashlib
 import importlib.util
@@ -501,7 +504,8 @@ def mcp_round_trip():
                                        env={**os.environ, "BROKER_URL": BROKER, "BROKER_TOKEN": TOKEN})
         async with stdio_client(params) as (r, w), ClientSession(r, w) as session:
             await session.initialize()
-            assert [t.name for t in (await session.list_tools()).tools] == ["cad_create", "cad_result", "cad_preview"]
+            assert [t.name for t in (await session.list_tools()).tools] == [
+                "cad_create", "cad_kit_create", "cad_result", "cad_preview"]
 
             async def call(tool, **args):
                 result = await session.call_tool(tool, args)
@@ -526,7 +530,15 @@ def mcp_round_trip():
             Fake.coder, Fake.verdict = [BROKEN], "PASS."
             _, result = await make("a hook")
             assert result["status"] == "failed" and result["error"].startswith("no viable part"), result
+            place_socket()
+            Fake.coder, Fake.verdict = [peg(9.6)], "PASS."
+            _, text = await call("cad_kit_create", kit=json.loads(kit_prompt()[len(common.KIT_PREFIX):]))
+            job = json.loads(text)["job_id"]
+            result = json.loads((await call("cad_result", job_id=job, wait_seconds=120))[1])
+            assert result["status"] == "done" and result["kit"] and result["fit"] == "passed", result
+            assert result["path"].startswith("\\\\10.129.1.167\\Hermes\\3D-Prints\\job-kit_"), result
             for tool, args, reason in (("cad_create", {"description": "!cad "}, "description is empty"),
+                                       ("cad_kit_create", {"kit": {"name": "x"}}, "non-empty \"parts\""),
                                        ("cad_result", {"job_id": "../x"}, "must be the id"),
                                        ("cad_result", {"job_id": "missing"}, "no such job")):
                 failed, text = await call(tool, **args)
@@ -537,11 +549,14 @@ def mcp_round_trip():
 
 # ---- kit mode -----------------------------------------------------------------------------------
 
-def peg(side, z=5.0):
-    return f"```openscad\ntranslate([{(20 - side) / 2}, {(20 - side) / 2}, {z}]) cube([{side}, {side}, 8]);\n```"
+def peg(side):
+    """Built on z = 0, as every part must be; the kit places it on the pocket floor."""
+    return f"```openscad\ntranslate([{(20 - side) / 2}, {(20 - side) / 2}, 0]) cube([{side}, {side}, 8]);\n```"
 
 
-def run_kit(parts, joints):
+def run_kit(parts, joints, lift=5.0):
+    for p in parts:
+        p.setdefault("place", [{"translate": [0, 0, lift]}])
     kit_mod = load("hermes-generate-cad-kit.py")
     socket_stl = gen.render("difference() { cube([20, 20, 10]); translate([5, 5, 5]) cube([10, 10, 6]); }",
                             workdir())
@@ -550,7 +565,7 @@ def run_kit(parts, joints):
     shutil_copy(socket_stl, d / "socket.stl")
     spec = {"name": "test-kit", "parts": [{"id": "socket", "stl": "socket.stl"}] + parts, "joints": joints}
     (d / "kit.json").write_text(json.dumps(spec))
-    out, ok = kit_mod.run(d / "kit.json")
+    out, ok, _ = kit_mod.run(d / "kit.json")
     return out, ok, json.loads((out / common.SUPPORT_SUBDIR / "kit-report.json").read_text())
 
 
@@ -567,7 +582,7 @@ def kit_fits_and_stores():
     assert ok and out.name.startswith("test-kit_") and not out.name.endswith("_misfit"), out
     assert sorted(p.name for p in out.glob("*.stl")) == ["peg.stl", "socket.stl"]
     assert {"assembly.scad", "kit-report.json", "peg.scad"} <= {p.name for p in (out / common.SUPPORT_SUBDIR).iterdir()}
-    assert [r["check"] for r in report["checks"]] == ["size", "no overlap", "joint"], report["checks"]
+    assert [r["check"] for r in report["checks"]] == ["sits on z = 0", "size", "no overlap", "joint"], report["checks"]
     assert len(polymath_asks()) == 1 and report["reviews"]["peg"]["outcome"] == "pass", report["reviews"]
 
 
@@ -582,13 +597,23 @@ def kit_misfit_sent_back_and_fixed():
     assert "cube([10.4, 10.4, 8])" in ask, ask
 
 
+def kit_part_built_off_z0_is_moved():
+    # Right size, wrong place: a peg centred in z clashes with its socket. The feedback names the
+    # cause (z_min), so the fix is a move, not a reshaping.
+    Fake.coder, Fake.asked = ["```openscad\ntranslate([5.2, 5.2, 1]) cube([9.6, 9.6, 8], center = true);\n```", peg(9.6)], []
+    out, ok, report = run_kit([{"id": "peg", "recipe": "a square peg", "size": [9.6, 9.6, 8]}], SEATED)
+    first = report["rounds"][0]["failed"]
+    assert ok and any(f["check"] == "sits on z = 0" and f["z_min"] == -3.0 for f in first), first
+    assert "Its lowest point is z = -3.00" in polymath_asks()[-1] and "Move it" in polymath_asks()[-1]
+
+
 def kit_gap_located():
     # A peg built 1 mm too high never touches the floor; the report says how far off it is, and a
     # kit that still misfits after its rounds is stored, marked, with a non-zero exit.
-    Fake.coder, Fake.asked = [peg(9.6, z=6.0)], []
+    Fake.coder, Fake.asked = [peg(9.6)], []
     os.environ["KIT_ROUNDS"] = "2"
     try:
-        out, ok, report = run_kit([{"id": "peg", "recipe": "a square peg"}], SEATED)
+        out, ok, report = run_kit([{"id": "peg", "recipe": "a square peg"}], SEATED, lift=6.0)
     finally:
         os.environ.pop("KIT_ROUNDS")
     joint = report["checks"][-1]
@@ -621,6 +646,61 @@ def kit_review_sends_back_but_never_fails():
     assert not ok and out.name.endswith("_misfit") and not any(b["model"] == "observer" for b in Fake.asked)
 
 
+def kit_prompt(peg_recipe="a square peg", socket="ref/socket.stl"):
+    return common.KIT_PREFIX + json.dumps({
+        "name": "job-kit", "parts": [{"id": "socket", "stl": socket},
+                                     {"id": "peg", "recipe": peg_recipe, "size": [9.6, 9.6, 8],
+                                      "place": [{"translate": [0, 0, 5]}]}],
+        "joints": SEATED})
+
+
+def place_socket():
+    ref = OUT / "ref"
+    ref.mkdir(parents=True, exist_ok=True)
+    stl = gen.render("difference() { cube([20, 20, 10]); translate([5, 5, 5]) cube([10, 10, 6]); }", workdir())
+    (ref / "socket.stl").write_bytes(stl.read_bytes())
+
+
+def kit_job_safe_and_delivered():
+    # A kit sent as a job may only use ready-made STLs inside the 3D-Prints share: anything else
+    # would have HomeD13 copy a file of its choosing to NAS2.
+    place_socket()
+    for bad in ("../../../../etc/hostname", "/etc/hostname", "ref/../../outside.stl", "ref/socket.scad"):
+        assert gen.main(["--prompt", kit_prompt(socket=bad)]) == 2, bad
+    assert gen.main(["--prompt", common.KIT_PREFIX + "{not json"]) == 2
+    assert gen.main(["--prompt", common.KIT_PREFIX + '{"name": "x", "parts": [{"id": "a", "recipe": 5}]}']) == 2
+    # A kit that still misfits is delivered, marked, exit 0: a failed job would be rerun whole.
+    Fake.coder = [peg(10.4)]
+    os.environ["KIT_ROUNDS"] = "1"
+    try:
+        assert gen.main(["--prompt", kit_prompt()]) == 0
+    finally:
+        os.environ.pop("KIT_ROUNDS")
+    folder = max(OUT.glob("job-kit_*"), key=lambda p: p.stat().st_mtime)
+    assert folder.name.endswith("_misfit"), folder
+    view = next(folder.glob(f"*{common.KIT_VIEW}*.stl"))
+    assert view.with_suffix(".png").is_file()
+    facts = common.describe_kit(str(view))
+    assert facts["fit"] == "failed" and facts["path"].endswith("\\" + folder.name) and facts["warning"], facts
+
+
+def kit_through_broker():
+    # The same broker job type and worker as one part: the worker takes the assembled view as the
+    # job's artifact and posts the assembly picture to FleetOps.
+    place_socket()
+    Fake.coder, Fake.events = [peg(9.6)], []
+    proc = request_cli(kit_prompt())
+    assert proc.returncode == 0, proc.stderr
+    artifact = proc.stdout.split()[0]
+    assert common.KIT_VIEW in artifact and "_misfit" not in artifact, artifact
+    folder = next(OUT.glob(f"*/{Path(artifact).name}")).parent
+    assert Path(artifact).name.startswith(folder.name), (artifact, folder)
+    assert {"peg.stl", "socket.stl"} <= {p.name for p in folder.glob("*.stl")}, list(folder.iterdir())
+    assert common.describe_kit(artifact)["path"].endswith("\\" + folder.name)
+    assert common.describe_kit(artifact)["fit"] == "passed"
+    assert any(e["msgtype"] == "m.image" for _, e in Fake.events), Fake.events
+
+
 try:
     check("CAD requests are recognised; pictures, questions and organic shapes are not", requests_recognised)
     check("an invalid part is refused with an error the model can act on", bad_parts_explained)
@@ -633,10 +713,13 @@ try:
     check("kit mode: parts that fit are stored together with their report", kit_fits_and_stores)
     check("kit mode: a misfitting part goes back with its clash and is fixed", kit_misfit_sent_back_and_fixed)
     check("kit mode: a joint that does not touch reports its gap; a misfit is marked", kit_gap_located)
+    check("kit mode: a part built off z = 0 is told to move, not reshape", kit_part_built_off_z0_is_moved)
     check("kit mode: Observer's FAIL goes back once more and marks the folder, never fails the kit",
           kit_review_sends_back_but_never_fails)
+    check("kit job: only STLs inside the share; a misfit is delivered, marked, not failed", kit_job_safe_and_delivered)
     start_pipeline()
     check("client -> broker -> worker -> NAS folder, with the preview in FleetOps", client_to_fleetops)
+    check("kit job: through the real broker and worker, assembled view as the artifact", kit_through_broker)
     check("a plain 684-byte box is not rejected as too small", plain_box_survives)
     check("a failed job posts no picture and reports the real reason", failed_job_shows_nothing)
     check("the preview route refuses wrong states, types, checksums and ids", preview_route_guarded)

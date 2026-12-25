@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-# Version: 1.0.0
+# Version: 1.1.0
 #
+# 1.1.0 (2026-12-24) — KIT_PREFIX and describe_kit(): a kit job (hermes-generate-cad-kit.py, sent by
+#   hermes-cad-mcp.py's cad_kit_create) returns its assembled view, inside the kit's own folder.
 # 1.0.0 (2026-12-22, HermesAgentV7 IMPLEMENTATION_PLAN.md §3d) — initial version.
 #
 # What the CAD path's separate processes must agree on, in one place:
@@ -79,3 +81,30 @@ def describe(filename):
         warning = "The automatic review did not run on this one. Check the preview before printing."
     return {"path": f"{OUTPUT_LABEL}\\{filename}", "review": review, "warning": warning,
             "size_mm": [float(v) for v in size.groups()] if size else None}
+
+
+# A cad job whose prompt starts with this carries a kit (JSON) for hermes-generate-cad-kit.py, sent by
+# hermes-cad-mcp.py's cad_kit_create. A kit job's artifact is its assembled view, named with KIT_VIEW.
+KIT_PREFIX = "KIT "
+KIT_VIEW = "-assembled-view-do-not-print_"
+
+
+def describe_kit(artifact):
+    """The operator-facing facts for a kit job, from its artifact's name, <folder><KIT_VIEW><size>mm.stl:
+    the kit's folder, and whether every fit check and review passed."""
+    view = (artifact or "").replace("\\", "/").rsplit("/", 1)[-1]
+    folder = view.split(KIT_VIEW, 1)[0]
+    fit, review, warning = "passed", "passed", None
+    if folder.endswith("_misfit"):
+        fit = "failed"
+        warning = ("WARNING: some parts still do not fit after every round. Source/kit-report.json in the "
+                   "folder lists each failed check; the parts are there to look at, not to print as is.")
+    elif folder.endswith("_review-fail"):
+        review = "failed"
+        warning = ("WARNING: the parts fit, but the automatic review thinks a part does not match its "
+                   "recipe. Check Source/assembly.png and each part before printing.")
+    elif folder.endswith("_unreviewed"):
+        review = "not run"
+        warning = "The parts fit; the automatic review did not run on every part. Check them before printing."
+    return {"path": f"{OUTPUT_LABEL}\\{folder}", "fit": fit, "review": review, "warning": warning,
+            "assembled_view": view, "kit": True}
