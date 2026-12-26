@@ -290,6 +290,14 @@
     "ahnafnafee/Warlock-GLM-5.3-GGUF",
     "mradermacher/penclaw-GLM-5.3-abliterated-GGUF",
     "AleaiactaEst1/GLM-5.3",
-    "sheldonroth/GLM-5.3"
+    "sheldonroth/GLM-5.3",
+    "esdx10/Huihui-GLM-5.3-abliterated-GGUF",
+    "PenAgent/Huihui-GLM-5.3-Flash-abliterated-GGUF",
+    "DD54/GLM-5.3-Flash-DD",
+    "lapadatbogdan/GLM-5.3-Flash-REAP144-Coder-GGUF",
+    "catplusplus/GLM-5.3-Flash-AxiomQuant-128GB-GGUF",
+    "ukisai/Swift-1.5-GLM-5.3-Flash-GGUF",
+    "redkits/GLM-5.3-ABLITERATED-NVFP4",
+    "0xSojalSec/Huihui-GLM-5.3-Flash-abliterated"
   ]
 }
