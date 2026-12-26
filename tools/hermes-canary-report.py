@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-# Version: 1.7.0
+# Version: 1.8.0
+#
+# 1.8.0 (2026-12-25) -- direct operator instruction: probes from 10.129.1.10 (PMWin11) and from
+# pfSense's own DMZ-side/NAT-hairpin address, 192.168.1.215, should both be associated with
+# "known probes" rather than risk being treated as a candidate attacker -- the latter was missing
+# from get_known_infra_ips() entirely (hermes_canary_common.py 1.2.0 fixes that; no code change
+# needed here, since IGNORED_SRCS already reads that set live). Reworded this script's own
+# "KNOWN-SYSTEM VERIFICATION PROBES" section header and nearby help/comment text to say "expected
+# probes" plainly, per direct instruction -- the events were never hidden (1.6.0 already stopped
+# dropping them), this only makes the "not a threat" framing explicit in the language itself.
 #
 # 1.7.0 (2026-12-22) -- direct operator request, fleet-wide role-naming honesty pass: `super` was
 # a legacy V5 alias onto the shared GLM-5.3-Flash TP2 backend, now renamed `polymath`
@@ -97,9 +106,10 @@ STATE_FILE = Path.home() / ".hermes" / "state" / "canary-report-state.json"
 ROUTER_URL = os.environ.get("ROUTER_URL", "http://127.0.0.1:8080/v1/chat/completions")
 ROUTER_MODEL = "polymath"  # the shared GLM-5.3-Flash TP2 backend (honest name since 2026-12-22, was "super")
 
-# Traffic from our own fleet (Spark + HomeD13 + PMWin11) is never treated as a candidate
-# threat -- never botnet-checked, never sent to the LLM -- but (1.6.0) it is no longer silently
-# discarded either; main() reports it separately as known-system verification probes.
+# Traffic from our own known/expected sources (Spark + HomeD13 + PMWin11 + pfSense's own
+# DMZ-side/NAT-hairpin address) is never treated as a candidate threat -- never botnet-checked,
+# never sent to the LLM -- but (1.6.0) it is no longer silently discarded either; main() reports
+# it separately as expected probes.
 IGNORED_SRCS = get_known_infra_ips()
 
 LOGTYPE_NAMES = {
@@ -279,12 +289,13 @@ def build_botnet_section(by_src: dict) -> tuple:
 
 
 def build_fleet_probe_section(fleet_by_src: dict, since: datetime) -> str:
-    """Deterministic-only summary of events from this fleet's own recognized systems (Spark/
-    HomeD13/PMWin11 -- get_known_infra_ips()), e.g. hermes-canary-verify.py's daily reachability
-    check. Never botnet-checked or sent to the LLM: these are known-safe by construction, not
-    candidate incidents, so neither step has anything useful to add."""
+    """Deterministic-only summary of events from this fleet's own known/expected sources (Spark/
+    HomeD13/PMWin11/pfSense's DMZ-side NAT address -- get_known_infra_ips()), e.g.
+    hermes-canary-verify.py's daily reachability check. Never botnet-checked or sent to the LLM:
+    these are known-safe by construction, not candidate incidents, so neither step has anything
+    useful to add."""
     total = sum(len(v) for v in fleet_by_src.values())
-    lines = [f"KNOWN-SYSTEM VERIFICATION PROBES — since {since.strftime('%Y-%m-%d %H:%M')} UTC "
+    lines = [f"EXPECTED PROBES (KNOWN SYSTEMS) — since {since.strftime('%Y-%m-%d %H:%M')} UTC "
              f"({total} total, {len(fleet_by_src)} system(s), not investigated as a threat):"]
     for src in sorted(fleet_by_src, key=lambda s: -len(fleet_by_src[s])):
         lines.append(f"  {src} ({len(fleet_by_src[src])} events)")
@@ -349,9 +360,9 @@ def main():
     import argparse
     parser = argparse.ArgumentParser(description="OpenCanary honeypot log summarizer")
     parser.add_argument("--include-infra", action="store_true",
-                        help="Treat Spark/HomeD13/PMWin11 fleet IPs as regular external events "
-                             "instead of separating them out as known-system probes (use to "
-                             "confirm a verification probe is investigable end-to-end)")
+                        help="Treat Spark/HomeD13/PMWin11/pfSense-NAT fleet IPs as regular "
+                             "external events instead of separating them out as expected probes "
+                             "(use to confirm a verification probe is investigable end-to-end)")
     parser.add_argument("--since-hours", type=float, default=None,
                         help="Override lookback window (hours); does not advance saved state when set")
     args = parser.parse_args()

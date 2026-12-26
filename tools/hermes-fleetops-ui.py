@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-# Version: 4.18.0
+# Version: 4.18.1
+#
+# 4.18.1 (2026-12-25) — Direct operator instruction: probes from 10.129.1.10 (PMWin11) and
+# pfSense's own DMZ-side/NAT-hairpin address, 192.168.1.215, should both be associated with
+# "known probes" on this page's Security tab -- do not hide them, flag them as "expected probes."
+# PMWin11 was already a known source (hermes_canary_common.py's PMWIN11_IPS); pfSense's address
+# was missing entirely and is added there too (1.2.0), so without any further change here a real
+# pfSense-NAT'd connection stops showing as an uninvestigated external IP and starts showing up
+# in this exact section. render_canary_probes()'s own heading/note text reworded "Verification
+# probes (recognized systems)" -> "Expected probes (known systems)" to say so in plain language;
+# no data/field-name change (still reads "fleet_probes" the same way), so nothing downstream of
+# this page needed to change. test_fleetops_ui.py 3.19.1 updated to match the new heading text.
 #
 # 4.18.0 (2026-12-22) — Direct operator request: /status to show each node, CPU/RAM/disk over
 # time, models loaded/active at time of eval, and details on failed health checks. Three new
@@ -4674,7 +4685,15 @@ def render_canary_probes(row):
     "probes," not folded into the generic quiet/ok text above nor into any external-IP
     investigation. Reads the "fleet_probes" field hermes-canary-report.py 1.6.0 /
     hermes-canary-probe-report.py 1.4.0 now carry through raw_json -- same mechanism nextdns/
-    pfsense already use for their own chart data."""
+    pfsense already use for their own chart data.
+
+    2026-12-25, direct operator instruction: reworded to "Expected probes" -- these events were
+    never hidden (that's the whole point of this function existing), but the heading/note text
+    is now explicit that a known source showing up here is anticipated, not a finding to weigh.
+    Also the point at which pfSense's own DMZ-side/NAT-hairpin address (192.168.1.215) started
+    counting as a known source too, alongside PMWin11 (10.129.1.10) -- see
+    hermes_canary_common.py 1.2.0; no code change needed here, since this function only ever
+    renders whatever "fleet_probes" the report already partitioned."""
     try:
         payload = json.loads(row["raw_json"]) if row["raw_json"] else {}
     except (ValueError, TypeError):
@@ -4682,10 +4701,10 @@ def render_canary_probes(row):
     fleet_probes = payload.get("fleet_probes") or {}
     if not fleet_probes:
         return ""
-    out = ['<h3 class="mkt-sec">Verification probes (recognized systems)</h3>',
-           '<p class="note">Honeypot connections from this fleet&#39;s own systems -- e.g. '
-           'hermes-canary-verify.py&#39;s daily reachability check -- never investigated as a '
-           'threat.</p>', '<ul>']
+    out = ['<h3 class="mkt-sec">Expected probes (known systems)</h3>',
+           '<p class="note">Honeypot connections from this fleet&#39;s own known, expected '
+           'sources -- e.g. hermes-canary-verify.py&#39;s daily reachability check, or pfSense&#39;s '
+           'own NAT-hairpinned address -- never investigated as a threat.</p>', '<ul>']
     for ip, events in sorted(fleet_probes.items(), key=lambda kv: -len(kv[1])):
         out.append(f'<li><span class="mono">{esc(ip)}</span> — {len(events)} event(s)</li>')
     out.append('</ul>')

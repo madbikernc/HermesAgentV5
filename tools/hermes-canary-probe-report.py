@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# Version: 1.4.0
+# Version: 1.5.0
+#
+# 1.5.0 (2026-12-25) -- direct operator instruction: probes from 10.129.1.10 (PMWin11) and from
+# pfSense's own DMZ-side/NAT-hairpin address, 192.168.1.215, should both be associated with
+# "known probes" -- the latter was missing from hermes_canary_common.get_known_infra_ips()
+# entirely (fixed there, 1.2.0; no code change needed in this file, since it already trusts
+# whatever that function returns via the child script). Reworded this script's own print/help
+# text to say "expected probes" plainly rather than "recognized fleet system(s)", matching the
+# same language change in hermes-canary-report.py 1.8.0.
 #
 # 1.4.0 (2026-12-18) -- direct operator correction: fleet-recognized (Spark/HomeD13/PMWin11)
 # honeypot probes should not be ignored, they should be reported as probes in the fleetops-ui
@@ -41,7 +49,7 @@ hermes-canary-probe-report.py — Canary event report + full investigation of
 every non-fleet source IP (Phase 18, IMPLEMENTATION_PLAN.md §7).
 
 For every unique source IP in the canary events since the last report
-(excluding Spark's and HomeD13's own IPs — see hermes_canary_common.py):
+(excluding this fleet's own known/expected sources -- see hermes_canary_common.py):
   - Runs a full hermes-node-probe (DNS/reverse-DNS, MAC/vendor, exhaustive
     nmap OS + service scan)
   - Runs a full hermes-security-scan pass (whois, exhaustive nmap all-ports
@@ -207,7 +215,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--to", default=DEFAULT_TO, help="Report recipient email")
     parser.add_argument("--include-infra", action="store_true",
-                        help="Include Spark/HomeD13/PMWin11 fleet IPs as investigation targets (controlled verification only; never on the daily timer)")
+                        help="Include Spark/HomeD13/PMWin11/pfSense-NAT fleet IPs as investigation targets (controlled verification only; never on the daily timer)")
     parser.add_argument("--since-hours", type=float, default=None,
                         help="Override canary-report lookback window (hours); ad-hoc use only, does not advance canary-report state")
     parser.add_argument("--no-email", action="store_true", help="Print/report locally; do not send email")
@@ -238,19 +246,20 @@ def main() -> None:
         print(f"      Found {len(by_src)} source IP(s); --include-infra set, treating all "
               f"(including fleet IPs) as actionable.")
     else:
-        print(f"      Found {len(by_src)} external source IP(s); {len(fleet_probes)} recognized "
-              f"fleet system(s) reported separately (see below), not as actionable.")
+        print(f"      Found {len(by_src)} external source IP(s); {len(fleet_probes)} known/"
+              f"expected system(s) reported separately below as expected probes, not actionable.")
 
     if not actionable:
         if fleet_probes:
-            print("[hermes-canary-probe-report] No external activity -- only recognized-system "
-                  "verification probes this period -- exiting silently.")
+            print("[hermes-canary-probe-report] No external activity -- only expected probes "
+                  "from recognized systems this period -- exiting silently.")
             security_reports.record_report(
                 source="canary", report_date=report_date, status="probed",
                 generated_at=run_started.isoformat(), summary_text=canary_output,
                 raw_json=probe_raw_json)
         else:
-            print("[hermes-canary-probe-report] All source IPs belong to Spark/HomeD13/PMWin11 -- exiting silently.")
+            print("[hermes-canary-probe-report] All source IPs belong to known/expected fleet "
+                  "systems (Spark/HomeD13/PMWin11/pfSense-NAT) -- exiting silently.")
             security_reports.record_report(
                 source="canary", report_date=report_date, status="quiet",
                 generated_at=run_started.isoformat(), summary_text=canary_output)

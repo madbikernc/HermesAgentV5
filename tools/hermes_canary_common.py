@@ -1,5 +1,17 @@
 #!/usr/bin/env python3
-# Version: 1.1.0
+# Version: 1.2.0
+#
+# 1.2.0 (2026-12-25) — Direct operator instruction: probes from 10.129.1.10 (PMWin11, already
+# covered by PMWIN11_IPS below) and from 192.168.1.215 should both be associated with "known
+# probes" rather than treated as a candidate attacker. The second address was missing entirely —
+# it's pfSense's own DMZ-side interface IP, not a fleet node's; admin/fleet traffic reaching the
+# canary's DMZ-side sensor gets NAT-hairpinned through the router and arrives there as this
+# address instead of the original source IP, the same behavior already documented and allow-listed
+# elsewhere in this fleet (tools/hermes-game-server-monitor.py's UFW_ALLOWED_SOURCE_NETS, skills/
+# game-server-monitor/SKILL.md, skills/zomboid-admin/SKILL.md). Added PFSENSE_NAT_IPS, folded into
+# get_known_infra_ips() the same way PMWIN11_IPS already is. Reports keep showing this traffic —
+# this only changes it from "investigate as a possible attacker" to "known/expected probe" (see
+# hermes-canary-report.py 1.8.0's build_fleet_probe_section() for where that's surfaced).
 #
 # 1.1.0 (2026-12-18) — Direct finding while reconciling hermes-canary-verify.py's PMWin11
 # scheduled task against this module: get_known_infra_ips() only recognized Spark/HomeD13, so
@@ -47,6 +59,14 @@ HOMED13_FALLBACK_IPS = {"10.129.1.16"}
 # for it like HomeD13's — tracked as a plain static entry instead.
 PMWIN11_IPS = {"10.129.1.10"}
 
+# pfSense's own DMZ-side interface IP (igc0, per the pfSense integration's network-topology
+# reference). It's not a fleet node, and there's no SSH-discovery path to it the way HomeD13 has —
+# tracked as a plain static entry, same reasoning as PMWIN11_IPS above. Admin/fleet traffic bound
+# for the canary's DMZ-side sensor gets NAT-hairpinned through the router and arrives there as
+# this address rather than the original 10.129.1.x source, so a connection from here is this
+# fleet's own traffic in disguise, never an outside probe.
+PFSENSE_NAT_IPS = {"192.168.1.215"}
+
 
 def get_spark_ips() -> set:
     """All non-loopback, non-docker IPv4 addresses on this machine (the Spark)."""
@@ -80,8 +100,9 @@ def get_homed13_ips(timeout: int = 5) -> set:
 
 
 def get_known_infra_ips() -> set:
-    """Every IP that belongs to the Spark, HomeD13, or PMWin11 — our own fleet
-    (including the desktop that runs the daily canary-verify probe), never an
+    """Every IP that belongs to the Spark, HomeD13, PMWin11, or pfSense's own DMZ-side/NAT-hairpin
+    address — our own known, expected traffic (including the desktop that runs the daily
+    canary-verify probe, and fleet traffic the router NATs before it reaches the canary), never an
     attacker. Anything outside this set is a candidate for hermes-node-probe +
     hermes-security-scan."""
-    return get_spark_ips() | get_homed13_ips() | PMWIN11_IPS
+    return get_spark_ips() | get_homed13_ips() | PMWIN11_IPS | PFSENSE_NAT_IPS

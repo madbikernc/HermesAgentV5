@@ -1,6 +1,6 @@
 ﻿# hermes-canary-verify
 
-**Version:** 1.4.0
+**Version:** 1.5.0
 
 Daily verification probe for the OpenCanary honeypot.
 
@@ -111,11 +111,24 @@ Each live run writes:
   sources" path is exercised only by real external hits (or by temporarily
   lifting the filter with `--include-infra` in a controlled test). The canary
   log itself will still contain the connection events either way.
+- 2026-12-25 direct operator instruction: pfSense's own DMZ-side interface IP, `192.168.1.215`,
+  is now in `get_known_infra_ips()`'s allowlist too (`hermes_canary_common.py` 1.2.0), alongside
+  PMWin11's `10.129.1.10`. It's not this probe's own source address, but admin/fleet traffic
+  bound for the canary's DMZ-side sensor gets NAT-hairpinned through the router and arrives there
+  as this address instead of the real source — the same behavior already documented and
+  allow-listed for SSH elsewhere in this fleet (`skills/game-server-monitor/SKILL.md`,
+  `tools/hermes-game-server-monitor.py`). Without this, a connection that actually originated from
+  this fleet (including, potentially, this very probe's own DMZ-side hits under some network
+  paths) could have shown up as an uninvestigated external source. The report wording for this
+  whole category was also reworded from "KNOWN-SYSTEM VERIFICATION PROBES" to "EXPECTED PROBES
+  (KNOWN SYSTEMS)" (`hermes-canary-report.py` 1.8.0) and the fleetops-ui heading from
+  "Verification probes (recognized systems)" to "Expected probes (known systems)"
+  (`hermes-fleetops-ui.py` 4.18.1) — same events, same "not a threat" meaning, plainer language.
 - 2026-12-18 correction: this probe's own events used to be invisible anywhere once logged --
   `hermes-canary-report.py` silently dropped them before even the daily report, let alone the
   fleetops-ui Security tab, ever saw them. Fixed (`hermes-canary-report.py` 1.6.0,
-  `hermes-canary-probe-report.py` 1.4.0): they're now reported separately as "KNOWN-SYSTEM
-  VERIFICATION PROBES," and a real run of this probe shows up the same day as a `"probed"` row on
+  `hermes-canary-probe-report.py` 1.4.0): they're now reported separately as "expected probes,"
+  and a real run of this probe shows up the same day as a `"probed"` row on
   the Security tab's OpenCanary subtab (a new status distinct from a true quiet day), with a
   per-system event count -- see `infra/hermes-fleetops-ui/README.md` §4.
 - Manual dry-run (no connections): `python3 tools/hermes-canary-verify.py --dry-run`
@@ -129,3 +142,4 @@ Each live run writes:
 | 1.2.0 | 2026-12-18 | Direct operator clarification of this script's actual goal (trigger incidents per sensor/interface, not generate a report) — corrected the Purpose section to match and made explicit that this deliberately doesn't write into the shared report history store. Added the PMWin11 Task Scheduler install as the primary deployment (confirmed live: Home LAN + DMZ/StrangerDanger fully reachable, 28 real TCP honeypot connections in one run), demoted the Spark systemd install to secondary/alternate. |
 | 1.3.0 | 2026-12-18 | Reconciling docs against the new PMWin11 deployment surfaced a real bug: `hermes_canary_common.get_known_infra_ips()` didn't know about PMWin11, so its own daily probe would have been treated as a non-fleet "attacker" by `hermes-canary-probe-report.py` — a full nmap/security-scan investigation plus a false "Canary Alert" email, every day. Fixed in `tools/hermes_canary_common.py` (1.1.0); corrected this file's Notes section, which had still assumed the Spark was the probe source. |
 | 1.4.0 | 2026-12-18 | Direct operator correction, same session: the daily canary report should not ignore recognized-system probes, it should report them. `hermes-canary-report.py` (1.6.0) used to drop this probe's own events outright; now reports them separately as "KNOWN-SYSTEM VERIFICATION PROBES," and `hermes-canary-probe-report.py` (1.4.0) carries them into a new `"probed"` status visible on the fleetops-ui Security tab's OpenCanary subtab. Added a Notes bullet pointing at the full account in `infra/hermes-fleetops-ui/README.md` §4 rather than duplicating it here. |
+| 1.5.0 | 2026-12-25 | Direct operator instruction: pfSense's own DMZ-side/NAT-hairpin address, `192.168.1.215`, added to `hermes_canary_common.get_known_infra_ips()`'s allowlist alongside PMWin11's `10.129.1.10` — both are now "known probes," never hidden from a report but flagged as expected rather than investigated as a candidate attacker (`hermes_canary_common.py` 1.2.0). The "KNOWN-SYSTEM VERIFICATION PROBES"/"Verification probes (recognized systems)" wording used throughout this report chain reworded to "expected probes" in the same change (`hermes-canary-report.py` 1.8.0, `hermes-canary-probe-report.py` 1.5.0, `hermes-fleetops-ui.py` 4.18.1) — same events, same meaning, plainer language. Updated this file's own Notes section to match. |
